@@ -1,0 +1,197 @@
+extends SceneTree
+## Headless verification gate for Jolt Physics, GOAP planner, simulation loop, drag-drop, and responsive UI.
+
+const MAIN_SCENE := preload("res://scenes/main.tscn")
+const BOUND_EPS: float = 2.0
+
+var _failures: PackedStringArray = PackedStringArray()
+
+
+func _init() -> void:
+	call_deferred("_run_all")
+
+
+func _assert(cond: bool, msg: String) -> void:
+	if not cond:
+		_failures.append(msg)
+		printerr("[FAIL] ", msg)
+
+
+func _run_all() -> void:
+	_test_jolt_setting()
+	_test_goap_planner_chains()
+	await _test_live_simulation_and_drag()
+	await _test_responsive_ui_viewports()
+
+	if _failures.is_empty():
+		print("[PASS] All SimFish verification checks passed!")
+		quit(0)
+	else:
+		printerr("[FAIL] %d verification check(s) failed." % _failures.size())
+		quit(1)
+
+
+func _test_jolt_setting() -> void:
+	var engine := str(ProjectSettings.get_setting("physics/3d/physics_engine"))
+	_assert(engine == "Jolt Physics", "Expected physics/3d/physics_engine == 'Jolt Physics', got '%s'" % engine)
+	print("[OK] Physics engine verified: ", engine)
+
+
+func _test_goap_planner_chains() -> void:
+	var dummy_world := ColonyWorld.new()
+	root.add_child(dummy_world)
+	var dummy_npc := NpcAgent.new()
+	dummy_world.add_child(dummy_npc)
+	var actions := ColonyActions.create_all()
+
+	# 1. Single-step eat when camp has food
+	var s1 := {
+		"is_hungry": true,
+		"camp_has_food": true,
+		"has_food_item": false,
+		"is_cold": false,
+		"camp_fire_low": false,
+		"has_wood": false,
+	}
+	var g_eat := GoapGoal.new("feed", "Stay Fed", {"is_hungry": false}, 50.0)
+	var p1 := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_eat, actions)
+	_assert(p1.size() == 1 and p1[0].id == "eat_pantry", "Single-step eat plan mismatch: %s" % str(p1.map(func(a): return a.id)))
+
+	# 2. Multi-step chain: ForageFood -> DeliverFood -> EatFromPantry when camp has NO food
+	var s2 := s1.duplicate()
+	s2["camp_has_food"] = false
+	var p2 := GoapPlanner.plan(dummy_npc, dummy_world, s2, g_eat, actions)
+	var ids2 := p2.map(func(a): return a.id)
+	_assert(ids2 == ["forage_food", "deliver_food", "eat_pantry"], "3-step food chain mismatch: %s" % str(ids2))
+
+	# 3. Multi-step warmth chain: ChopWood -> StokeCampfire -> WarmUpAtFire when fire is low
+	var s3 := {
+		"is_cold": true,
+		"camp_fire_low": true,
+		"has_wood": false,
+	}
+	var g_warm := GoapGoal.new("warm", "Warm Up", {"is_cold": false}, 50.0)
+	var p3 := GoapPlanner.plan(dummy_npc, dummy_world, s3, g_warm, actions)
+	var ids3 := p3.map(func(a): return a.id)
+	_assert(ids3 == ["chop_wood", "stoke_fire", "warm_fire"], "3-step warmth chain mismatch: %s" % str(ids3))
+
+	dummy_world.queue_free()
+	print("[OK] GOAP planner multi-step chains verified")
+
+
+func _test_live_simulation_and_drag() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	_assert(world != null and world.npcs.size() == 5, "Expected 5 spawned colonists")
+
+	var start_tod := world.lighting.time_of_day
+	var start_positions: Array[Vector3] = []
+	for npc in world.npcs:
+		start_positions.append(npc.global_position)
+
+	# Step 120 simulation ticks
+	for _i in 120:
+		await physics_frame
+		await process_frame
+
+	_assert(world.lighting.time_of_day != start_tod, "Day/night clock did not advance")
+
+	var any_moved := false
+	for idx in world.npcs.size():
+		var npc: NpcAgent = world.npcs[idx]
+		_assert(not is_nan(npc.global_position.x) and not is_nan(npc.global_position.z), "NPC position NaN")
+		_assert(npc.global_position.y >= -0.5, "NPC fell through floor: y=%f" % npc.global_position.y)
+		_assert(npc.current_goal_name != "Idle" or not npc.current_action_name.is_empty(), "NPC has empty goal/action")
+		if npc.global_position.distance_to(start_positions[idx]) > 0.15:
+			any_moved = true
+	_assert(any_moved, "Expected colonists to move toward GOAP targets")
+
+	# Test drag-and-drop & Jolt drop landing
+	var dragged: NpcAgent = world.npcs[0]
+	dragged.begin_drag()
+	dragged.update_drag_target(Vector3(-5.6, 0.0, -1.0), 0.1) # near bedroll
+	_assert(dragged.is_dragged and dragged.global_position.y > 0.5, "Drag lift failed")
+	dragged.end_drag(world)
+	for _j in 45:
+		await physics_frame
+	_assert(not dragged.is_dragged and dragged.is_on_floor(), "NPC failed to land cleanly on Jolt floor after drag")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Live simulation (5 colonists, GOAP, drag-drop, lighting) verified")
+
+
+func _test_responsive_ui_viewports() -> void:
+	var viewports := [
+		Vector2i(1280, 720),
+		Vector2i(465, 828),
+		Vector2i(360, 640),
+	]
+	for vp_size in viewports:
+		var svp := SubViewport.new()
+		svp.size = vp_size
+		svp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		root.add_child(svp)
+
+		var dummy_world := ColonyWorld.new()
+		svp.add_child(dummy_world)
+
+		var dummy_npc := NpcAgent.new()
+		dummy_npc.setup("Urist", "Stout Woodcutter", null, dummy_world, 1.0)
+		dummy_world.add_child(dummy_npc)
+		dummy_npc.current_goal_name = "Warm Up"
+		dummy_npc.current_action_name = "Chop Firewood"
+		dummy_npc.planned_action_names = PackedStringArray(["Chop Firewood", "Stoke Campfire", "Warm at Fire"])
+
+		var hud := ColonyHud.new()
+		hud.setup(dummy_world)
+		svp.add_child(hud)
+		await process_frame
+		hud._reflow_layout()
+		await process_frame
+
+		# Open inspector too so crowded state is audited
+		hud.set_selected_npc(dummy_npc)
+		hud.set_drag_hint(true, "Drop at Bedroll")
+		await process_frame
+		await process_frame
+
+		_audit_ui_tree(hud, vp_size)
+
+		svp.queue_free()
+		await process_frame
+	print("[OK] Responsive UI bounds audited across 1280x720, 465x828, and 360x640")
+
+
+func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
+	var vp_rect := Rect2(Vector2.ZERO, Vector2(vp_size))
+	var status_panel: Control = hud.get_node_or_null("RootMargin/RootVBox/TopRow/LeftCol/StatusPanel")
+	var inspector_panel: Control = hud.get_node_or_null("RootMargin/RootVBox/TopRow/InspectorPanel")
+	_assert(status_panel != null and inspector_panel != null, "HUD panels missing at %s" % str(vp_size))
+	if status_panel == null or inspector_panel == null:
+		return
+
+	var stack: Array[Node] = [hud]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is Control:
+			var c := n as Control
+			if c.visible:
+				var gr := c.get_global_rect()
+				if c is PanelContainer or c is BaseButton or c is Label:
+					_assert(gr.position.x >= -BOUND_EPS, "%s x<0 at %s (%s)" % [c.name, str(vp_size), str(gr)])
+					_assert(gr.position.y >= -BOUND_EPS, "%s y<0 at %s (%s)" % [c.name, str(vp_size), str(gr)])
+					_assert(gr.end.x <= vp_rect.end.x + BOUND_EPS, "%s overflows right at %s (%s)" % [c.name, str(vp_size), str(gr)])
+					_assert(gr.end.y <= vp_rect.end.y + BOUND_EPS, "%s overflows bottom at %s (%s)" % [c.name, str(vp_size), str(gr)])
+				if c is BaseButton:
+					_assert(gr.size.x >= 24.0 and gr.size.y >= 24.0, "Button %s too small at %s: %s" % [c.name, str(vp_size), str(gr.size)])
+		for child in n.get_children():
+			stack.push_back(child)
+
+	var sr := status_panel.get_global_rect().grow(-2.0)
+	var ir := inspector_panel.get_global_rect().grow(-2.0)
+	_assert(not sr.intersects(ir), "StatusPanel and InspectorPanel overlap at %s (%s vs %s)" % [str(vp_size), str(sr), str(ir)])
