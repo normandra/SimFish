@@ -164,16 +164,18 @@ func _generate_layout() -> void:
 				top_slice = 1
 				kind = 3
 
-			# Central Hearth Cobblestone around (0, 0) campfire
-			if gx >= -1 and gx <= 1 and gz >= -1 and gz <= 1:
+			# Central Village Square Cobblestone around (0, 0) hearth
+			if gx >= -2 and gx <= 2 and gz >= -2 and gz <= 2:
 				top_slice = 0
 				kind = 1
-			# Dirt clearing & trails toward pantry (4, -2) and sleeping camp (-5, 0)
+			# Gravel village lanes connecting Cottages (-5), Market (4,-2), Forge (4,2), and Stairs (z=-5)
 			elif top_slice == 0 and kind == 0:
 				var dist_fire := Vector2(float(gx) + 0.5, float(gz) + 0.5).length()
-				if dist_fire < 3.4:
+				if dist_fire < 3.5:
 					kind = 2
-				elif (gz >= -3 and gz <= -1 and gx >= 1 and gx <= 4) or (gz >= -2 and gz <= 1 and gx <= -1 and gx >= -5):
+				elif (gz >= -3 and gz <= -1 and gx >= -5 and gx <= 5) or (gz >= 1 and gz <= 3 and gx >= -5 and gx <= 5):
+					kind = 2
+				elif gx >= -1 and gx <= 1 and gz >= -4 and gz <= -2:
 					kind = 2
 
 			_top_y_grid[cidx] = float(top_slice) * SLICE_HEIGHT
@@ -300,15 +302,15 @@ func _build_mesh_and_collider() -> void:
 				if tile == Tile.GRASS_TOP and not is_top_slice:
 					side_tile = Tile.DIRT
 
-				# Subtle deterministic per-column warmth/tint variation
-				var jitter := 0.95 + _hash2(gx * 3 + sy, gz * 5) * 0.09
+				# Subtle deterministic per-column warmth/tint variation; alpha carries pure Voxel AO
+				var jitter := 0.94 + _hash2(gx * 3 + sy, gz * 5) * 0.10
 				var base_tint := Color(jitter, jitter, jitter, 1.0)
 				if tile == Tile.GRASS_TOP:
-					base_tint *= Color(0.72, 0.78, 0.68, 1.0)
+					base_tint *= Color(0.76, 0.80, 0.68, 1.0)
 				elif tile == Tile.GRAVEL_STONE:
-					base_tint *= Color(0.80, 0.78, 0.76, 1.0)
+					base_tint *= Color(0.84, 0.82, 0.80, 1.0)
 				if sy <= -5:
-					base_tint *= Color(0.70, 0.72, 0.78, 1.0)
+					base_tint *= Color(0.72, 0.74, 0.80, 1.0)
 
 				# +Y Top Face
 				if is_top_slice:
@@ -320,7 +322,10 @@ func _build_mesh_and_collider() -> void:
 						st,
 						Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1), Vector3(x0, y1, z1),
 						Vector3.UP, _tile_uv_rect(tile, -1),
-						base_tint * ao00, base_tint * ao10, base_tint * ao11, base_tint * ao01,
+						Color(base_tint.r, base_tint.g, base_tint.b, ao00),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao10),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao11),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao01),
 						ao00 + ao11 < ao10 + ao01
 					)
 
@@ -330,7 +335,10 @@ func _build_mesh_and_collider() -> void:
 						st,
 						Vector3(x0, y0, z1), Vector3(x1, y0, z1), Vector3(x1, y0, z0), Vector3(x0, y0, z0),
 						Vector3.DOWN, _tile_uv_rect(Tile.GREYSTONE, -1),
-						base_tint * 0.65, base_tint * 0.65, base_tint * 0.65, base_tint * 0.65,
+						Color(base_tint.r, base_tint.g, base_tint.b, 0.65),
+						Color(base_tint.r, base_tint.g, base_tint.b, 0.65),
+						Color(base_tint.r, base_tint.g, base_tint.b, 0.65),
+						Color(base_tint.r, base_tint.g, base_tint.b, 0.65),
 						false
 					)
 
@@ -344,7 +352,10 @@ func _build_mesh_and_collider() -> void:
 						st,
 						Vector3(x1, y1, z1), Vector3(x1, y1, z0), Vector3(x1, y0, z0), Vector3(x1, y0, z1),
 						Vector3.RIGHT, _tile_uv_rect(side_tile, side_half),
-						base_tint * ao_t1, base_tint * ao_t0, base_tint * ao_b0, base_tint * ao_b1,
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t1),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t0),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b0),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b1),
 						ao_t1 + ao_b0 < ao_t0 + ao_b1
 					)
 
@@ -358,7 +369,10 @@ func _build_mesh_and_collider() -> void:
 						st,
 						Vector3(x0, y1, z0), Vector3(x0, y1, z1), Vector3(x0, y0, z1), Vector3(x0, y0, z0),
 						Vector3.LEFT, _tile_uv_rect(side_tile, side_half),
-						base_tint * ao_t0, base_tint * ao_t1, base_tint * ao_b1, base_tint * ao_b0,
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t0),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t1),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b1),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b0),
 						ao_t0 + ao_b1 < ao_t1 + ao_b0
 					)
 
@@ -372,7 +386,10 @@ func _build_mesh_and_collider() -> void:
 						st,
 						Vector3(x0, y1, z1), Vector3(x1, y1, z1), Vector3(x1, y0, z1), Vector3(x0, y0, z1),
 						Vector3.BACK, _tile_uv_rect(side_tile, side_half),
-						base_tint * ao_t0, base_tint * ao_t1, base_tint * ao_b1, base_tint * ao_b0,
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t0),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t1),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b1),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b0),
 						ao_t0 + ao_b1 < ao_t1 + ao_b0
 					)
 
@@ -386,7 +403,10 @@ func _build_mesh_and_collider() -> void:
 						st,
 						Vector3(x1, y1, z0), Vector3(x0, y1, z0), Vector3(x0, y0, z0), Vector3(x1, y0, z0),
 						Vector3.FORWARD, _tile_uv_rect(side_tile, side_half),
-						base_tint * ao_t1, base_tint * ao_t0, base_tint * ao_b0, base_tint * ao_b1,
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t1),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_t0),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b0),
+						Color(base_tint.r, base_tint.g, base_tint.b, ao_b1),
 						ao_t1 + ao_b0 < ao_t0 + ao_b1
 					)
 
@@ -527,10 +547,14 @@ func _is_nav_walkable(gx: int, gz: int) -> bool:
 		return false
 	if _water_grid[_col_idx(gx, gz)] != 0:
 		return false
-	# Impassable central campfire & pantry workbench footprint
+	# Impassable central campfire, Market Stall, Smithy Forge, and 2 Cottage footprints
 	if gx == 0 and gz == 0:
 		return false
 	if (gx == 4 or gx == 5) and (gz == -3 or gz == -2):
+		return false
+	if (gx == 4 or gx == 5) and (gz == 2 or gz == 3):
+		return false
+	if gx >= -7 and gx <= -5 and ((gz >= -4 and gz <= -1) or (gz >= 1 and gz <= 4)):
 		return false
 	return true
 

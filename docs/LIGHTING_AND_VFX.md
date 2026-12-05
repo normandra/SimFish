@@ -1,30 +1,30 @@
 # Lighting, Shaders & VFX
 
-SimFish targets high-craft, WebGL2-safe **3D Voxel Global Illumination (GI)** on both desktop and HTML5 using `GL Compatibility`, `4x MSAA`, `2048px` soft directional shadows, and `TONE_MAPPER_ACES`.
+SimFish uses a sculpted **3-Directional PBR + Practical Lights** rig built specifically for crisp depth and contrast on both desktop and WebGL2 (`GL Compatibility`, `4x MSAA`, `2048px` soft directional shadows, `TONE_MAPPER_ACES`).
 
-## Real-Time 3D Voxel GI (`scripts/world/voxel_gi_volume.gd`)
+## 3-Directional PBR Light Rig (`scripts/world/village_lighting.gd`)
 
-Because Godot's Vulkan-only `VoxelGI` and `SDFGI` are unavailable in `GL Compatibility` (WebGL2), SimFish solves its own **28 × 14 × 28 3D Voxel Radiance Volume** (`0.5m` vertical resolution over `y = -3.0m .. +4.0m`) packed into two WebGL2-universal `392 × 28` `RGBA8` horizontal slice-strip `ImageTexture`s:
+- **Key Sun / Moon (`DirectionalLight3D`, shadow-casting)**: Starts at `15:45` (raking late-afternoon angle) casting `2048px` `SHADOW_PARALLEL_2_SPLITS` shadows (`shadow_blur = 1.35`) across a `36m` frustum. Transitions smoothly through golden sunset (`18:15`) to cool moonlight (`22:30`). Clicking the top-left clock button advances `+4h` on demand.
+- **Cool Sky Fill (`DirectionalLight3D`, no shadows)**: Opposite-azimuth cool sky light (`Color(0.45, 0.66, 1.0)`) sculpting shadow faces without flattening contrast.
+- **Warm Upward Ground Bounce (`DirectionalLight3D`, no shadows, aimed `+28 deg` upward)**: Illuminates downward-facing roof eaves, undersides of foliage canopies, and villager chins with realistic ground-bounce warmth.
+- **Sky IBL & Distant Depth Fog**: `AMBIENT_SOURCE_SKY` supplies subtle sky reflections across roofs, tools, and water; `FOG_MODE_DEPTH` (`32m..85m`) keeps the village razor sharp while softening distant edges.
+- **Local Practical Warm Lights**:
+  - Shadow-casting flickering **Village Hearth** `OmniLight3D`.
+  - Glowing amber **Cottage Windows** (`emission` + porch spill `OmniLight3D`) and **Lantern Posts** illuminating automatically at sunset/night.
+  - Warm flickering **Forge Ember** `OmniLight3D` at the Village Smithy.
 
-- **`bounce_sky_tex`**:
-  - `A`: 6-pass 3D multi-bounce **sky visibility** (with soft canopy attenuation under trees).
-  - `RGB`: 5-pass 3D multi-bounce **sunlit ground color bleed** (warm olive-green above grass, ochre above dirt/sand, slate above stone, aqua above pond).
-- **`local_light_tex`**:
-  - `R`: 12-pass 3D multi-bounce **campfire radiance** (occluded by solid cliff walls).
-  - `G`: 7-pass 3D multi-bounce **lantern radiance**.
+## Beveled Micro-Bumped Shaders & Contact Shadows
 
-Every spatial shader (`voxel_terrain.gdshader`, `foliage_wind.gdshader`, `gi_prop.gdshader`) performs hardware-bilinear + vertical trilinear slice interpolation (`mix(slice0, slice1, fract(slice_f))`) and feeds dynamic sky, ground-bounce, campfire, and lantern indirect illumination into `EMISSION` as time-of-day and campfire fuel evolve.
-
-## Dynamic Day/Night Pipeline (`scripts/world/day_night_lighting.gd`)
-
-- **Cycle**: Starts at `15:30` (warm golden afternoon) and completes a 24-hour cycle every `120s` at `1x`. Clicking the top-left clock button advances `+4h` (`Afternoon -> Sunset -> Night -> Morning`).
-- **Soft Key Shadows**: `2048px` `SHADOW_PARALLEL_2_SPLITS` `DirectionalLight3D` (`shadow_blur = 1.6`, `soft_shadow_filter_quality = 3`) over a `40m` frustum.
-- **Luminous Backdrop**: `ProceduralSkyMaterial` sky and lower-hemisphere mist smoothly shift from airy blue daytime mist to sunset amber and twilight indigo (eliminating harsh black void behind the diorama).
-- **Campfire & Lanterns**: Shadow-casting flickering campfire `OmniLight3D` (`shadow_enabled = true`) plus 3 dusk/night lanterns with emissive bulbs and night fireflies.
+1. **`shaders/voxel_terrain.gdshader`**:
+   - Pure PBR `ALBEDO` (zero flat `EMISSION` washout) with natural meadow color balance, **procedural micro-bump normal perturbation** derived from atlas tile luminance gradients, **voxel seam bevels**, and baked 4-neighbor Voxel AO fed directly into Godot's `AO` & `AO_LIGHT_AFFECT` channels.
+2. **`shaders/foliage_wind.gdshader`**:
+   - Vertex-space wind sway + PBR `BACKLIGHT` translucency on Kenney `nature-kit` trees and berry bushes.
+3. **Native PBR Materials & Contact Shadows**:
+   - All cottages, stalls, props, and colonists use standard Godot PBR `StandardMaterial3D` (`metallic = 0.0`, calibrated roughness) paired with soft radial ground contact shadows (`VfxFactory.attach_contact_shadow`).
 
 ## VFX Architecture Decision (Native `CPUParticles3D` vs. Effekseer)
 
 We evaluated `EffekseerForGodot4` against the single-threaded HTML5/GitHub Pages requirement:
-- `EffekseerForGodot4` is a native GDExtension requiring Web `dlink` templates and external `.efkefc` binaries.
-- Built-in **Jolt Physics** is compiled directly into `web_nothreads_release.zip`, requiring zero `dlink` or `Cross-Origin-Opener-Policy` headers on GitHub Pages.
-- SimFish therefore uses **native `CPUParticles3D` textured with Kenney's `particle-pack` sprites** (`flame_01`, `smoke_04`, `spark_01`, `circle_05`, `star_07`, `dirt_01`).
+- `EffekseerForGodot4` requires Web `dlink` templates and external `.efkefc` binaries.
+- Built-in **Jolt Physics** is compiled directly into `web_nothreads_release.zip`, requiring zero `dlink` or `COOP`/`COEP` headers on GitHub Pages.
+- SimFish therefore uses **native `CPUParticles3D` textured with Kenney's `particle-pack` sprites** (`flame_01`, `smoke_04`, `spark_01`, `circle_05`, `star_07`, `dirt_01`) for hearth fire, chimney smoke, forge sparks, wood-chop chips, forage bursts, social sparkles, and night fireflies.

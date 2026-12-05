@@ -7,9 +7,9 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
 - `scenes/main.tscn` — Root scene attaching `scripts/main.gd`.
 - `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), and colonist spawning.
 - `scripts/world/`
-  - `voxel_terrain.gd` — Builds the `28×28` multi-elevation voxel diorama mesh, `AStar2D` navigation graph (`find_path`), 4-neighbor baked Voxel Ambient Occlusion, animated pond water, and a Jolt trimesh collider.
-  - `voxel_gi_volume.gd` — Solves WebGL2-safe 3D Voxel Global Illumination (`28×14×28` volume packed into `392×28` slice-strip `ImageTexture`s for multi-bounce sky occlusion, sunlit ground color bleed, and campfire/lantern radiance).
-  - `colony_world.gd` — Snaps stations, bedrolls/tents, elevated forest trees, berry knoll bushes, lanterns, rocks, and fences onto `VoxelTerrain`, bakes `VoxelGiVolume`, and applies GI shaders to props/colonists.
+  - `voxel_terrain.gd` — Builds the `28×28` multi-elevation voxel village diorama mesh, `AStar2D` navigation graph (`find_path`), 4-neighbor baked Voxel AO (`COLOR.a`), animated pond water, and a Jolt trimesh collider.
+  - `village_lighting.gd` — Drives the 3-directional PBR light rig (key sun/moon, cool sky fill, upward ground bounce), sky IBL, distant depth fog, flickering campfire, glowing cottage windows, lanterns, and forge ember lights.
+  - `colony_world.gd` — Builds the modular `fantasy-town-kit` cottages, Market Bakery, Village Forge, Village Hearth, forest ridge, berry orchard, and sanitizes PBR materials.
   - `day_night_lighting.gd` — Drives the `DirectionalLight3D` sun/moon cycle, `ProceduralSkyMaterial` + `ACES` `WorldEnvironment`, campfire flicker, dusk/night lanterns, and fireflies.
   - `vfx_factory.gd` — Creates Kenney-textured `CPUParticles3D` bundles and one-shot bursts.
   - `physics_props.gd` — Spawns Jolt `RigidBody3D` logs and food bundles on harvest.
@@ -24,7 +24,7 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
 - `scripts/ui/`
   - `kenney_theme_builder.gd` — Generates a 100% Kenney-textured Godot `Theme`.
   - `colony_hud.gd` — Minimalist responsive HUD and Character Inspector.
-- `shaders/` — Custom WebGL2-safe GLSL spatial shaders (`voxel_terrain.gdshader`, `voxel_water.gdshader`, `foliage_wind.gdshader`, `gi_prop.gdshader`, `selection_ring.gdshader`).
+- `shaders/` — Custom WebGL2-safe GLSL spatial shaders (`voxel_terrain.gdshader`, `voxel_water.gdshader`, `foliage_wind.gdshader`, `selection_ring.gdshader`).
 - `tests/verify_sim.gd` — Headless verification gate covering Jolt Physics, GOAP chains, simulation stability, drag-drop, and responsive UI invariants.
 
 ## Physics Layers

@@ -7,10 +7,8 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 
 ## Features
 
-- **Autonomous GOAP Colonists**: 5 colonists manage survival needs (`Food`, `Rest`, `Warmth`, `Social`), perform camp chores (foraging berries, stocking the pantry, chopping trees, stoking the campfire), and socialize.
-- **Jolt Physics & Tangible Props**: Built-in Godot Jolt 3D physics drives character grounding, drag-and-drop throwing/falling, and physical dropped logs/apples that pop and bounce on harvest.
-- **Dynamic Lighting & WebGL2-Safe VFX**: High-contrast 3-point ACES lighting (warm sun/moon shadows, cool rim bounce, shadow-casting flickering campfire, dusk/night glowing lanterns), custom voxel/water/wind shaders, and Kenney `particle-pack` `CPUParticles3D` flames, embers, smoke, and fireflies. Click the top-left clock button to skip `+4h` through Afternoon, Sunset, and Night.
-- **Multi-Elevation Voxel Terrain**: Culled `28×28` 3D voxel diorama built with Kenney's `voxel-pack` textures, baked per-vertex Voxel Ambient Occlusion, `0.5m` step slabs, a sunken spring pond, geological strata sides, and an exact Jolt trimesh collider.
+- **Living Profession Village**: Villagers start actively working at their crafts on Frame 0 (`Lumberjack`, `Forager`, `Blacksmith`, `Baker`, `Hearth Keeper`) across two timber cottages, a Red Market/Bakery, a Green Village Forge, and a cobblestone Village Hearth, while autonomously balancing `Food`, `Rest`, `Warmth`, and `Social` via GOAP.
+- **3-Light PBR Lighting & Micro-Bumped Voxels**: Warm raking key sun/moon (`2048px` soft shadows), cool sky fill, upward ground-bounce light, glowing cottage windows & lanterns, shadow-casting flickering campfire, distant depth fog, soft contact shadows, and beveled micro-bumped Kenney `voxel-pack` terrain. Click the top-left clock button to skip `+4h` through Afternoon, Sunset, and Night.
 - **Smooth Orbital RTS Camera**: Pan, orbit, zoom, and follow any colonist.
 - **100% Kenney-Stylized Minimalist UI**: Custom RPG parchment/wood theme, stylized bars/buttons/icons, and a live Character Inspector showing GOAP Goals, current Action, and multi-step Plan chains.
 

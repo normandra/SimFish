@@ -2,11 +2,11 @@ extends Node3D
 ## Root controller for SimFish: wires diorama world, colonists, orbital camera, Jolt drag-drop, and HUD.
 
 const COLONIST_SPECS := [
-	{"name": "Urist", "trait": "Stout Woodcutter", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "pos": Vector3(-1.8, 0.05, 1.5)},
-	{"name": "Mina", "trait": "Cheerful Forager", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "pos": Vector3(1.9, 0.05, 1.3)},
-	{"name": "Bram", "trait": "Hearth Keeper", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "pos": Vector3(-1.5, 0.05, -1.8)},
-	{"name": "Sera", "trait": "Night Owl", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "pos": Vector3(2.2, 0.05, -0.9)},
-	{"name": "Dorn", "trait": "Kindred Spirit", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "pos": Vector3(0.2, 0.05, 2.3)},
+	{"name": "Urist", "profession": "Lumberjack", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "pos": Vector3(-2.2, 0.0, -5.8)},
+	{"name": "Mina", "profession": "Forager", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "pos": Vector3(6.0, 0.0, 5.2)},
+	{"name": "Bram", "profession": "Blacksmith", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "pos": Vector3(3.15, 0.0, 2.5)},
+	{"name": "Sera", "profession": "Baker", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "pos": Vector3(3.25, 0.0, -2.1)},
+	{"name": "Dorn", "profession": "Hearth Keeper", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "pos": Vector3(0.4, 0.0, 1.45)},
 ]
 
 var world: ColonyWorld
@@ -56,11 +56,12 @@ func _spawn_colonists() -> void:
 		var spec: Dictionary = COLONIST_SPECS[i]
 		var npc := NpcAgent.new()
 		npc.name = "Colonist_%s" % spec["name"]
-		npc.setup(spec["name"], spec["trait"], spec["scene"], world, float(i + 1))
+		npc.setup(spec["name"], spec["profession"], spec["scene"], world, float(i + 1))
 		npcs_root.add_child(npc)
 		var p: Vector3 = spec["pos"]
 		npc.global_position = Vector3(p.x, world.get_ground_y(p.x, p.z) + 0.05, p.z)
 		world.npcs.append(npc)
+		npc.start_working_immediately()
 
 
 func _process(delta: float) -> void:

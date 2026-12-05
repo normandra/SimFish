@@ -7,8 +7,8 @@ All visual assets are **CC0 1.0 Public Domain** from [kenney.nl](https://kenney.
 | Local Folder | Kenney Pack | Contents Used |
 | :--- | :--- | :--- |
 | `assets/kenney/mini-characters/` | `mini-characters` | 5 animated villager GLBs + `Textures/colormap.png` |
-| `assets/kenney/survival-kit/` | `survival-kit` | Campfire pit/stand, tent, bedroll, workbench, chest, logs, fence + `Textures/colormap.png` |
-| `assets/kenney/fantasy-town-kit/` | `fantasy-town-kit` | Lantern post + `Textures/colormap.png` |
+| `assets/kenney/survival-kit/` | `survival-kit` | Campfire pit/stand, workbench, anvil bench, chest, barrel, bedroll, logs + `Textures/colormap.png` |
+| `assets/kenney/fantasy-town-kit/` | `fantasy-town-kit` | Timber cottage walls/doors/windows/roofs/chimneys, red & green stalls, benches, cart, fences, hedges, lantern + `Textures/colormap.png` |
 | `assets/kenney/nature-kit/` | `nature-kit` | Oak/pine/detailed trees, stump, bushes, rocks, mushrooms, flowers |
 | `assets/kenney/food-kit/` | `food-kit` | Apple, bread, soup bowl, cheese + `Textures/colormap.png` |
 | `assets/kenney/ui/` | `ui-pack-rpg-expansion` | 9-slice parchment/wood panels, buttons, progress bar segments |

@@ -10,7 +10,8 @@ const MOVE_SPEED: float = 2.65
 const GRAVITY: float = 22.0
 
 var npc_name: String = "Urist"
-var trait_name: String = "Stout"
+var trait_name: String = "Blacksmith"
+var profession: String = "Blacksmith"
 var model_scene: PackedScene
 
 # Survival & social needs (0..100)
@@ -61,16 +62,34 @@ var _is_hovered: bool = false
 var _world: Node
 
 
-func setup(p_name: String, p_trait: String, p_scene: PackedScene, p_world: Node, seed_offset: float) -> void:
+func setup(p_name: String, p_profession: String, p_scene: PackedScene, p_world: Node, seed_offset: float) -> void:
 	npc_name = p_name
-	trait_name = p_trait
+	profession = p_profession
+	trait_name = p_profession
 	model_scene = p_scene
 	_world = p_world
-	# Stagger initial needs slightly so colonists show varied behaviors immediately
-	hunger = clampf(68.0 + sin(seed_offset * 1.7) * 18.0, 42.0, 92.0)
-	energy = clampf(74.0 + cos(seed_offset * 2.1) * 16.0, 46.0, 94.0)
-	warmth = clampf(72.0 + sin(seed_offset * 2.9) * 16.0, 45.0, 92.0)
-	social = clampf(66.0 + cos(seed_offset * 1.3) * 18.0, 40.0, 90.0)
+	# Stagger healthy starting needs so villagers begin actively working their professions
+	hunger = clampf(78.0 + sin(seed_offset * 1.7) * 10.0, 64.0, 92.0)
+	energy = clampf(82.0 + cos(seed_offset * 2.1) * 10.0, 66.0, 94.0)
+	warmth = clampf(80.0 + sin(seed_offset * 2.9) * 10.0, 65.0, 92.0)
+	social = clampf(74.0 + cos(seed_offset * 1.3) * 12.0, 60.0, 90.0)
+
+
+func start_working_immediately() -> void:
+	_build_new_plan()
+	if not _plan.is_empty():
+		_active_action = _plan[0]
+		_plan.remove_at(0)
+		_action_started = false
+		current_action_name = _active_action.display_name
+		_refresh_plan_labels()
+		var target := _active_action.get_target_position(self, _world)
+		var dist_xz := Vector2(global_position.x - target.x, global_position.z - target.z).length()
+		if dist_xz <= _active_action.interaction_range and absf(global_position.y - target.y) <= 0.78:
+			if _active_action.on_start(self, _world):
+				_action_started = true
+				face_toward(target, 1.0)
+				_play_anim(_active_action.get_active_anim())
 
 
 func _ready() -> void:
@@ -95,8 +114,10 @@ func _ready() -> void:
 		char_inst.scale = Vector3.ONE * 1.35
 		_visual_root.add_child(char_inst)
 		_anim_player = _find_anim_player(char_inst)
-		if _world != null and _world.has_method("apply_gi_to_model"):
-			_world.apply_gi_to_model(char_inst)
+		if _world != null and _world.has_method("sanitize_pbr_materials"):
+			_world.sanitize_pbr_materials(char_inst)
+
+	VfxFactory.attach_contact_shadow(self, 0.44)
 
 	_carried_node = Node3D.new()
 	_carried_node.name = "CarriedProp"
@@ -244,7 +265,9 @@ func end_drag(world: Node) -> void:
 		"bed":
 			_context_boost_goal = "rest"
 		"pantry":
-			_context_boost_goal = "feed" if hunger < 88.0 else "stock_food"
+			_context_boost_goal = "feed" if hunger < 88.0 else "bake_bread"
+		"forge":
+			_context_boost_goal = "forge_tools"
 		"campfire":
 			_context_boost_goal = "warm" if warmth < 88.0 else "stoke_fire"
 		"tree":
@@ -334,8 +357,8 @@ func _tick_needs(sim_dt: float) -> void:
 
 func _tick_goap(sim_dt: float) -> void:
 	# Interrupt low-priority wander or chores immediately if a survival need becomes critical
-	if _active_action != null and _active_action.id == "wander":
-		if hunger < 42.0 or energy < 38.0 or warmth < 40.0 or social < 40.0:
+	if _active_action != null and _active_action.id in ["wander", "work_forge", "bake_market"]:
+		if hunger < 40.0 or energy < 36.0 or warmth < 38.0 or social < 38.0:
 			_abort_current_plan()
 
 	if _active_action == null and _plan.is_empty():
@@ -500,6 +523,8 @@ func _build_world_state() -> Dictionary:
 		"fire_stocked": _world != null and _world.campfire_fuel >= 52.0,
 		"has_wood": carried_item == "wood",
 		"has_food_item": carried_item == "food",
+		"worked_forge": false,
+		"worked_bakery": false,
 		"patrolled": false,
 	}
 
@@ -547,7 +572,35 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			fire_prio += 38.0
 		if _context_boost_goal == "stoke_fire":
 			fire_prio += 55.0
-		goals.append(GoapGoal.new("stoke_fire", "Tend Campfire", {"fire_stocked": true}, maxf(16.0, fire_prio)))
+		goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, maxf(16.0, fire_prio)))
+
+	if carried_item == "wood":
+		goals.append(GoapGoal.new("deliver_wood", "Stoke Hearth", {"has_wood": false}, 42.0))
+	if carried_item == "food":
+		goals.append(GoapGoal.new("deliver_food_carry", "Stock Market", {"has_food_item": false}, 42.0))
+
+	# Signature profession crafts keep the village bustling when needs are healthy
+	match profession:
+		"Blacksmith":
+			var fp := 36.0 + (45.0 if _context_boost_goal == "forge_tools" else 0.0)
+			goals.append(GoapGoal.new("forge_tools", "Smithing (Forge)", {"worked_forge": true}, fp))
+		"Baker":
+			var bp := 36.0 + (45.0 if _context_boost_goal == "bake_bread" else 0.0)
+			goals.append(GoapGoal.new("bake_bread", "Baking (Market)", {"worked_bakery": true}, bp))
+		"Lumberjack":
+			goals.append(GoapGoal.new("stoke_fire", "Logging (Forest)", {"fire_stocked": true}, 36.0))
+			goals.append(GoapGoal.new("chop_wood", "Chop Timber", {"has_wood": true}, 28.0))
+		"Forager":
+			goals.append(GoapGoal.new("stock_food", "Foraging (Orchard)", {"pantry_stocked": true}, 36.0))
+			goals.append(GoapGoal.new("forage_berries", "Gather Berries", {"has_food_item": true}, 28.0))
+		"Hearth Keeper":
+			goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, 34.0))
+			goals.append(GoapGoal.new("socialize", "Greet Villagers", {"is_lonely": false}, 30.0))
+
+	if _context_boost_goal == "forge_tools":
+		goals.append(GoapGoal.new("forge_tools", "Forge Tools", {"worked_forge": true}, 82.0))
+	elif _context_boost_goal == "bake_bread":
+		goals.append(GoapGoal.new("bake_bread", "Bake Bread", {"worked_bakery": true}, 82.0))
 
 	# Fallback leisurely stroll
 	goals.append(GoapGoal.new("patrol", "Explore Camp", {"patrolled": true}, 5.0))

@@ -13,6 +13,8 @@ static func create_all() -> Array[GoapAction]:
 		WarmUpAtFireAction.new(),
 		SleepAtBedAction.new(),
 		ChatWithNpcAction.new(),
+		WorkAtForgeAction.new(),
+		BakeAtMarketAction.new(),
 		WanderCampAction.new(),
 	]
 
@@ -377,6 +379,82 @@ class ChatWithNpcAction extends GoapAction:
 
 	func get_active_anim() -> String:
 		return "emote-yes"
+
+
+class WorkAtForgeAction extends GoapAction:
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "work_forge"
+		display_name = "Forge Tools"
+		cost = 1.4
+		interaction_range = 1.55
+		preconditions = {}
+		effects = {"worked_forge": true}
+
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		return world != null
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		return world.forge_pos + Vector3(-1.35, 0.0, 0.0)
+
+	func on_start(_npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.25
+		return true
+
+	func perform(_npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.72
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.forge_pos + Vector3(-1.05, 0.78, 0.0), "stoke")
+		if _elapsed >= 4.2:
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "attack-melee-right"
+
+
+class BakeAtMarketAction extends GoapAction:
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "bake_market"
+		display_name = "Bake Bread"
+		cost = 1.4
+		interaction_range = 1.65
+		preconditions = {}
+		effects = {"worked_bakery": true}
+
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		return world != null
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		return world.pantry_pos + Vector3(-1.25, 0.0, 0.1)
+
+	func on_start(_npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.35
+		return true
+
+	func perform(_npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.95
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.pantry_pos + Vector3(-0.2, 0.9, 0.0), "eat")
+		if _elapsed >= 4.0:
+			if world.food_stock < 8:
+				world.add_food(1)
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "interact-right"
 
 
 class WanderCampAction extends GoapAction:

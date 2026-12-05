@@ -64,8 +64,10 @@ static func _auto_despawn(body: RigidBody3D, delay: float) -> void:
 	var tree := body.get_tree()
 	if tree == null:
 		return
+	var wr: WeakRef = weakref(body)
 	var timer := tree.create_timer(delay)
 	timer.timeout.connect(func() -> void:
-		if is_instance_valid(body):
-			body.queue_free()
+		var obj: Variant = wr.get_ref()
+		if obj != null and is_instance_valid(obj) and obj is Node:
+			(obj as Node).queue_free()
 	)

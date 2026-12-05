@@ -58,6 +58,13 @@ func _test_goap_planner_chains() -> void:
 	var p1 := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_eat, actions)
 	_assert(p1.size() == 1 and p1[0].id == "eat_pantry", "Single-step eat plan mismatch: %s" % str(p1.map(func(a): return a.id)))
 
+	var g_forge := GoapGoal.new("forge", "Forge Tools", {"worked_forge": true}, 40.0)
+	var p_forge := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_forge, actions)
+	_assert(p_forge.size() == 1 and p_forge[0].id == "work_forge", "Forge plan mismatch")
+	var g_bake := GoapGoal.new("bake", "Bake Bread", {"worked_bakery": true}, 40.0)
+	var p_bake := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_bake, actions)
+	_assert(p_bake.size() == 1 and p_bake[0].id == "bake_market", "Bakery plan mismatch")
+
 	# 2. Multi-step chain: ForageFood -> DeliverFood -> EatFromPantry when camp has NO food
 	var s2 := s1.duplicate()
 	s2["camp_has_food"] = false
@@ -89,8 +96,9 @@ func _test_live_simulation_and_drag() -> void:
 	var world: ColonyWorld = main.world
 	_assert(world != null and world.npcs.size() == 5, "Expected 5 spawned colonists")
 	_assert(world.voxel_terrain != null and world.voxel_terrain.vertex_count > 1000, "VoxelTerrain mesh missing or too small")
-	_assert(world.gi_volume != null and world.gi_volume.bounce_sky_tex != null and world.gi_volume.local_light_tex != null, "VoxelGiVolume textures missing")
-	_assert(world.gi_volume.bounce_sky_tex.get_width() == 392 and world.gi_volume.bounce_sky_tex.get_height() == 28, "Unexpected GI texture dimensions")
+	_assert(world.lighting is VillageLighting, "Expected VillageLighting system")
+	for npc in world.npcs:
+		_assert(npc.current_action_name != "Idle" and npc.current_action_name != "Thinking...", "Villager %s should start actively working: %s" % [npc.npc_name, npc.current_action_name])
 	_assert(is_equal_approx(world.get_ground_y(0.0, 0.0), 0.0), "Center hearth should be at y=0.0")
 	_assert(is_equal_approx(world.get_ground_y(0.0, -7.0), 1.0), "Forest ridge should be at y=1.0")
 	_assert(is_equal_approx(world.get_ground_y(7.0, 6.0), 0.5), "Berry knoll should be at y=0.5")

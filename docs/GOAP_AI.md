@@ -41,6 +41,17 @@ Colonists navigate the multi-elevation `VoxelTerrain` using a two-layer movement
 2. **Jolt Physics Jumping & Stuck Recovery (`npc_agent.gd`)**: When approaching a `0.5m` step slab or `1.0m` voxel ledge, grounded colonists trigger a real Jolt Physics jump (`velocity.y = 6.5` for steps, `8.8` for full ledges) with Kenney `"jump"` animation while preserving horizontal waypoint momentum across the ledge. A `0.85s` progress watchdog triggers a recovery hop and repath if blocked.
 3. **3D Arrival Guard**: Actions do not begin until both XZ distance (`<= interaction_range`) and vertical alignment (`abs(y - target.y) <= 0.78`) match, preventing colonists from interacting through cliff walls.
 
+## Professions & Active Village Start
+
+Every villager holds a signature profession (`npc_agent.gd`) and spawns directly at their workplace with an active GOAP plan on Frame 0 (`start_working_immediately()`):
+- **Urist (`Lumberjack`)**: Harvests timber on the North-East Forest Ridge and stokes the Village Hearth.
+- **Mina (`Forager`)**: Gathers berries on the South-East Orchard and stocks the Market Bakery.
+- **Bram (`Blacksmith`)**: Hammers tools with spark bursts at the Green Village Forge (`WorkAtForgeAction`).
+- **Sera (`Baker`)**: Bakes bread and maintains food reserves at the Red Market Bakery (`BakeAtMarketAction`).
+- **Dorn (`Hearth Keeper`)**: Tends the central Village Hearth and socializes around the square.
+
+Whenever survival needs (`hunger`, `energy`, `warmth`, `social`) drop, GOAP seamlessly interrupts craft work to satisfy urgent survival goals and resumes craft work afterward.
+
 ## Contextual Drag-and-Drop Reprioritization
 
 When the player drops a colonist near a station or another colonist (`NpcAgent.end_drag`), `ColonyWorld.describe_drop_context` injects a 5-second priority boost for the matching goal (`rest`, `feed`/`stock_food`, `warm`/`stoke_fire`, or `socialize`) and triggers an immediate replan.

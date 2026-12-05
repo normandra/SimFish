@@ -147,6 +147,51 @@ static func create_fireflies(parent: Node3D) -> CPUParticles3D:
 	return fireflies
 
 
+static func create_chimney_smoke(parent: Node3D, local_pos: Vector3) -> CPUParticles3D:
+	var smoke := CPUParticles3D.new()
+	smoke.name = "ChimneySmoke"
+	smoke.amount = 7
+	smoke.lifetime = 3.0
+	smoke.randomness = 0.35
+	smoke.local_coords = false
+	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	smoke.emission_sphere_radius = 0.12
+	smoke.direction = Vector3(0.12, 1.0, 0.05)
+	smoke.spread = 12.0
+	smoke.gravity = Vector3(0.18, 0.28, 0.04)
+	smoke.initial_velocity_min = 0.35
+	smoke.initial_velocity_max = 0.58
+	smoke.mesh = _make_quad_mesh(Vector2(0.55, 0.55))
+	smoke.material_override = _make_particle_material(TEX_SMOKE, false)
+	smoke.scale_amount_curve = _make_scale_curve(0.35, 0.85, 1.35)
+	smoke.color_ramp = _make_color_ramp(
+		[Color(0.78, 0.76, 0.74, 0.0), Color(0.82, 0.80, 0.78, 0.24), Color(0.86, 0.85, 0.84, 0.0)],
+		[0.0, 0.25, 1.0]
+	)
+	smoke.position = local_pos
+	parent.add_child(smoke)
+	return smoke
+
+
+static func attach_contact_shadow(parent: Node3D, radius: float = 0.52) -> MeshInstance3D:
+	var shadow := MeshInstance3D.new()
+	shadow.name = "ContactShadow"
+	var quad := QuadMesh.new()
+	quad.size = Vector2(radius * 2.0, radius * 2.0)
+	shadow.mesh = quad
+	shadow.rotation_degrees.x = -90.0
+	shadow.position = Vector3(0.0, 0.025, 0.0)
+	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_texture = TEX_CIRCLE
+	mat.albedo_color = Color(0.05, 0.07, 0.14, 0.42)
+	shadow.material_override = mat
+	parent.add_child(shadow)
+	return shadow
+
+
 static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> void:
 	if parent == null or not is_instance_valid(parent):
 		return
