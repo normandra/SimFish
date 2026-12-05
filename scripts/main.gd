@@ -42,6 +42,7 @@ func _ready() -> void:
 	interaction.selection_changed.connect(_on_npc_selected)
 	interaction.drag_hint_changed.connect(_on_drag_hint_changed)
 	hud.speed_selected.connect(_on_speed_selected)
+	hud.time_skip_requested.connect(func() -> void: world.lighting.advance_time_hours(4.0))
 	hud.follow_requested.connect(_on_follow_requested)
 	hud.close_inspector_requested.connect(func() -> void: interaction.select_npc(null))
 
@@ -57,7 +58,8 @@ func _spawn_colonists() -> void:
 		npc.name = "Colonist_%s" % spec["name"]
 		npc.setup(spec["name"], spec["trait"], spec["scene"], world, float(i + 1))
 		npcs_root.add_child(npc)
-		npc.global_position = spec["pos"]
+		var p: Vector3 = spec["pos"]
+		npc.global_position = Vector3(p.x, world.get_ground_y(p.x, p.z) + 0.05, p.z)
 		world.npcs.append(npc)
 
 

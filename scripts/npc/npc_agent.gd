@@ -198,9 +198,12 @@ func begin_drag() -> void:
 
 
 func update_drag_target(target_world_pos: Vector3, delta: float) -> void:
+	var surface_y := target_world_pos.y
+	if _world != null:
+		surface_y = maxf(surface_y, _world.get_ground_y(target_world_pos.x, target_world_pos.z))
 	var desired := Vector3(
 		clampf(target_world_pos.x, -12.5, 12.5),
-		1.85,
+		surface_y + 1.85,
 		clampf(target_world_pos.z, -12.5, 12.5)
 	)
 	var prev := global_position
@@ -397,9 +400,31 @@ func _move_toward(target: Vector3, sim_dt: float) -> void:
 	if dir.length_squared() > 0.001:
 		dir = dir.normalized()
 
+	# Smooth voxel step-up & pond/cliff avoidance
+	var step_up_y := 0.0
+	if _world != null:
+		var probe: Vector3 = global_position + dir * 0.52
+		if _world.is_water_at(probe.x, probe.z) or _world.get_ground_y(probe.x, probe.z) - global_position.y > 0.65:
+			# Steer tangentially around steep cliff or pond
+			var side := Vector3(-dir.z, 0.0, dir.x)
+			var probe_side: Vector3 = global_position + side * 0.55
+			if not _world.is_water_at(probe_side.x, probe_side.z) and _world.get_ground_y(probe_side.x, probe_side.z) - global_position.y <= 0.65:
+				dir = (dir * 0.35 + side * 0.85).normalized()
+			else:
+				dir = (dir * 0.35 - side * 0.85).normalized()
+		var ahead_y: float = _world.get_ground_y(global_position.x + dir.x * 0.45, global_position.z + dir.z * 0.45)
+		var here_y: float = _world.get_ground_y(global_position.x, global_position.z)
+		var target_ground: float = maxf(ahead_y, here_y)
+		if target_ground > global_position.y + 0.02 and target_ground - global_position.y <= 0.65:
+			step_up_y = target_ground - global_position.y
+
 	velocity.x = dir.x * MOVE_SPEED
 	velocity.z = dir.z * MOVE_SPEED
-	velocity.y = -2.0
+	if step_up_y > 0.0:
+		global_position.y += minf(step_up_y, 5.5 * sim_dt)
+		velocity.y = 0.0
+	else:
+		velocity.y = -2.5
 	move_and_slide()
 
 	# Keep inside diorama meadow bounds

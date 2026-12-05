@@ -7,7 +7,8 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
 - `scenes/main.tscn` — Root scene attaching `scripts/main.gd`.
 - `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), and colonist spawning.
 - `scripts/world/`
-  - `colony_world.gd` — Builds the `28m x 28m` diorama meadow, places Kenney stations (campfire, pantry workbench, 4 bedrolls/tents, harvestable trees & berry bushes, lanterns, rocks, fences), manages station reservations, resource regrowth, and drop-context queries.
+  - `voxel_terrain.gd` — Builds the `28×28` multi-elevation voxel diorama mesh using Kenney `voxel-pack` atlas tiles, 4-neighbor baked Voxel Ambient Occlusion, half-step slabs, animated pond water, and a Jolt trimesh collider.
+  - `colony_world.gd` — Snaps stations, bedrolls/tents, elevated forest trees, berry knoll bushes, lanterns, rocks, and fences onto `VoxelTerrain` elevations, manages station reservations and resource regrowth.
   - `day_night_lighting.gd` — Drives the `DirectionalLight3D` sun/moon cycle, `ProceduralSkyMaterial` + `ACES` `WorldEnvironment`, campfire flicker, dusk/night lanterns, and fireflies.
   - `vfx_factory.gd` — Creates Kenney-textured `CPUParticles3D` bundles and one-shot bursts.
   - `physics_props.gd` — Spawns Jolt `RigidBody3D` logs and food bundles on harvest.
@@ -22,7 +23,7 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
 - `scripts/ui/`
   - `kenney_theme_builder.gd` — Generates a 100% Kenney-textured Godot `Theme`.
   - `colony_hud.gd` — Minimalist responsive HUD and Character Inspector.
-- `shaders/` — Custom WebGL2-safe GLSL spatial shaders (`diorama_terrain.gdshader`, `foliage_wind.gdshader`, `selection_ring.gdshader`).
+- `shaders/` — Custom WebGL2-safe GLSL spatial shaders (`voxel_terrain.gdshader`, `voxel_water.gdshader`, `foliage_wind.gdshader`, `selection_ring.gdshader`).
 - `tests/verify_sim.gd` — Headless verification gate covering Jolt Physics, GOAP chains, simulation stability, drag-drop, and responsive UI invariants.
 
 ## Physics Layers

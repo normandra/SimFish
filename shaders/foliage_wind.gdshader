@@ -19,6 +19,6 @@ void vertex() {
 void fragment() {
 	vec4 tex_col = use_texture ? texture(albedo_tex, UV) : vec4(1.0);
 	ALBEDO = albedo_color.rgb * tex_col.rgb;
-	ROUGHNESS = 0.86;
+	ROUGHNESS = 0.88;
 	METALLIC = 0.0;
 }

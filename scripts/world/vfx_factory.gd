@@ -273,8 +273,10 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 	p.emitting = true
 	var tree := parent.get_tree()
 	if tree != null:
+		var wr: WeakRef = weakref(p)
 		var timer := tree.create_timer(p.lifetime + 0.45)
 		timer.timeout.connect(func() -> void:
-			if is_instance_valid(p):
-				p.queue_free()
+			var obj: Variant = wr.get_ref()
+			if obj != null and is_instance_valid(obj) and obj is Node:
+				(obj as Node).queue_free()
 		)

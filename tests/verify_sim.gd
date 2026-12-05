@@ -87,6 +87,11 @@ func _test_live_simulation_and_drag() -> void:
 
 	var world: ColonyWorld = main.world
 	_assert(world != null and world.npcs.size() == 5, "Expected 5 spawned colonists")
+	_assert(world.voxel_terrain != null and world.voxel_terrain.vertex_count > 1000, "VoxelTerrain mesh missing or too small")
+	_assert(is_equal_approx(world.get_ground_y(0.0, 0.0), 0.0), "Center hearth should be at y=0.0")
+	_assert(is_equal_approx(world.get_ground_y(0.0, -7.0), 1.0), "Forest ridge should be at y=1.0")
+	_assert(is_equal_approx(world.get_ground_y(7.0, 6.0), 0.5), "Berry knoll should be at y=0.5")
+	_assert(world.is_water_at(-8.5, 7.5), "Pond basin should be marked as water")
 
 	var start_tod := world.lighting.time_of_day
 	var start_positions: Array[Vector3] = []

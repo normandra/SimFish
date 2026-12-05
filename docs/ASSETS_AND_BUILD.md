@@ -14,6 +14,7 @@ All visual assets are **CC0 1.0 Public Domain** from [kenney.nl](https://kenney.
 | `assets/kenney/ui/` | `ui-pack-rpg-expansion` | 9-slice parchment/wood panels, buttons, progress bar segments |
 | `assets/kenney/icons/` | `game-icons` & `board-game-icons` | White HUD & need icons |
 | `assets/kenney/fonts/` | `kenney-fonts` | `Kenney Future Narrow.ttf` |
+| `assets/kenney/voxel-pack/` | `voxel-pack` | Terrain block face tiles (`grass_top`, `dirt_grass`, `dirt`, `gravel_dirt`, `gravel_stone`, `stone`, `greystone`, `rock_moss`, `stone_grass`, `sand`, `water`) |
 | `assets/kenney/particles/` | `particle-pack` | Flame, smoke, spark, star, circle, dirt sprites |
 
 ## Web (HTML5) Export & GitHub Pages Deployment

@@ -391,11 +391,18 @@ class WanderCampAction extends GoapAction:
 		preconditions = {}
 		effects = {"patrolled": true}
 
-	func get_target_position(_npc: Node, _world: Node) -> Vector3:
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		if _target == Vector3.ZERO:
-			var angle := randf_range(0.0, TAU)
-			var r := randf_range(2.2, 6.2)
-			_target = Vector3(cos(angle) * r, 0.0, sin(angle) * r)
+			for _attempt in 10:
+				var angle := randf_range(0.0, TAU)
+				var r := randf_range(2.0, 6.2)
+				var px := cos(angle) * r
+				var pz := sin(angle) * r
+				if world != null and not world.is_water_at(px, pz) and world.get_ground_y(px, pz) <= 1.1:
+					_target = Vector3(px, world.get_ground_y(px, pz), pz)
+					break
+			if _target == Vector3.ZERO:
+				_target = Vector3(1.8, 0.0, 1.8)
 		return _target
 
 	func on_start(_npc: Node, _world: Node) -> bool:

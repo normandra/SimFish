@@ -3,6 +3,7 @@ extends CanvasLayer
 ## Minimalist, responsive, 100% Kenney-stylized HUD and Character Inspector.
 
 signal speed_selected(scale_value: float)
+signal time_skip_requested
 signal follow_requested
 signal close_inspector_requested
 
@@ -32,7 +33,7 @@ var _inspector_panel: PanelContainer
 var _drag_hint_panel: PanelContainer
 var _drag_hint_label: Label
 
-var _clock_label: Label
+var _clock_btn: Button
 var _fire_label: Label
 var _food_label: Label
 var _speed_buttons: Dictionary = {} # float -> Button
@@ -119,9 +120,18 @@ func _build_status_panel(parent: Control) -> void:
 	row.add_theme_constant_override("separation", 6)
 	_status_panel.add_child(row)
 
-	var clock_chip := _make_stat_chip(ICON_ENERGY, "09:30", Color(0.98, 0.90, 0.65))
-	_clock_label = clock_chip["label"]
-	row.add_child(clock_chip["box"])
+	_clock_btn = Button.new()
+	_clock_btn.name = "ClockButton"
+	_clock_btn.text = "15:30"
+	_clock_btn.icon = ICON_ENERGY
+	_clock_btn.expand_icon = true
+	_clock_btn.add_theme_constant_override("icon_max_width", 16)
+	_clock_btn.custom_minimum_size = Vector2(76, 28)
+	_clock_btn.tooltip_text = "Click to skip +4h (Day / Dusk / Night)"
+	_clock_btn.focus_mode = Control.FOCUS_NONE
+	_clock_btn.add_theme_font_size_override("font_size", 13)
+	_clock_btn.pressed.connect(func() -> void: time_skip_requested.emit())
+	row.add_child(_clock_btn)
 
 	var fire_chip := _make_stat_chip(ICON_FIRE, "78%", Color(1.0, 0.65, 0.32))
 	_fire_label = fire_chip["label"]
@@ -417,7 +427,7 @@ func _refresh_world_bar() -> void:
 	if _world == null:
 		return
 	if _world.lighting != null:
-		_clock_label.text = _world.lighting.get_time_string()
+		_clock_btn.text = _world.lighting.get_time_string()
 	_fire_label.text = "%d%%" % int(round(_world.campfire_fuel))
 	_food_label.text = "%d" % _world.food_stock
 

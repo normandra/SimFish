@@ -9,7 +9,8 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 
 - **Autonomous GOAP Colonists**: 5 colonists manage survival needs (`Food`, `Rest`, `Warmth`, `Social`), perform camp chores (foraging berries, stocking the pantry, chopping trees, stoking the campfire), and socialize.
 - **Jolt Physics & Tangible Props**: Built-in Godot Jolt 3D physics drives character grounding, drag-and-drop throwing/falling, and physical dropped logs/apples that pop and bounce on harvest.
-- **Dynamic Lighting & WebGL2-Safe VFX**: ACES tone-mapped day/night sun/moon cycle, flickering fuel-scaled campfire `OmniLight3D`, dusk/night lanterns, custom GLSL meadow & wind shaders, and Kenney `particle-pack` `CPUParticles3D` flames, embers, smoke, and fireflies.
+- **Dynamic Lighting & WebGL2-Safe VFX**: High-contrast 3-point ACES lighting (warm sun/moon shadows, cool rim bounce, shadow-casting flickering campfire, dusk/night glowing lanterns), custom voxel/water/wind shaders, and Kenney `particle-pack` `CPUParticles3D` flames, embers, smoke, and fireflies. Click the top-left clock button to skip `+4h` through Afternoon, Sunset, and Night.
+- **Multi-Elevation Voxel Terrain**: Culled `28×28` 3D voxel diorama built with Kenney's `voxel-pack` textures, baked per-vertex Voxel Ambient Occlusion, `0.5m` step slabs, a sunken spring pond, geological strata sides, and an exact Jolt trimesh collider.
 - **Smooth Orbital RTS Camera**: Pan, orbit, zoom, and follow any colonist.
 - **100% Kenney-Stylized Minimalist UI**: Custom RPG parchment/wood theme, stylized bars/buttons/icons, and a live Character Inspector showing GOAP Goals, current Action, and multi-step Plan chains.
 
@@ -25,6 +26,7 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 | `Double-Click` colonist or `F` | Toggle camera follow |
 | `Space` | Pause / resume simulation |
 | `Esc` | Deselect colonist |
+| Click top-left clock (`15:30`) | Advance time `+4h` (Afternoon / Dusk / Night / Morning) |
 
 ## Running & Exporting Locally
 

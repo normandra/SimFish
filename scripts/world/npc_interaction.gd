@@ -108,7 +108,7 @@ func _process(delta: float) -> void:
 		_pressed_npc.update_drag_target(ground_hit, delta)
 		_drop_ring.global_position = Vector3(
 			clampf(ground_hit.x, -12.5, 12.5),
-			0.04,
+			ground_hit.y + 0.04,
 			clampf(ground_hit.z, -12.5, 12.5)
 		)
 		if colony_world != null:
@@ -135,6 +135,12 @@ func _raycast_ground_plane(screen_pos: Vector2) -> Vector3:
 	var cam := rts_camera.camera
 	var from := cam.project_ray_origin(screen_pos)
 	var dir := cam.project_ray_normal(screen_pos)
+	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 120.0, 1)
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	var result := get_world_3d().direct_space_state.intersect_ray(query)
+	if not result.is_empty():
+		return result["position"] as Vector3
 	var plane := Plane(Vector3.UP, 0.0)
 	var hit: Variant = plane.intersects_ray(from, dir)
 	if hit is Vector3:
