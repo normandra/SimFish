@@ -5,6 +5,7 @@ extends Node3D
 signal colony_stats_changed
 
 const SHADER_FOLIAGE := preload("res://shaders/foliage_wind.gdshader")
+const SHADER_GI_PROP := preload("res://shaders/gi_prop.gdshader")
 
 const SCENE_CAMPFIRE := preload("res://assets/kenney/survival-kit/campfire-pit.glb")
 const SCENE_CAMPFIRE_STAND := preload("res://assets/kenney/survival-kit/campfire-stand.glb")
@@ -39,8 +40,11 @@ const FOOD_SCENES: Array[PackedScene] = [
 const MAX_FOOD_STOCK: int = 12
 
 var voxel_terrain: VoxelTerrain
+var gi_volume: VoxelGiVolume
 var lighting: DayNightLighting
 var npcs: Array = []
+var _lantern_positions: Array[Vector3] = []
+var _all_tree_positions: Array[Vector3] = []
 
 var campfire_pos: Vector3 = Vector3.ZERO
 var campfire_fuel: float = 78.0
@@ -80,6 +84,18 @@ func _ready() -> void:
 	_build_decorations()
 	_sync_pantry_visuals()
 	_sync_campfire_logs()
+
+	gi_volume = VoxelGiVolume.new()
+	gi_volume.bake(voxel_terrain, campfire_pos, _lantern_positions, _all_tree_positions)
+	lighting.set_gi_volume(gi_volume)
+	if voxel_terrain.terrain_material != null:
+		lighting.register_gi_material(voxel_terrain.terrain_material)
+
+
+func find_path(from_pos: Vector3, to_pos: Vector3) -> PackedVector3Array:
+	if voxel_terrain != null:
+		return voxel_terrain.find_path(from_pos, to_pos)
+	return PackedVector3Array()
 
 
 func get_ground_y(world_x: float, world_z: float) -> float:
@@ -264,6 +280,7 @@ func _build_forest_and_berries() -> void:
 		holder.name = "Tree_%d" % idx
 		holder.position = pos
 		_props_root.add_child(holder)
+		_all_tree_positions.append(pos)
 
 		var tree_inst: Node3D = td["scene"].instantiate()
 		var base_s := Vector3.ONE * float(td["scale"])
@@ -346,12 +363,14 @@ func _build_decorations() -> void:
 		var xz: Vector2 = lantern_coords[idx]
 		var lantern := SCENE_LANTERN.instantiate()
 		lantern.name = "Lantern_%d" % idx
-		lantern.position = Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
+		var lpos := Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
+		lantern.position = lpos
 		lantern.scale = Vector3.ONE * 1.45
 		lantern.rotation_degrees.y = idx * 90.0
 		_props_root.add_child(lantern)
 		_sanitize_prop_materials(lantern)
 		lighting.register_lantern(lantern)
+		_lantern_positions.append(lpos)
 
 	var rock_defs := [
 		{"xz": Vector2(-9.5, -5.2), "scene": SCENE_ROCK_L, "s": 2.2},
@@ -423,8 +442,14 @@ func _apply_foliage_wind(root: Node3D, variant_idx: int) -> void:
 							wind.set_shader_parameter("use_texture", true)
 							wind.set_shader_parameter("albedo_tex", sm.albedo_texture)
 						mi.set_surface_override_material(surf_idx, wind)
+						if lighting != null:
+							lighting.register_gi_material(wind)
 		for c in n.get_children():
 			stack.push_back(c)
+
+
+func apply_gi_to_model(root: Node3D, rock_override: Color = Color(-1, -1, -1)) -> void:
+	_sanitize_prop_materials(root, rock_override)
 
 
 func _sanitize_prop_materials(root: Node3D, rock_override: Color = Color(-1, -1, -1)) -> void:
@@ -438,16 +463,22 @@ func _sanitize_prop_materials(root: Node3D, rock_override: Color = Color(-1, -1,
 				for surf_idx in mesh.get_surface_count():
 					var mat := mi.get_active_material(surf_idx)
 					if mat is StandardMaterial3D:
-						var dup := mat.duplicate() as StandardMaterial3D
-						dup.metallic = 0.0
-						dup.roughness = maxf(0.82, dup.roughness)
-						if rock_override.r >= 0.0 and dup.albedo_texture == null:
-							# Replace nature-kit cyan rock accent with natural slate stone
-							if dup.albedo_color.b > dup.albedo_color.r + 0.12:
-								dup.albedo_color = Color(0.32, 0.50, 0.24)
+						var sm := mat as StandardMaterial3D
+						var albedo := sm.albedo_color
+						if rock_override.r >= 0.0 and sm.albedo_texture == null:
+							if albedo.b > albedo.r + 0.12:
+								albedo = Color(0.32, 0.50, 0.24)
 							else:
-								dup.albedo_color = rock_override
-						mi.set_surface_override_material(surf_idx, dup)
+								albedo = rock_override
+						var gi_mat := ShaderMaterial.new()
+						gi_mat.shader = SHADER_GI_PROP
+						gi_mat.set_shader_parameter("albedo_color", albedo)
+						if sm.albedo_texture != null:
+							gi_mat.set_shader_parameter("use_texture", true)
+							gi_mat.set_shader_parameter("albedo_tex", sm.albedo_texture)
+						mi.set_surface_override_material(surf_idx, gi_mat)
+						if lighting != null:
+							lighting.register_gi_material(gi_mat)
 		for c in n.get_children():
 			stack.push_back(c)
 

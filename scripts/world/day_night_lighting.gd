@@ -1,23 +1,25 @@
 class_name DayNightLighting
 extends Node3D
-## High-contrast 3-point diorama lighting: warm sun/moon shadows, cool rim bounce, flickering campfire shadows, and night lanterns.
+## Dynamic 3D Voxel GI + soft directional sun/moon shadows + flickering campfire & dusk/night lanterns.
 
 const DAY_CYCLE_SECONDS: float = 120.0
 
-var time_of_day: float = 15.5 # Start in warm golden afternoon for rich raking shadows
+var time_of_day: float = 15.5
 var time_scale: float = 1.0
 
 var _sun_light: DirectionalLight3D
-var _rim_light: DirectionalLight3D
 var _world_env: WorldEnvironment
 var _sky_mat: ProceduralSkyMaterial
 var _env: Environment
 var _campfire_light: OmniLight3D
 var _campfire_particles: Dictionary = {}
-var _lantern_entries: Array[Dictionary] = [] # {"light": OmniLight3D, "mat": StandardMaterial3D}
+var _lantern_entries: Array[Dictionary] = []
 var _fireflies: CPUParticles3D
 var _flicker_t: float = 0.0
 var _campfire_fuel: float = 78.0
+
+var gi_volume: VoxelGiVolume
+var _gi_materials: Array[ShaderMaterial] = []
 
 
 func _ready() -> void:
@@ -28,10 +30,10 @@ func _ready() -> void:
 
 func _setup_environment() -> void:
 	_sky_mat = ProceduralSkyMaterial.new()
-	_sky_mat.sky_curve = 0.14
-	_sky_mat.ground_curve = 0.10
-	_sky_mat.sun_angle_max = 16.0
-	_sky_mat.sun_curve = 0.12
+	_sky_mat.sky_curve = 0.16
+	_sky_mat.ground_curve = 0.12
+	_sky_mat.sun_angle_max = 18.0
+	_sky_mat.sun_curve = 0.14
 
 	var sky := Sky.new()
 	sky.sky_material = _sky_mat
@@ -39,17 +41,18 @@ func _setup_environment() -> void:
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
 	_env.sky = sky
+	# Keep flat constant ambient minimal so spatially varying 3D Voxel GI dominates shadow fill!
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	_env.ambient_light_color = Color(0.24, 0.30, 0.48)
-	_env.ambient_light_energy = 0.34
+	_env.ambient_light_color = Color(0.24, 0.30, 0.45)
+	_env.ambient_light_energy = 0.08
 	_env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	_env.tonemap_exposure = 0.84
+	_env.tonemap_exposure = 0.90
 	_env.adjustment_enabled = true
-	_env.adjustment_contrast = 1.08
-	_env.adjustment_saturation = 1.08
+	_env.adjustment_contrast = 1.06
+	_env.adjustment_saturation = 1.06
 	_env.glow_enabled = true
-	_env.glow_intensity = 0.36
-	_env.glow_bloom = 0.12
+	_env.glow_intensity = 0.34
+	_env.glow_bloom = 0.10
 	_env.glow_hdr_threshold = 1.28
 	_env.fog_enabled = false
 
@@ -63,29 +66,46 @@ func _setup_lights() -> void:
 	_sun_light = DirectionalLight3D.new()
 	_sun_light.name = "SunMoonKeyLight"
 	_sun_light.shadow_enabled = true
-	_sun_light.shadow_bias = 0.03
-	_sun_light.shadow_normal_bias = 1.05
+	_sun_light.shadow_bias = 0.025
+	_sun_light.shadow_normal_bias = 0.95
+	_sun_light.shadow_blur = 1.6
 	_sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	_sun_light.directional_shadow_max_distance = 38.0
+	_sun_light.directional_shadow_max_distance = 40.0
 	add_child(_sun_light)
 
-	# Cool sky bounce / rim fill opposite the sun to sculpt voxel edges & characters
-	_rim_light = DirectionalLight3D.new()
-	_rim_light.name = "SkyRimLight"
-	_rim_light.shadow_enabled = false
-	_rim_light.light_color = Color(0.46, 0.68, 1.0)
-	_rim_light.light_energy = 0.26
-	_rim_light.rotation_degrees = Vector3(-34.0, -140.0, 0.0)
-	add_child(_rim_light)
+
+func set_gi_volume(vol: VoxelGiVolume) -> void:
+	gi_volume = vol
+	for mat in _gi_materials:
+		if is_instance_valid(mat):
+			_bind_gi_textures(mat)
+	_apply_lighting(0.0)
+
+
+func register_gi_material(mat: ShaderMaterial) -> void:
+	if mat == null or _gi_materials.has(mat):
+		return
+	_gi_materials.append(mat)
+	_bind_gi_textures(mat)
+	_apply_lighting(0.0)
+
+
+func _bind_gi_textures(mat: ShaderMaterial) -> void:
+	if gi_volume == null:
+		return
+	if gi_volume.bounce_sky_tex != null:
+		mat.set_shader_parameter("gi_bounce_tex", gi_volume.bounce_sky_tex)
+	if gi_volume.local_light_tex != null:
+		mat.set_shader_parameter("gi_local_tex", gi_volume.local_light_tex)
 
 
 func bind_campfire(campfire_node: Node3D) -> void:
 	_campfire_light = OmniLight3D.new()
 	_campfire_light.name = "CampfireOmniLight"
 	_campfire_light.position = Vector3(0, 0.78, 0)
-	_campfire_light.light_color = Color(1.0, 0.48, 0.14)
-	_campfire_light.light_energy = 3.2
-	_campfire_light.omni_range = 13.0
+	_campfire_light.light_color = Color(1.0, 0.50, 0.16)
+	_campfire_light.light_energy = 2.5
+	_campfire_light.omni_range = 12.5
 	_campfire_light.omni_attenuation = 1.35
 	_campfire_light.shadow_enabled = true
 	_campfire_light.shadow_bias = 0.08
@@ -100,14 +120,13 @@ func bind_fireflies(parent: Node3D) -> void:
 func register_lantern(lantern_node: Node3D) -> void:
 	var light := OmniLight3D.new()
 	light.position = Vector3(0, 1.72, 0)
-	light.light_color = Color(1.0, 0.68, 0.30)
+	light.light_color = Color(1.0, 0.70, 0.32)
 	light.light_energy = 0.0
-	light.omni_range = 6.5
+	light.omni_range = 6.2
 	light.omni_attenuation = 1.35
 	light.shadow_enabled = false
 	lantern_node.add_child(light)
 
-	# Glowing emissive bulb inside lantern head
 	var bulb := MeshInstance3D.new()
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.09
@@ -165,54 +184,45 @@ func _apply_lighting(_delta: float) -> void:
 	var night_f := get_night_factor()
 	var daylight := 1.0 - night_f
 
-	# Sun sweeps cleanly across sky at dramatic angles; moon casts crisp cool raking shadows at night
 	var sun_phase := clampf((time_of_day - 5.5) / 14.0, 0.0, 1.0)
 	var pitch_deg: float
 	var yaw_deg: float
 	if night_f < 0.85:
-		pitch_deg = clampf(-lerpf(24.0, 152.0, sun_phase), -150.0, -24.0)
+		pitch_deg = clampf(-lerpf(24.0, 150.0, sun_phase), -150.0, -24.0)
 		yaw_deg = lerpf(-52.0, 62.0, sun_phase)
 	else:
 		pitch_deg = -44.0
 		yaw_deg = 132.0
 	_sun_light.rotation_degrees = Vector3(pitch_deg, yaw_deg, 0.0)
-	_rim_light.rotation_degrees = Vector3(-32.0, yaw_deg + 165.0, 0.0)
 
-	# Golden hour warmth around dawn (~06:40) and dusk (~18:00)
 	var dawn_gold := maxf(0.0, 1.0 - absf(time_of_day - 6.7) / 1.5)
 	var dusk_gold := maxf(0.0, 1.0 - absf(time_of_day - 18.0) / 1.8)
 	var golden := clampf(maxf(dawn_gold, dusk_gold), 0.0, 1.0)
 
 	var noon_col := Color(1.0, 0.92, 0.76)
 	var gold_col := Color(1.0, 0.56, 0.28)
-	var moon_col := Color(0.45, 0.60, 0.96)
+	var moon_col := Color(0.48, 0.64, 0.96)
 	_sun_light.light_color = noon_col.lerp(gold_col, golden).lerp(moon_col, night_f)
-	_sun_light.light_energy = lerpf(0.38, 1.04, daylight)
+	_sun_light.light_energy = lerpf(0.32, 0.95, daylight)
 
-	_rim_light.light_color = Color(0.46, 0.68, 1.0).lerp(Color(0.24, 0.36, 0.68), night_f)
-	_rim_light.light_energy = lerpf(0.12, 0.32, daylight)
+	# Keep constant ambient low; spatial 3D Voxel GI supplies true sky & bounce illumination
+	_env.ambient_light_color = Color(0.24, 0.30, 0.45).lerp(Color(0.06, 0.09, 0.20), night_f)
+	_env.ambient_light_energy = lerpf(0.06, 0.09, daylight)
 
-	# Deep cool shadow ambient so shadowed voxel faces have warm-vs-cool contrast
-	var day_amb := Color(0.28, 0.36, 0.54)
-	var gold_amb := Color(0.34, 0.25, 0.40)
-	var night_amb := Color(0.08, 0.11, 0.24)
-	_env.ambient_light_color = day_amb.lerp(gold_amb, golden * 0.7).lerp(night_amb, night_f)
-	_env.ambient_light_energy = lerpf(0.20, 0.42, daylight)
-
-	# Rich Sky Gradient
-	var day_top := Color(0.16, 0.44, 0.84)
-	var day_hor := Color(0.62, 0.80, 0.96)
-	var gold_top := Color(0.26, 0.32, 0.62)
-	var gold_hor := Color(0.96, 0.52, 0.30)
-	var night_top := Color(0.02, 0.04, 0.11)
-	var night_hor := Color(0.08, 0.12, 0.24)
+	# Luminous sky & lower hemisphere mist around the floating island (no black void backdrop)
+	var day_top := Color(0.20, 0.50, 0.86)
+	var day_hor := Color(0.68, 0.84, 0.97)
+	var gold_top := Color(0.28, 0.34, 0.64)
+	var gold_hor := Color(0.96, 0.56, 0.34)
+	var night_top := Color(0.03, 0.05, 0.14)
+	var night_hor := Color(0.10, 0.15, 0.28)
 
 	_sky_mat.sky_top_color = day_top.lerp(gold_top, golden * 0.8).lerp(night_top, night_f)
 	_sky_mat.sky_horizon_color = day_hor.lerp(gold_hor, golden * 0.9).lerp(night_hor, night_f)
-	_sky_mat.ground_horizon_color = _sky_mat.sky_horizon_color * 0.68
-	_sky_mat.ground_bottom_color = Color(0.09, 0.08, 0.07).lerp(Color(0.02, 0.02, 0.05), night_f)
+	_sky_mat.ground_horizon_color = _sky_mat.sky_horizon_color * 0.88
+	_sky_mat.ground_bottom_color = Color(0.46, 0.64, 0.80).lerp(Color(0.42, 0.34, 0.40), golden * 0.7).lerp(Color(0.05, 0.08, 0.17), night_f)
 
-	# Campfire organic multi-sine flicker + subtle position jitter for living firelight shadows
+	# Campfire flicker
 	var fuel_norm := clampf(_campfire_fuel / 100.0, 0.0, 1.0)
 	var flicker := (
 		sin(_flicker_t * 7.3) * 0.11
@@ -223,9 +233,9 @@ func _apply_lighting(_delta: float) -> void:
 		if _campfire_fuel <= 1.0:
 			_campfire_light.light_energy = 0.0
 		else:
-			var base_energy := lerpf(0.55, 1.25, fuel_norm) + night_f * 3.1 + golden * 0.95
-			_campfire_light.light_energy = maxf(0.3, base_energy * (1.0 + flicker))
-			_campfire_light.omni_range = lerpf(6.5, 13.5, fuel_norm) + night_f * 2.5
+			var base_energy := lerpf(0.45, 1.15, fuel_norm) + night_f * 2.9 + golden * 0.85
+			_campfire_light.light_energy = maxf(0.25, base_energy * (1.0 + flicker))
+			_campfire_light.omni_range = lerpf(6.5, 13.0, fuel_norm) + night_f * 2.2
 			_campfire_light.position = Vector3(
 				sin(_flicker_t * 9.1) * 0.035,
 				0.82 + cos(_flicker_t * 11.3) * 0.025,
@@ -242,9 +252,8 @@ func _apply_lighting(_delta: float) -> void:
 		smoke.emitting = active
 		flames.scale = Vector3.ONE * lerpf(0.45, 1.15, fuel_norm)
 
-	# Lanterns illuminate warmly at dusk & night
 	var lantern_t := smoothstep(0.15, 0.78, maxf(night_f, golden * 0.55))
-	var lantern_energy := lantern_t * (2.6 + flicker * 0.5)
+	var lantern_energy := lantern_t * (2.4 + flicker * 0.45)
 	for entry in _lantern_entries:
 		var l: OmniLight3D = entry["light"]
 		var m: StandardMaterial3D = entry["mat"]
@@ -255,3 +264,21 @@ func _apply_lighting(_delta: float) -> void:
 
 	if is_instance_valid(_fireflies):
 		_fireflies.emitting = night_f > 0.30
+
+	# Drive real-time 3D Voxel GI uniforms across terrain, foliage, props, and NPCs
+	var gi_sky := Color(0.52, 0.70, 1.0).lerp(Color(0.84, 0.52, 0.46), golden * 0.65).lerp(Color(0.14, 0.22, 0.44), night_f)
+	var gi_ground := Color(0.24, 0.32, 0.20).lerp(Color(0.30, 0.22, 0.18), golden * 0.6).lerp(Color(0.06, 0.09, 0.14), night_f)
+	var sky_e := lerpf(0.28, 0.58, daylight)
+	var bounce_e := lerpf(0.04, 0.62, daylight)
+	var fire_e := (0.28 + night_f * 0.95 + golden * 0.42) * fuel_norm * (1.0 + flicker * 0.65)
+	var lant_e := lantern_t * 0.62
+
+	for mat in _gi_materials:
+		if not is_instance_valid(mat):
+			continue
+		mat.set_shader_parameter("gi_sky_color", gi_sky)
+		mat.set_shader_parameter("gi_ground_color", gi_ground)
+		mat.set_shader_parameter("gi_sky_energy", sky_e)
+		mat.set_shader_parameter("gi_bounce_energy", bounce_e)
+		mat.set_shader_parameter("gi_fire_energy", fire_e)
+		mat.set_shader_parameter("gi_lantern_energy", lant_e)

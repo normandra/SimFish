@@ -21,6 +21,7 @@ func _run_all() -> void:
 	_test_jolt_setting()
 	_test_goap_planner_chains()
 	await _test_live_simulation_and_drag()
+	await _test_all_goap_goals_on_voxel_terrain()
 	await _test_responsive_ui_viewports()
 
 	if _failures.is_empty():
@@ -88,6 +89,8 @@ func _test_live_simulation_and_drag() -> void:
 	var world: ColonyWorld = main.world
 	_assert(world != null and world.npcs.size() == 5, "Expected 5 spawned colonists")
 	_assert(world.voxel_terrain != null and world.voxel_terrain.vertex_count > 1000, "VoxelTerrain mesh missing or too small")
+	_assert(world.gi_volume != null and world.gi_volume.bounce_sky_tex != null and world.gi_volume.local_light_tex != null, "VoxelGiVolume textures missing")
+	_assert(world.gi_volume.bounce_sky_tex.get_width() == 392 and world.gi_volume.bounce_sky_tex.get_height() == 28, "Unexpected GI texture dimensions")
 	_assert(is_equal_approx(world.get_ground_y(0.0, 0.0), 0.0), "Center hearth should be at y=0.0")
 	_assert(is_equal_approx(world.get_ground_y(0.0, -7.0), 1.0), "Forest ridge should be at y=1.0")
 	_assert(is_equal_approx(world.get_ground_y(7.0, 6.0), 0.5), "Berry knoll should be at y=0.5")
@@ -128,6 +131,95 @@ func _test_live_simulation_and_drag() -> void:
 	main.queue_free()
 	await process_frame
 	print("[OK] Live simulation (5 colonists, GOAP, drag-drop, lighting) verified")
+
+
+func _test_all_goap_goals_on_voxel_terrain() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	main.sim_speed = 2.0
+
+	# 1. Empty pantry -> force ForageFood (Berry Knoll +0.5m) -> DeliverFood -> EatFromPantry
+	world.food_stock = 0
+	var forager: NpcAgent = world.npcs[1]
+	forager.hunger = 22.0
+	forager.energy = 95.0
+	forager.warmth = 95.0
+	forager.social = 95.0
+	forager._abort_current_plan()
+
+	# 2. Low campfire -> force ChopWood (Forest Ridge +1.0m) -> StokeCampfire
+	world.campfire_fuel = 18.0
+	var chopper: NpcAgent = world.npcs[0]
+	chopper.hunger = 95.0
+	chopper.energy = 95.0
+	chopper.warmth = 95.0
+	chopper.social = 95.0
+	chopper._abort_current_plan()
+
+	# 3. Tired colonist -> SleepAtBed
+	var sleeper: NpcAgent = world.npcs[2]
+	sleeper.hunger = 95.0
+	sleeper.energy = 18.0
+	sleeper.warmth = 95.0
+	sleeper.social = 95.0
+	sleeper._abort_current_plan()
+
+	# 4. Cold colonist -> WarmUpAtFire
+	var colder: NpcAgent = world.npcs[3]
+	colder.hunger = 95.0
+	colder.energy = 95.0
+	colder.warmth = 20.0
+	colder.social = 95.0
+	colder._abort_current_plan()
+
+	# 5. Lonely colonist -> ChatWithNpc
+	var chatter: NpcAgent = world.npcs[4]
+	chatter.hunger = 95.0
+	chatter.energy = 95.0
+	chatter.warmth = 95.0
+	chatter.social = 18.0
+	chatter._abort_current_plan()
+
+	var food_stocked := false
+	var fire_stoked := false
+	var forager_fed := false
+	var sleeper_rested := false
+	var colder_warmed := false
+	var chatter_socialized := false
+
+	# Run up to 900 real physics frames (~30s sim time @ 2x) so Jolt collisions & jumps resolve authentically
+	for _tick in 900:
+		await physics_frame
+		await process_frame
+		if world.food_stock >= 1:
+			food_stocked = true
+		if world.campfire_fuel > 40.0:
+			fire_stoked = true
+		if forager.hunger > 65.0:
+			forager_fed = true
+		if sleeper.energy > 55.0:
+			sleeper_rested = true
+		if colder.warmth > 55.0:
+			colder_warmed = true
+		if chatter.social > 55.0:
+			chatter_socialized = true
+		if food_stocked and fire_stoked and forager_fed and sleeper_rested and colder_warmed and chatter_socialized:
+			break
+
+	_assert(food_stocked, "Forage -> Deliver failed to stock pantry on voxel terrain (food_stock=%d)" % world.food_stock)
+	_assert(fire_stoked, "Chop -> Stoke failed on +1.0m Forest Ridge (campfire_fuel=%.1f)" % world.campfire_fuel)
+	_assert(forager_fed, "Forager failed to complete EatFromPantry (hunger=%.1f)" % forager.hunger)
+	_assert(sleeper_rested, "Sleeper failed to complete SleepAtBed (energy=%.1f)" % sleeper.energy)
+	_assert(colder_warmed, "Colder failed to complete WarmUpAtFire (warmth=%.1f)" % colder.warmth)
+	_assert(chatter_socialized, "Chatter failed to complete ChatWithNpc (social=%.1f)" % chatter.social)
+
+	main.queue_free()
+	await process_frame
+	print("[OK] All 6 GOAP goals verified end-to-end on real multi-elevation VoxelTerrain")
 
 
 func _test_responsive_ui_viewports() -> void:

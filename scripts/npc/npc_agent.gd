@@ -33,6 +33,15 @@ var _replan_cooldown: float = 0.0
 var _context_boost_goal: String = ""
 var _context_boost_timer: float = 0.0
 
+# A* voxel navigation & jump state
+var _waypoints: PackedVector3Array = PackedVector3Array()
+var _waypoint_idx: int = 0
+var _path_target: Vector3 = Vector3(999, 999, 999)
+var _path_refresh_t: float = 0.0
+var _jump_cooldown: float = 0.0
+var _stuck_timer: float = 0.0
+var _last_progress_pos: Vector3 = Vector3.ZERO
+
 # Drag & physics drop state
 var is_dragged: bool = false
 var _is_falling_after_drag: bool = false
@@ -86,6 +95,8 @@ func _ready() -> void:
 		char_inst.scale = Vector3.ONE * 1.35
 		_visual_root.add_child(char_inst)
 		_anim_player = _find_anim_player(char_inst)
+		if _world != null and _world.has_method("apply_gi_to_model"):
+			_world.apply_gi_to_model(char_inst)
 
 	_carried_node = Node3D.new()
 	_carried_node.name = "CarriedProp"
@@ -262,11 +273,11 @@ func step(delta: float, sim_scale: float) -> void:
 	if is_dragged:
 		return
 
-	# Handle Jolt Physics gravity fall after release
-	if _is_falling_after_drag or not is_on_floor():
+	# Handle Jolt Physics gravity fall ONLY after drag-drop release
+	if _is_falling_after_drag:
 		velocity.y -= GRAVITY * delta
 		move_and_slide()
-		if is_on_floor() and _was_in_air:
+		if is_on_floor():
 			_was_in_air = false
 			_is_falling_after_drag = false
 			velocity = Vector3.ZERO
@@ -292,6 +303,8 @@ func step(delta: float, sim_scale: float) -> void:
 			_context_boost_goal = ""
 
 	_replan_cooldown = maxf(0.0, _replan_cooldown - sim_dt)
+	_jump_cooldown = maxf(0.0, _jump_cooldown - sim_dt)
+	_path_refresh_t = maxf(0.0, _path_refresh_t - sim_dt)
 	_tick_goap(sim_dt)
 
 
@@ -344,7 +357,7 @@ func _tick_goap(sim_dt: float) -> void:
 	var dist_xz := Vector2(global_position.x - target.x, global_position.z - target.z).length()
 
 	if not _action_started:
-		if dist_xz > _active_action.interaction_range:
+		if dist_xz > _active_action.interaction_range or absf(global_position.y - target.y) > 0.78:
 			_move_toward(target, sim_dt)
 			return
 		# Arrived in range
@@ -373,7 +386,30 @@ func _tick_goap(sim_dt: float) -> void:
 
 
 func _move_toward(target: Vector3, sim_dt: float) -> void:
-	var to_target := target - global_position
+	# Recompute A* voxel path when target changes or refresh interval elapses
+	if _world != null and (_path_refresh_t <= 0.0 or _path_target.distance_to(target) > 0.75 or _waypoints.is_empty()):
+		_path_target = target
+		_path_refresh_t = 0.85
+		_waypoints = _world.find_path(global_position, target)
+		_waypoint_idx = 0
+		# Skip waypoints we already stand inside
+		while _waypoint_idx < _waypoints.size() - 1:
+			var wp := _waypoints[_waypoint_idx]
+			if Vector2(global_position.x - wp.x, global_position.z - wp.z).length() < 0.55:
+				_waypoint_idx += 1
+			else:
+				break
+
+	var steer_target := target
+	if _waypoint_idx < _waypoints.size():
+		var wp := _waypoints[_waypoint_idx]
+		if Vector2(global_position.x - wp.x, global_position.z - wp.z).length() < 0.48 and _waypoint_idx < _waypoints.size() - 1:
+			_waypoint_idx += 1
+			wp = _waypoints[_waypoint_idx]
+		if _waypoint_idx < _waypoints.size() - 1:
+			steer_target = wp
+
+	var to_target := steer_target - global_position
 	to_target.y = 0.0
 	var len_xz := to_target.length()
 	if len_xz < 0.01:
@@ -385,46 +421,51 @@ func _move_toward(target: Vector3, sim_dt: float) -> void:
 		var from_fire: Vector3 = global_position - _world.campfire_pos
 		from_fire.y = 0.0
 		var fire_d: float = from_fire.length()
-		if fire_d > 0.01 and fire_d < 1.15:
-			dir += from_fire.normalized() * (1.15 - fire_d) * 1.4
+		if fire_d > 0.01 and fire_d < 1.05:
+			dir += from_fire.normalized() * (1.05 - fire_d) * 1.4
 		for other in _world.npcs:
 			if other == self or not is_instance_valid(other) or other.is_dragged:
 				continue
 			var sep: Vector3 = global_position - other.global_position
 			sep.y = 0.0
 			var d: float = sep.length()
-			if d > 0.01 and d < 0.85:
-				dir += sep.normalized() * (0.85 - d) * 1.1
+			if d > 0.01 and d < 0.75:
+				dir += sep.normalized() * (0.75 - d) * 1.0
 
 	dir.y = 0.0
 	if dir.length_squared() > 0.001:
 		dir = dir.normalized()
 
-	# Smooth voxel step-up & pond/cliff avoidance
-	var step_up_y := 0.0
-	if _world != null:
-		var probe: Vector3 = global_position + dir * 0.52
-		if _world.is_water_at(probe.x, probe.z) or _world.get_ground_y(probe.x, probe.z) - global_position.y > 0.65:
-			# Steer tangentially around steep cliff or pond
-			var side := Vector3(-dir.z, 0.0, dir.x)
-			var probe_side: Vector3 = global_position + side * 0.55
-			if not _world.is_water_at(probe_side.x, probe_side.z) and _world.get_ground_y(probe_side.x, probe_side.z) - global_position.y <= 0.65:
-				dir = (dir * 0.35 + side * 0.85).normalized()
-			else:
-				dir = (dir * 0.35 - side * 0.85).normalized()
-		var ahead_y: float = _world.get_ground_y(global_position.x + dir.x * 0.45, global_position.z + dir.z * 0.45)
+	# Detect stuck condition and recover with hop + repath
+	if Vector2(global_position.x - _last_progress_pos.x, global_position.z - _last_progress_pos.z).length() < 0.14:
+		_stuck_timer += sim_dt
+		if _stuck_timer >= 0.85:
+			_stuck_timer = 0.0
+			_path_refresh_t = 0.0
+			if is_on_floor() and _jump_cooldown <= 0.0:
+				velocity.y = 8.4
+				_jump_cooldown = 0.45
+	else:
+		_stuck_timer = 0.0
+		_last_progress_pos = global_position
+
+	# Real Jolt Physics jumping up 0.5m step slabs and 1.0m voxel ledges
+	if _world != null and is_on_floor() and _jump_cooldown <= 0.0:
 		var here_y: float = _world.get_ground_y(global_position.x, global_position.z)
-		var target_ground: float = maxf(ahead_y, here_y)
-		if target_ground > global_position.y + 0.02 and target_ground - global_position.y <= 0.65:
-			step_up_y = target_ground - global_position.y
+		var ahead_y: float = _world.get_ground_y(global_position.x + dir.x * 0.56, global_position.z + dir.z * 0.56)
+		var next_wp_y: float = steer_target.y
+		var climb_dh := maxf(ahead_y - here_y, next_wp_y - global_position.y)
+		if climb_dh > 0.10 and climb_dh <= 1.12:
+			velocity.y = 6.5 if climb_dh <= 0.56 else 8.8
+			_jump_cooldown = 0.42
 
 	velocity.x = dir.x * MOVE_SPEED
 	velocity.z = dir.z * MOVE_SPEED
-	if step_up_y > 0.0:
-		global_position.y += minf(step_up_y, 5.5 * sim_dt)
-		velocity.y = 0.0
+	var phys_dt := minf(0.05, get_process_delta_time())
+	if is_on_floor() and velocity.y <= 0.0:
+		velocity.y = -1.5
 	else:
-		velocity.y = -2.5
+		velocity.y -= GRAVITY * phys_dt
 	move_and_slide()
 
 	# Keep inside diorama meadow bounds
@@ -432,7 +473,7 @@ func _move_toward(target: Vector3, sim_dt: float) -> void:
 	global_position.z = clampf(global_position.z, -12.2, 12.2)
 
 	face_toward(global_position + dir, sim_dt)
-	_play_anim("walk")
+	_play_anim("jump" if not is_on_floor() and velocity.y > 0.5 else "walk")
 
 
 func _abort_current_plan() -> void:
@@ -441,6 +482,8 @@ func _abort_current_plan() -> void:
 	_active_action = null
 	_action_started = false
 	_plan.clear()
+	_waypoints.clear()
+	_waypoint_idx = 0
 	current_action_name = "Re-planning"
 	_refresh_plan_labels()
 

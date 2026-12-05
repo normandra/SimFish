@@ -56,6 +56,10 @@ var _surface_kind: PackedByteArray # 0=grass,1=hearth,2=trail,3=rock,4=sand,5=wa
 
 var _mesh_instance: MeshInstance3D
 var _collider: CollisionShape3D
+var _astar: AStar2D = AStar2D.new()
+var _top_slice_grid: PackedInt32Array
+var _top_tile_grid: PackedInt32Array
+var terrain_material: ShaderMaterial
 var vertex_count: int = 0
 
 
@@ -64,6 +68,7 @@ func _ready() -> void:
 	collision_layer = 1
 	collision_mask = 0
 	_generate_layout()
+	_build_nav_graph()
 	_build_mesh_and_collider()
 	_build_water_surface()
 
@@ -109,6 +114,12 @@ func _generate_layout() -> void:
 	_surface_kind.resize(GRID_SIZE * GRID_SIZE)
 	_surface_kind.fill(0)
 
+	_top_slice_grid = PackedInt32Array()
+	_top_slice_grid.resize(GRID_SIZE * GRID_SIZE)
+
+	_top_tile_grid = PackedInt32Array()
+	_top_tile_grid.resize(GRID_SIZE * GRID_SIZE)
+
 	for gz in range(GRID_MIN, GRID_MAX + 1):
 		for gx in range(GRID_MIN, GRID_MAX + 1):
 			var cidx := _col_idx(gx, gz)
@@ -141,7 +152,7 @@ func _generate_layout() -> void:
 			elif (gz >= -9 and gz <= -6 and gx >= -4 and gx <= 10) or (gx >= 8 and gx <= 10 and gz >= -5 and gz <= 2):
 				top_slice = 2 # y = +1.0m terrace
 				kind = 0
-			elif (gz == -5 and gx >= -3 and gx <= 7) or (gx == 7 and gz >= -4 and gz <= 1):
+			elif (gz == -5 and gx >= -4 and gx <= 7) or (gx == 7 and gz >= -4 and gz <= 1):
 				top_slice = 1 # y = +0.5m step slab walkway
 				kind = 2 if (gx >= 1 and gx <= 3 and gz == -5) else 0
 			# 4. South-East Berry Knoll (+0.5m gentle rise with step edge)
@@ -167,13 +178,18 @@ func _generate_layout() -> void:
 
 			_top_y_grid[cidx] = float(top_slice) * SLICE_HEIGHT
 			_surface_kind[cidx] = kind
+			_top_slice_grid[cidx] = top_slice
 
 			# Fill solid vertical slices from SLICE_MIN up to (top_slice - 1)
 			# Note: top_slice = 0 means slices -6..-1 are solid (top face at y=0.0)
 			var max_solid_sy := top_slice - 1
+			var top_tile := Tile.GRASS_TOP
 			for sy in range(SLICE_MIN, max_solid_sy + 1):
 				var tile := _pick_voxel_tile(sy, max_solid_sy, kind)
 				_voxels[_vox_idx(gx, sy, gz)] = tile + 1
+				if sy == max_solid_sy:
+					top_tile = tile
+			_top_tile_grid[cidx] = top_tile
 
 
 func _pick_voxel_tile(sy: int, max_sy: int, kind: int) -> int:
@@ -386,6 +402,7 @@ func _build_mesh_and_collider() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = SHADER_TERRAIN
 	mat.set_shader_parameter("atlas_tex", _build_atlas_texture())
+	terrain_material = mat
 	_mesh_instance.material_override = mat
 	add_child(_mesh_instance)
 
@@ -481,3 +498,95 @@ func is_water_at(world_x: float, world_z: float) -> bool:
 	if not _in_bounds(gx, gz):
 		return false
 	return _water_grid[_col_idx(gx, gz)] != 0
+
+
+func is_solid_slice(gx: int, sy: int, gz: int) -> bool:
+	return _is_solid(gx, sy, gz)
+
+
+func get_column_top_slice(gx: int, gz: int) -> int:
+	if not _in_bounds(gx, gz):
+		return 0
+	return _top_slice_grid[_col_idx(gx, gz)]
+
+
+func get_column_top_tile(gx: int, gz: int) -> int:
+	if not _in_bounds(gx, gz):
+		return Tile.GRASS_TOP
+	return _top_tile_grid[_col_idx(gx, gz)]
+
+
+func is_water_column(gx: int, gz: int) -> bool:
+	if not _in_bounds(gx, gz):
+		return false
+	return _water_grid[_col_idx(gx, gz)] != 0
+
+
+func _is_nav_walkable(gx: int, gz: int) -> bool:
+	if gx < -12 or gx > 12 or gz < -12 or gz > 12:
+		return false
+	if _water_grid[_col_idx(gx, gz)] != 0:
+		return false
+	# Impassable central campfire & pantry workbench footprint
+	if gx == 0 and gz == 0:
+		return false
+	if (gx == 4 or gx == 5) and (gz == -3 or gz == -2):
+		return false
+	return true
+
+
+func _build_nav_graph() -> void:
+	_astar.clear()
+	for gz in range(-12, 13):
+		for gx in range(-12, 13):
+			if not _is_nav_walkable(gx, gz):
+				continue
+			var id := _col_idx(gx, gz)
+			_astar.add_point(id, Vector2(float(gx) + 0.5, float(gz) + 0.5), 1.0)
+
+	for gz in range(-12, 13):
+		for gx in range(-12, 13):
+			var id := _col_idx(gx, gz)
+			if not _astar.has_point(id):
+				continue
+			var h_a := _top_y_grid[id]
+			for dir in [Vector2i(1, 0), Vector2i(0, 1)]:
+				var nx: int = gx + dir.x
+				var nz: int = gz + dir.y
+				if not _is_nav_walkable(nx, nz):
+					continue
+				var nid := _col_idx(nx, nz)
+				var h_b := _top_y_grid[nid]
+				var dh := absf(h_b - h_a)
+				if dh <= 1.05:
+					_astar.connect_points(id, nid, true)
+
+			# Diagonal links only when both orthogonal corners are walkable & gentle
+			for diag in [Vector2i(1, 1), Vector2i(-1, 1)]:
+				var nx: int = gx + diag.x
+				var nz: int = gz + diag.y
+				if not _is_nav_walkable(nx, nz):
+					continue
+				if not _is_nav_walkable(nx, gz) or not _is_nav_walkable(gx, nz):
+					continue
+				var nid := _col_idx(nx, nz)
+				var h_b := _top_y_grid[nid]
+				var h_o1 := _top_y_grid[_col_idx(nx, gz)]
+				var h_o2 := _top_y_grid[_col_idx(gx, nz)]
+				if absf(h_b - h_a) <= 0.55 and absf(h_o1 - h_a) <= 0.55 and absf(h_o2 - h_a) <= 0.55:
+					_astar.connect_points(id, nid, true)
+
+
+func find_path(from_world: Vector3, to_world: Vector3) -> PackedVector3Array:
+	var result := PackedVector3Array()
+	if _astar.get_point_count() == 0:
+		return result
+	var start_id := _astar.get_closest_point(Vector2(from_world.x, from_world.z))
+	var end_id := _astar.get_closest_point(Vector2(to_world.x, to_world.z))
+	if start_id == -1 or end_id == -1:
+		return result
+	var pts := _astar.get_point_path(start_id, end_id)
+	for p in pts:
+		var y := get_surface_y(p.x, p.y)
+		result.append(Vector3(p.x, y, p.y))
+	return result
