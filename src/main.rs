@@ -1,12 +1,20 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
 use glam::{DQuat, DVec3, IVec3};
+#[cfg(not(target_arch = "wasm32"))]
 use simfish::camera::{CameraController, CameraMode};
+#[cfg(not(target_arch = "wasm32"))]
 use simfish::render::GpuRenderer;
+#[cfg(not(target_arch = "wasm32"))]
 use simfish::sim::solar_system::{RaycastResult, SolarSystem};
+#[cfg(not(target_arch = "wasm32"))]
 use simfish::sim::world_config::WorldGenConfig;
+#[cfg(not(target_arch = "wasm32"))]
 use simfish::ui::{apply_simfish_theme, draw_ui, UiState};
 
+#[cfg(not(target_arch = "wasm32"))]
 fn render_screenshot_frame(
     renderer: &mut GpuRenderer,
     egui_ctx: &egui::Context,
@@ -47,6 +55,7 @@ fn render_screenshot_frame(
     println!("[SCREENSHOT] Saved {}", out_path.display());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_screenshot_suite(out_dir: PathBuf) {
     std::fs::create_dir_all(&out_dir).expect("Create output directory");
     let mut renderer = pollster::block_on(GpuRenderer::new_headless(1280, 720));
@@ -148,6 +157,7 @@ fn run_screenshot_suite(out_dir: PathBuf) {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
@@ -161,3 +171,6 @@ fn main() {
     }
     simfish::app::run_native();
 }
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}

@@ -10,7 +10,7 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/pkg"
 
 echo "==> Compiling Rust + wgpu engine to wasm32-unknown-unknown..."
-cargo build --release --target wasm32-unknown-unknown
+cargo build --lib --release --target wasm32-unknown-unknown
 
 echo "==> Generating JS + WebAssembly bindings via wasm-bindgen..."
 wasm-bindgen \
