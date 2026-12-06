@@ -371,6 +371,7 @@ class StokeCampfireAction extends GoapAction:
 
 class MineResourceAction extends GoapAction:
 	var _mine_id: int = -1
+	var _quarry_target: Dictionary = {}
 	var _elapsed: float = 0.0
 	var _vfx_cd: float = 0.0
 
@@ -383,7 +384,9 @@ class MineResourceAction extends GoapAction:
 		effects = {"has_mineral": true}
 
 	func check_procedural_precondition(npc: Node, world: Node) -> bool:
-		return world != null and world.has_available_mine(npc)
+		if world == null:
+			return false
+		return world.has_available_mine(npc) or world.has_terrain_quarry_target(npc)
 
 	func _preferred_kind(npc: Node, world: Node) -> String:
 		var site: BuildingEntity = world.get_active_construction_site()
@@ -394,33 +397,45 @@ class MineResourceAction extends GoapAction:
 		return "stone"
 
 	func get_target_position(npc: Node, world: Node) -> Vector3:
-		if _mine_id == -1:
+		if _mine_id == -1 and _quarry_target.is_empty():
 			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(npc, world))
-		if _mine_id == -1:
-			return npc.global_position
-		return world.get_mine_pos(_mine_id)
+			if _mine_id == -1:
+				_quarry_target = world.find_terrain_quarry_target(npc.global_position, npc)
+		if _mine_id != -1:
+			return world.get_mine_pos(_mine_id)
+		if not _quarry_target.is_empty():
+			return _quarry_target.get("stand_pos", npc.global_position)
+		return npc.global_position
 
 	func on_start(npc: Node, world: Node) -> bool:
 		_elapsed = 0.0
 		_vfx_cd = 0.3
-		if _mine_id == -1:
+		if _mine_id == -1 and _quarry_target.is_empty():
 			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(npc, world))
-		return _mine_id != -1
+			if _mine_id == -1:
+				_quarry_target = world.find_terrain_quarry_target(npc.global_position, npc)
+		return _mine_id != -1 or not _quarry_target.is_empty()
 
 	func perform(npc: Node, world: Node, delta: float) -> int:
 		_elapsed += delta
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.72
-			var mp: Vector3 = world.get_mine_pos(_mine_id)
-			VfxFactory.spawn_burst(world.get_vfx_root(), mp + mp.normalized() * 0.75, "stoke")
-		var hard: float = world.get_mine_hardness(_mine_id)
+			var mp: Vector3 = world.get_mine_pos(_mine_id) if _mine_id != -1 else _quarry_target.get("world_pos", npc.global_position)
+			VfxFactory.spawn_burst(world.get_vfx_root(), mp + mp.normalized() * 0.45, "stoke")
+		var hard: float = world.get_mine_hardness(_mine_id) if _mine_id != -1 else 0.55
 		var dur: float = (2.6 + hard * 1.4) / float(npc.get_work_speed_mult())
 		if _elapsed >= dur:
-			var kind: String = world.complete_mine_dig(_mine_id, npc)
-			npc.set_carried_item(kind)
-			npc.record_history("Mined %s" % kind, world)
-			_mine_id = -1
+			if _mine_id != -1:
+				var kind: String = world.complete_mine_dig(_mine_id, npc)
+				npc.set_carried_item(kind)
+				npc.record_history("Mined %s" % kind, world)
+				_mine_id = -1
+			else:
+				var q_kind: String = world.complete_terrain_dig(int(_quarry_target.get("cid", -1)), int(_quarry_target.get("layer", -1)), npc)
+				npc.set_carried_item(q_kind)
+				npc.record_history("Excavated %s block" % q_kind, world)
+				_quarry_target.clear()
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -428,6 +443,7 @@ class MineResourceAction extends GoapAction:
 		if _mine_id != -1:
 			world.release_mine(_mine_id, npc)
 			_mine_id = -1
+		_quarry_target.clear()
 
 	func get_active_anim() -> String:
 		return "attack-melee-right"

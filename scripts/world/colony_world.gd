@@ -159,6 +159,10 @@ var _props_root: Node3D
 var _vfx_root: Node3D
 var _cloud_ring: Node3D
 var _fire_logs_visual: Array[Node3D] = []
+var _grass_mm: MultiMeshInstance3D = null
+var _grass_cell_ids: PackedInt32Array = PackedInt32Array()
+var _pebble_mm: MultiMeshInstance3D = null
+var _pebble_cell_ids: PackedInt32Array = PackedInt32Array()
 
 var _next_tree_id: int = 0
 var _next_farm_id: int = 0
@@ -1063,6 +1067,8 @@ func _build_ecological_forest_and_berries() -> void:
 		for c in planet_terrain.get_cells():
 			if bool(c["is_water"]) or bool(c["blocked"]):
 				continue
+			if int(c.get("biome", PlanetTerrain.Biome.TEMPERATE_GRASS)) == PlanetTerrain.Biome.SNOW_PEAK:
+				continue
 			var d: Vector3 = c["dir"]
 			var near_center := false
 			for c_dir in PlanetTerrain.SPAWN_CLEARING_DIRS:
@@ -1109,7 +1115,8 @@ func _is_valid_seed_spot(world_pt: Vector3) -> bool:
 	var ci := planet_terrain.get_cell_info(d)
 	if bool(ci["is_water"]) or bool(ci["blocked"]):
 		return false
-	if int(ci.get("biome", PlanetTerrain.Biome.TEMPERATE_GRASS)) == PlanetTerrain.Biome.ARID_DESERT:
+	var bi_seed: int = int(ci.get("biome", PlanetTerrain.Biome.TEMPERATE_GRASS))
+	if bi_seed == PlanetTerrain.Biome.ARID_DESERT or bi_seed == PlanetTerrain.Biome.SNOW_PEAK:
 		return false
 	if float(ci["fertility"]) < 0.38 or float(ci.get("moisture", 0.5)) < 0.25:
 		return false
@@ -1759,6 +1766,10 @@ func _build_instanced_ground_details() -> void:
 	var cells := planet_terrain.get_cells()
 	var grass_xforms: Array[Transform3D] = []
 	var pebble_xforms: Array[Transform3D] = []
+	_grass_cell_ids.clear()
+	_pebble_cell_ids.clear()
+	_grass_mm = null
+	_pebble_mm = null
 	for i in range(0, cells.size(), 9):
 		var c: Dictionary = cells[i]
 		if bool(c["is_water"]) or bool(c["blocked"]):
@@ -1771,10 +1782,12 @@ func _build_instanced_ground_details() -> void:
 			if grass_xforms.size() < 120:
 				var xform := Transform3D(b.scaled(Vector3(1.0, 0.8 + float(i % 3) * 0.25, 1.0)), pt + d * 0.14)
 				grass_xforms.append(xform)
+				_grass_cell_ids.append(int(c["id"]))
 		elif pebble_xforms.size() < 80:
 			var sc := 0.8 + float(i % 3) * 0.35
 			var pxform := Transform3D(b.scaled(Vector3(sc, sc * 0.6, sc)), pt + d * 0.06)
 			pebble_xforms.append(pxform)
+			_pebble_cell_ids.append(int(c["id"]))
 
 	if not grass_xforms.is_empty():
 		var g_mm := MultiMeshInstance3D.new()
@@ -1796,9 +1809,11 @@ func _build_instanced_ground_details() -> void:
 		g_mm.multimesh = gm
 		g_mm.material_override = g_mat
 		_props_root.add_child(g_mm)
+		_grass_mm = g_mm
 
 	if not pebble_xforms.is_empty():
 		var p_mm := MultiMeshInstance3D.new()
+		_pebble_mm = p_mm
 		p_mm.name = "TerrainPebblesMultiMesh"
 		p_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var pm := MultiMesh.new()
@@ -2214,7 +2229,84 @@ func complete_mine_dig(mine_id: int, npc: Node) -> String:
 		return "stone"
 	var actor: String = npc.npc_name if npc != null and is_instance_valid(npc) else ""
 	var knows_deep := npc != null and is_instance_valid(npc) and npc.has_method("knows_tech") and bool(npc.knows_tech("deep_mining"))
-	return mn.extract_one(self, actor, knows_deep)
+	var res_kind: String = mn.extract_one(self, actor, knows_deep)
+	if planet_terrain != null:
+		var cid: int = planet_terrain.get_cell_index(mn.global_position.normalized())
+		var top_l: int = planet_terrain.get_highest_solid_layer(cid)
+		if top_l > 2:
+			dig_terrain_voxel(cid, top_l, actor)
+	return res_kind
+
+
+func dig_terrain_voxel(cid: int, layer: int, actor_name: String = "") -> Dictionary:
+	if planet_terrain == null:
+		return {"ok": false}
+	var res: Dictionary = planet_terrain.dig_voxel(cid, layer)
+	if not bool(res.get("ok", false)):
+		return res
+	var world_pos: Vector3 = res.get("world_pos", Vector3.ZERO)
+	if _vfx_root != null:
+		VfxFactory.spawn_burst(_vfx_root, world_pos, "stoke")
+	var yk: String = str(res.get("yield_kind", "stone"))
+	if yk == "copper" or yk == "iron":
+		if _vfx_root != null:
+			VfxFactory.spawn_burst(_vfx_root, world_pos + world_pos.normalized() * 0.25, "discover")
+		if actor_name.is_empty():
+			ore_stock += 1
+			colony_stats_changed.emit()
+		var who: String = actor_name if not actor_name.is_empty() else "Excavation"
+		record_world_event("mining", "%s uncovered a %s" % [who, str(res.get("block_name", "Ore Vein"))])
+	elif yk == "stone" and actor_name.is_empty():
+		stone_stock += 1
+		colony_stats_changed.emit()
+	_reground_cell_entities(cid)
+	return res
+
+
+func _reground_cell_entities(cid: int) -> void:
+	if planet_terrain == null:
+		return
+	var groups := [trees, bushes, farm_plots, mine_nodes, cairns, animals, npcs]
+	for grp in groups:
+		for ent in grp:
+			if ent is Node3D and is_instance_valid(ent):
+				var n3: Node3D = ent as Node3D
+				var d: Vector3 = n3.global_position.normalized()
+				if planet_terrain.get_cell_index(d) == cid:
+					n3.global_position = d * planet_terrain.get_surface_radius(d)
+	var zero_xf := Transform3D(Basis().scaled(Vector3.ZERO), Vector3.ZERO)
+	if is_instance_valid(_grass_mm) and _grass_mm.multimesh != null:
+		for gi in _grass_cell_ids.size():
+			if _grass_cell_ids[gi] == cid:
+				_grass_mm.multimesh.set_instance_transform(gi, zero_xf)
+	if is_instance_valid(_pebble_mm) and _pebble_mm.multimesh != null:
+		for pi in _pebble_cell_ids.size():
+			if _pebble_cell_ids[pi] == cid:
+				_pebble_mm.multimesh.set_instance_transform(pi, zero_xf)
+
+
+func has_terrain_quarry_target(npc: Node) -> bool:
+	if planet_terrain == null:
+		return false
+	var pos: Vector3 = (npc as Node3D).global_position if npc is Node3D else Vector3.UP * get_planet_radius()
+	var tgt: Dictionary = find_terrain_quarry_target(pos, npc)
+	return bool(tgt.get("ok", false))
+
+
+func find_terrain_quarry_target(from_pos: Vector3, _npc: Node) -> Dictionary:
+	if planet_terrain == null:
+		return {}
+	return planet_terrain.find_nearest_diggable_ore_or_stone(from_pos, 22.0)
+
+
+func complete_terrain_dig(cid: int, layer: int, npc: Node) -> String:
+	var actor: String = npc.npc_name if npc != null and is_instance_valid(npc) else ""
+	var knows_deep := npc != null and is_instance_valid(npc) and npc.has_method("knows_tech") and bool(npc.knows_tech("deep_mining"))
+	var res: Dictionary = dig_terrain_voxel(cid, layer, actor)
+	var yk: String = str(res.get("yield_kind", "stone"))
+	if (yk == "copper" or yk == "iron") and knows_deep:
+		return "ore"
+	return "stone"
 
 
 func release_mine(mine_id: int, npc: Node) -> void:

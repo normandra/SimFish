@@ -9,6 +9,7 @@ signal close_inspector_requested
 signal entity_selected_from_ui(entity: Node)
 signal entity_focus_requested(entity: Node)
 signal new_world_requested
+signal dig_mode_toggled(enabled: bool)
 
 const ICON_PAUSE := preload("res://assets/kenney/icons/pause.png")
 const ICON_PLAY := preload("res://assets/kenney/icons/right.png")
@@ -48,7 +49,9 @@ var _clock_btn: Button
 var _pop_label: Label
 var _history_btn: Button
 var _bonds_btn: Button
+var _dig_btn: Button
 var _new_world_btn: Button
+var _dig_mode_active: bool = false
 var _speed_buttons: Dictionary = {} # float -> Button
 var _help_button: Button
 
@@ -266,6 +269,22 @@ func _build_status_panel(parent: Control) -> void:
 	_bonds_btn.pressed.connect(func() -> void: _toggle_left_drawer("bonds"))
 	view_group.add_child(_bonds_btn)
 
+	_dig_btn = Button.new()
+	_dig_btn.name = "DigToggleBtn"
+	_dig_btn.text = "Dig"
+	_dig_btn.icon = ICON_WRENCH
+	_dig_btn.expand_icon = true
+	_dig_btn.add_theme_constant_override("icon_max_width", 14)
+	_dig_btn.custom_minimum_size = Vector2(58, 28)
+	_dig_btn.tooltip_text = "Minecraft Dig Mode (X): click voxel blocks to excavate"
+	_dig_btn.focus_mode = Control.FOCUS_NONE
+	_dig_btn.add_theme_font_size_override("font_size", 12)
+	_dig_btn.pressed.connect(func() -> void:
+		set_dig_mode(not _dig_mode_active)
+		dig_mode_toggled.emit(_dig_mode_active)
+	)
+	view_group.add_child(_dig_btn)
+
 	_help_button = _make_icon_button(ICON_HELP, "Controls", 28)
 	_help_button.name = "HelpToggleBtn"
 	_help_button.pressed.connect(func() -> void: _toggle_left_drawer("help"))
@@ -275,6 +294,12 @@ func _build_status_panel(parent: Control) -> void:
 	_new_world_btn.name = "NewWorldBtn"
 	_new_world_btn.pressed.connect(func() -> void: new_world_requested.emit())
 	view_group.add_child(_new_world_btn)
+
+
+func set_dig_mode(enabled: bool) -> void:
+	_dig_mode_active = enabled
+	if is_instance_valid(_dig_btn):
+		_dig_btn.theme_type_variation = &"ActiveButton" if enabled else &""
 
 
 func _toggle_left_drawer(kind: String) -> void:
@@ -552,6 +577,7 @@ func _build_help_panel(parent: Control) -> void:
 		["Drag / WASD", "Orbit"],
 		["Q / E", "Roll"],
 		["Click", "Inspect"],
+		["X / Dig", "Mine Voxel"],
 		["F / 2x Click", "Focus"],
 		["Space", "Pause"],
 	]
@@ -983,7 +1009,7 @@ func _reflow_layout() -> void:
 	var narrow := vp.x < 680.0
 	var short_h := vp.y < 540.0
 	if is_instance_valid(_status_row):
-		_status_row.vertical = vp.x < 560.0
+		_status_row.vertical = vp.x < 620.0
 	_top_row.vertical = narrow
 	_top_spacer.visible = not narrow
 	_inspector_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if narrow else Control.SIZE_SHRINK_END

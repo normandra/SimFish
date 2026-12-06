@@ -33,7 +33,7 @@ void fragment() {
 
 	// Subtle procedural micro-bump from atlas luminance gradients
 	float du = 1.0 / 512.0;
-	float dv = 1.0 / 384.0;
+	float dv = 1.0 / 512.0;
 	float gx = tex_luma(UV + vec2(du, 0.0)) - tex_luma(UV - vec2(du, 0.0));
 	float gy = tex_luma(UV + vec2(0.0, dv)) - tex_luma(UV - vec2(0.0, dv));
 	NORMAL = normalize(NORMAL + vec3(-gx * 1.45, -gy * 1.45, 0.0));

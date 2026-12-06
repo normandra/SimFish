@@ -4,15 +4,17 @@ extends StaticBody3D
 
 const FACE_RES: int = 20
 const BASE_RADIUS: float = 24.0
-const STEP_H: float = 0.58
+const STEP_H: float = 0.62
 const WATER_RADIUS: float = 23.62
-const MIN_ELEV: int = -1 # seabed
-const MAX_ELEV: int = 2
+const MIN_ELEV: int = -3 # deep planetary bedrock floor
+const MAX_ELEV: int = 6 # towering alpine peaks
+const LAYER_COUNT: int = MAX_ELEV - MIN_ELEV + 1
+const CHUNK_DIV: int = 2 # 2x2 chunks per face -> 24 fast-rebuild chunks
 
 const MOIST_TEX_W: int = 64
 const MOIST_TEX_H: int = 32
 
-enum Biome { OCEAN, LUSH_WETLAND, TEMPERATE_GRASS, DRY_SAVANNA, ARID_DESERT, HIGHLAND_ALPINE }
+enum Biome { OCEAN, LUSH_WETLAND, TEMPERATE_GRASS, DRY_SAVANNA, ARID_DESERT, HIGHLAND_ALPINE, SNOW_PEAK }
 
 const BIOME_NAMES: Dictionary = {
 	Biome.OCEAN: "Ocean",
@@ -21,6 +23,7 @@ const BIOME_NAMES: Dictionary = {
 	Biome.DRY_SAVANNA: "Dry Savanna",
 	Biome.ARID_DESERT: "Arid Desert",
 	Biome.HIGHLAND_ALPINE: "Alpine Highland",
+	Biome.SNOW_PEAK: "Snowy Peak",
 }
 
 const SPAWN_CLEARING_DIRS: Array[Vector3] = [
@@ -30,7 +33,7 @@ const SPAWN_CLEARING_DIRS: Array[Vector3] = [
 ]
 
 const ATLAS_COLS: int = 4
-const ATLAS_ROWS: int = 3
+const ATLAS_ROWS: int = 4
 const TILE_PX: int = 128
 
 enum Tile {
@@ -45,6 +48,52 @@ enum Tile {
 	STONE_GRASS = 8,
 	SAND = 9,
 	WATER = 10,
+	SNOW = 11,
+	CAVE_STONE = 12,
+	ORE_COPPER = 13,
+	ORE_IRON = 14,
+	BEDROCK = 15,
+}
+
+enum Block {
+	AIR = 0,
+	DIRT = 1,
+	GRASS = 2,
+	SAND = 3,
+	STONE = 4,
+	MOSS_STONE = 5,
+	SNOW = 6,
+	CAVE_STONE = 7,
+	ORE_COPPER = 8,
+	ORE_IRON = 9,
+	BEDROCK = 10,
+}
+
+const BLOCK_NAMES: Dictionary = {
+	Block.AIR: "Air",
+	Block.DIRT: "Dirt",
+	Block.GRASS: "Grass Turf",
+	Block.SAND: "Sand",
+	Block.STONE: "Stone",
+	Block.MOSS_STONE: "Mossy Rock",
+	Block.SNOW: "Alpine Snow",
+	Block.CAVE_STONE: "Deep Cave Stone",
+	Block.ORE_COPPER: "Copper Vein",
+	Block.ORE_IRON: "Iron Vein",
+	Block.BEDROCK: "Bedrock",
+}
+
+const BLOCK_TO_TILE: Dictionary = {
+	Block.DIRT: Tile.DIRT,
+	Block.GRASS: Tile.GRASS_TOP,
+	Block.SAND: Tile.SAND,
+	Block.STONE: Tile.STONE,
+	Block.MOSS_STONE: Tile.ROCK_MOSS,
+	Block.SNOW: Tile.SNOW,
+	Block.CAVE_STONE: Tile.CAVE_STONE,
+	Block.ORE_COPPER: Tile.ORE_COPPER,
+	Block.ORE_IRON: Tile.ORE_IRON,
+	Block.BEDROCK: Tile.BEDROCK,
 }
 
 const TILE_PATHS: Dictionary = {
@@ -76,6 +125,7 @@ const FACE_BASES := [
 ]
 
 var _cells: Array[Dictionary] = [] # 6 * face_res * face_res cells
+var _voxels: PackedByteArray = PackedByteArray() # cid * LAYER_COUNT + layer -> Block
 var face_res: int = FACE_RES
 var base_radius: float = BASE_RADIUS
 var water_radius: float = WATER_RADIUS
@@ -84,8 +134,9 @@ var wetness: float = 0.50
 var _seed_offset: Vector3 = Vector3.ZERO
 var _astar: AStar3D = AStar3D.new()
 var _water_astar: AStar3D = AStar3D.new()
-var _mesh_instance: MeshInstance3D
-var _collider: CollisionShape3D
+var _chunk_meshes: Array[MeshInstance3D] = []
+var _chunk_colliders: Array[CollisionShape3D] = []
+var _chunk_vert_counts: PackedInt32Array = PackedInt32Array()
 var _water_mesh: MeshInstance3D
 
 var _moisture_img: Image
@@ -96,6 +147,8 @@ var _moisture_dirty: bool = false
 var planet_material: ShaderMaterial
 var water_material: ShaderMaterial
 var vertex_count: int = 0
+var cave_voxel_count: int = 0
+var cave_mouth_count: int = 0
 
 
 func configure(cfg: RefCounted) -> void:
@@ -126,6 +179,9 @@ func _ready() -> void:
 	_generate_planet_cells()
 	_cache_cell_neighbors()
 	_compute_hydrology_and_biomes()
+	_populate_voxels()
+	_carve_procedural_caves()
+	_sync_all_cell_surfaces_from_voxels()
 	_init_moisture_texture()
 	_build_nav_graph()
 	_build_mesh_and_collider()
@@ -163,12 +219,19 @@ func _fbm_sphere(d: Vector3) -> float:
 	return (v1 * 0.65 + v2 * 0.35) * 0.5 + 0.5
 
 
+func _ridged_fbm_sphere(d: Vector3) -> float:
+	var n1: float = 1.0 - absf(sin(d.x * 2.8 + d.z * 2.1) * cos(d.y * 2.5 - d.x * 1.6))
+	var n2: float = 1.0 - absf(sin(d.y * 5.2 - d.z * 4.4) * cos(d.x * 4.9 + d.y * 3.1))
+	var n3: float = 1.0 - absf(sin((d.x + d.y) * 7.8 + d.z * 6.3))
+	return clampf(n1 * 0.56 + n2 * 0.30 + n3 * 0.14, 0.0, 1.0)
+
+
 func _generate_planet_cells() -> void:
 	_cells.clear()
 	_cells.resize(6 * face_res * face_res)
 	var is_baseline := (world_seed == 0 and is_equal_approx(wetness, 0.50))
-	var sea_thresh: float = 0.29 if is_baseline else lerpf(0.14, 0.46, wetness)
-	var sand_thresh: float = sea_thresh + 0.08
+	var sea_thresh: float = 0.27 if is_baseline else lerpf(0.14, 0.44, wetness)
+	var sand_thresh: float = sea_thresh + 0.075
 
 	for f in 6:
 		for iv in face_res:
@@ -184,16 +247,26 @@ func _generate_planet_cells() -> void:
 				var is_water := false
 				var blocked := false
 
-				# North Cap Clearing & Surrounding Natural Biomes
+				# North Cap Clearing & Surrounding Natural Mountains / Coastal Cove
 				if d_center.y > 0.80:
 					var vx := d_center.x
 					var vz := d_center.z
 					var r_pole := Vector2(vx, vz).length()
 
-					# North-East Forest Ridge (+1 / +2 terraced hills)
-					if vz < -0.34 and vx > -0.28 and vx < 0.52:
-						elev = 2 if (vz < -0.50 and vx > 0.04) else 1
-						tile = Tile.GRASS_TOP
+					# North-East Mountain Spine (+2 foothills up to +4/+5 alpine ridge)
+					if vz < -0.34 and vx > -0.28 and vx < 0.56:
+						if vz < -0.52 and vx > 0.02 and vx < 0.38:
+							elev = 5
+							tile = Tile.SNOW
+						elif vz < -0.46 and vx > -0.06 and vx < 0.46:
+							elev = 4
+							tile = Tile.STONE
+						elif vz < -0.41:
+							elev = 3
+							tile = Tile.ROCK_MOSS
+						else:
+							elev = 2
+							tile = Tile.GRASS_TOP
 					# South-East Berry Orchard (+1 gentle terrace)
 					elif vx > 0.24 and vz > 0.20 and r_pole < 0.56:
 						elev = 1
@@ -206,10 +279,17 @@ func _generate_planet_cells() -> void:
 					elif vx < -0.34 and vz > 0.06:
 						elev = 0
 						tile = Tile.SAND
-					# Western backdrop cliff behind clearing
-					elif vx < -0.42 and vz < -0.04:
-						elev = 1
-						tile = Tile.ROCK_MOSS
+					# Western Rocky Cliff & Scenic Cave Overlook (-X, -Z)
+					elif vx < -0.40 and vz < -0.02:
+						if vx < -0.50 and vz < -0.14:
+							elev = 4
+							tile = Tile.STONE
+						elif vx < -0.45:
+							elev = 3
+							tile = Tile.ROCK_MOSS
+						else:
+							elev = 2
+							tile = Tile.ROCK_MOSS
 					else:
 						elev = 0
 						tile = Tile.SAND if (wetness < 0.22 and r_pole > 0.28) else Tile.GRASS_TOP
@@ -223,7 +303,6 @@ func _generate_planet_cells() -> void:
 						tile = Tile.SAND if wetness < 0.16 else Tile.GRASS_TOP
 						is_water = false
 					elif clearing_dot > 0.87:
-						# Ensure each distant clearing also borders a small local cove/pond for early hydration
 						var cove_dot := d_center.dot(Vector3(0.95, 0.18, 0.25).normalized()) if c1_dot >= c2_dot else d_center.dot(Vector3(-0.88, 0.14, -0.45).normalized())
 						if cove_dot > 0.968:
 							elev = -1
@@ -231,28 +310,45 @@ func _generate_planet_cells() -> void:
 							is_water = true
 						else:
 							var rim_hash := _hash_dir(d_center * 3.0)
-							elev = 1 if rim_hash > 0.68 else 0
-							tile = Tile.ROCK_MOSS if (elev == 1 and rim_hash > 0.82) else Tile.GRASS_TOP
+							elev = 2 if rim_hash > 0.72 else 1 if rim_hash > 0.36 else 0
+							tile = Tile.ROCK_MOSS if (elev >= 2 and rim_hash > 0.78) else Tile.GRASS_TOP
 							is_water = false
 					else:
-						# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, dry plains & rocky ridges
+						# Procedural Oceans, Plains, Hills, Ridged Mountain Ranges & Snowy Peaks
 						var h_val := _fbm_sphere(d_center + _seed_offset)
 						if h_val < sea_thresh:
-							elev = -1
+							elev = -2 if h_val < sea_thresh * 0.58 else -1
 							tile = Tile.SAND
 							is_water = true
 						elif h_val < sand_thresh:
 							elev = 0
 							tile = Tile.SAND
-						elif h_val < maxf(sand_thresh + 0.14, 0.66):
-							elev = 0
-							tile = Tile.GRASS_TOP
-						elif h_val < 0.81:
-							elev = 1
-							tile = Tile.GRASS_TOP if _hash_dir(d_center + _seed_offset) > 0.24 else Tile.ROCK_MOSS
 						else:
-							elev = 2
-							tile = Tile.ROCK_MOSS if _hash_dir(d_center * 2.0 + _seed_offset) > 0.35 else Tile.STONE
+							var land_t := clampf((h_val - sea_thresh) / maxf(0.15, 1.0 - sea_thresh), 0.0, 1.0)
+							var ridge := _ridged_fbm_sphere(d_center * 1.15 + _seed_offset * 0.7)
+							var ridge_sharp := pow(ridge, 1.75)
+							var mtn := land_t * 0.52 + ridge_sharp * 0.58 + (ridge_sharp * land_t) * 0.26
+							if mtn < 0.54:
+								elev = 0
+								tile = Tile.GRASS_TOP
+							elif mtn < 0.67:
+								elev = 1
+								tile = Tile.GRASS_TOP if _hash_dir(d_center + _seed_offset) > 0.22 else Tile.ROCK_MOSS
+							elif mtn < 0.80:
+								elev = 2
+								tile = Tile.ROCK_MOSS if _hash_dir(d_center * 1.7 + _seed_offset) > 0.38 else Tile.GRASS_TOP
+							elif mtn < 0.92:
+								elev = 3
+								tile = Tile.ROCK_MOSS if _hash_dir(d_center * 2.1 + _seed_offset) > 0.45 else Tile.STONE
+							elif mtn < 1.04:
+								elev = 4
+								tile = Tile.STONE if _hash_dir(d_center * 2.5 + _seed_offset) > 0.35 else Tile.GREYSTONE
+							elif mtn < 1.15:
+								elev = 5
+								tile = Tile.SNOW
+							else:
+								elev = 6
+								tile = Tile.SNOW
 
 				var idx := _cell_idx(f, iu, iv)
 				_cells[idx] = {
@@ -326,6 +422,7 @@ func _cache_cell_neighbors() -> void:
 				var cid := _cell_idx(f, iu, iv)
 				var corners: Array = _cells[cid]["corners"]
 				var orth: Array[int] = []
+				var edge_nbrs: Array[int] = []
 				var edge_defs := [
 					{"a": corners[0], "b": corners[1], "du": 0, "dv": -1},
 					{"a": corners[1], "b": corners[2], "du": 1, "dv": 0},
@@ -334,9 +431,11 @@ func _cache_cell_neighbors() -> void:
 				]
 				for ed in edge_defs:
 					var nid := _neighbor_across_edge(f, iu, iv, int(ed["du"]), int(ed["dv"]), ed["a"], ed["b"])
+					edge_nbrs.append(nid)
 					if nid != -1 and not orth.has(nid):
 						orth.append(nid)
 				_cells[cid]["orth_neighbors"] = orth
+				_cells[cid]["edge_neighbors"] = edge_nbrs
 
 
 func _compute_hydrology_and_biomes() -> void:
@@ -397,8 +496,10 @@ func _compute_hydrology_and_biomes() -> void:
 		c["moisture"] = moisture
 		c["wetness"] = 0.0
 		_refresh_cell_derived(c)
-		# Visual sandy/rock coherence for arid inland desert & high peaks
-		if not is_water and int(c["biome"]) == Biome.ARID_DESERT and tile == Tile.GRASS_TOP:
+		# Visual sandy/snow coherence for arid inland desert & snowy alpine peaks
+		if not is_water and int(c["biome"]) == Biome.SNOW_PEAK:
+			c["tile"] = Tile.SNOW
+		elif not is_water and int(c["biome"]) == Biome.ARID_DESERT and tile == Tile.GRASS_TOP:
 			c["tile"] = Tile.SAND
 
 
@@ -409,6 +510,8 @@ func _classify_biome(c: Dictionary) -> int:
 	var moist: float = float(c.get("moisture", 0.5))
 	var water_acc: float = float(c.get("water_access", 0.5))
 	var temp: float = float(c.get("temperature", 0.5))
+	if elev >= 5 or (elev >= 4 and temp < 0.28):
+		return Biome.SNOW_PEAK
 	if elev >= 2 or (elev >= 1 and temp < 0.38):
 		return Biome.HIGHLAND_ALPINE
 	if moist < 0.22:
@@ -430,15 +533,244 @@ func _refresh_cell_derived(c: Dictionary) -> void:
 	var water_acc: float = float(c.get("water_access", 0.5))
 	var tile: int = c["tile"]
 	var base_f := 0.42
+	if biome == Biome.SNOW_PEAK or tile == Tile.SNOW or tile == Tile.BEDROCK:
+		c["fertility"] = 0.08
+		return
 	if tile == Tile.GRASS_TOP:
-		base_f = 0.86 if int(c["elev"]) == 0 else 0.72
+		base_f = 0.86 if int(c["elev"]) <= 0 else 0.70
 	elif tile == Tile.SAND:
 		base_f = 0.24
 	elif tile == Tile.ROCK_MOSS:
 		base_f = 0.38
-	elif tile == Tile.STONE or tile == Tile.GRAVEL_STONE or tile == Tile.GRAVEL_DIRT:
+	elif tile == Tile.STONE or tile == Tile.GRAVEL_STONE or tile == Tile.GRAVEL_DIRT or tile == Tile.CAVE_STONE:
 		base_f = 0.16
 	c["fertility"] = clampf(base_f * (0.45 + moist * 0.40 + water_acc * 0.22), 0.08, 1.0)
+
+
+func _elev_to_layer(elev: int) -> int:
+	return clampi(elev - MIN_ELEV, 0, LAYER_COUNT - 1)
+
+
+func _layer_to_elev(layer: int) -> int:
+	return layer + MIN_ELEV
+
+
+func _voxel_idx(cid: int, layer: int) -> int:
+	return cid * LAYER_COUNT + layer
+
+
+func get_voxel(cid: int, layer: int) -> int:
+	if cid < 0 or cid >= _cells.size() or layer < 0 or layer >= LAYER_COUNT:
+		return Block.AIR
+	var idx: int = cid * LAYER_COUNT + layer
+	if idx < 0 or idx >= _voxels.size():
+		return Block.AIR
+	return int(_voxels[idx])
+
+
+func set_voxel(cid: int, layer: int, block_id: int) -> void:
+	if cid < 0 or cid >= _cells.size() or layer < 0 or layer >= LAYER_COUNT:
+		return
+	var idx: int = cid * LAYER_COUNT + layer
+	if idx >= 0 and idx < _voxels.size():
+		_voxels[idx] = block_id
+
+
+func get_highest_solid_layer(cid: int) -> int:
+	for l in range(LAYER_COUNT - 1, -1, -1):
+		if get_voxel(cid, l) != Block.AIR:
+			return l
+	return 0
+
+
+func _chunk_id_for_cell(cid: int) -> int:
+	var c: Dictionary = _cells[cid]
+	var f: int = int(c["face"])
+	var iu: int = int(c["iu"])
+	var iv: int = int(c["iv"])
+	var cu: int = mini(CHUNK_DIV - 1, (iu * CHUNK_DIV) / face_res)
+	var cv: int = mini(CHUNK_DIV - 1, (iv * CHUNK_DIV) / face_res)
+	return (f * CHUNK_DIV + cv) * CHUNK_DIV + cu
+
+
+func _populate_voxels() -> void:
+	var n_cells: int = _cells.size()
+	_voxels.resize(n_cells * LAYER_COUNT)
+	_voxels.fill(Block.AIR)
+	for cid in n_cells:
+		var c: Dictionary = _cells[cid]
+		var top_e: int = clampi(int(c["elev"]), MIN_ELEV, MAX_ELEV)
+		var top_l: int = _elev_to_layer(top_e)
+		var top_tile: int = int(c["tile"])
+		var is_water: bool = bool(c["is_water"])
+		var d: Vector3 = c["dir"]
+
+		set_voxel(cid, 0, Block.BEDROCK)
+		for l in range(1, top_l + 1):
+			var blk: int = Block.STONE
+			if l == top_l:
+				if is_water:
+					blk = Block.SAND
+				elif top_tile == Tile.SNOW:
+					blk = Block.SNOW
+				elif top_tile == Tile.SAND:
+					blk = Block.SAND
+				elif top_tile == Tile.ROCK_MOSS:
+					blk = Block.MOSS_STONE
+				elif top_tile == Tile.STONE or top_tile == Tile.GREYSTONE or top_tile == Tile.GRAVEL_STONE:
+					blk = Block.STONE
+				else:
+					blk = Block.GRASS
+			elif l == top_l - 1 and not is_water and top_e <= 3 and top_tile != Tile.STONE and top_tile != Tile.ROCK_MOSS:
+				blk = Block.SAND if top_tile == Tile.SAND else Block.DIRT
+			else:
+				var h_ore: float = _hash_dir(d * (19.0 + float(l) * 7.3) + _seed_offset + Vector3(float(l) * 0.37, -float(l) * 0.21, 0.13))
+				if l <= 4 and h_ore > 0.90:
+					blk = Block.ORE_IRON
+				elif l >= 2 and l <= 7 and h_ore > 0.79 and h_ore <= 0.89:
+					blk = Block.ORE_COPPER
+				elif l <= 3:
+					blk = Block.CAVE_STONE
+				else:
+					blk = Block.STONE
+			set_voxel(cid, l, blk)
+
+
+func _carve_procedural_caves() -> void:
+	var n_cells: int = _cells.size()
+	var protected_surface: PackedByteArray = PackedByteArray()
+	protected_surface.resize(n_cells)
+	protected_surface.fill(0)
+	var c1_dir: Vector3 = SPAWN_CLEARING_DIRS[1].normalized()
+	var c2_dir: Vector3 = SPAWN_CLEARING_DIRS[2].normalized()
+
+	for cid in n_cells:
+		var c: Dictionary = _cells[cid]
+		var d: Vector3 = c["dir"]
+		if bool(c["is_water"]):
+			protected_surface[cid] = 1
+			continue
+		if d.y > 0.90 or d.dot(c1_dir) > 0.93 or d.dot(c2_dir) > 0.93:
+			protected_surface[cid] = 1
+
+	# 1. Subterranean cavern ribbons & pockets beneath >=2-layer thick roofs
+	for cid in n_cells:
+		if bool(_cells[cid]["is_water"]):
+			continue
+		var top_l: int = get_highest_solid_layer(cid)
+		if top_l < 6:
+			continue
+		var d: Vector3 = _cells[cid]["dir"]
+		var top_e: int = _layer_to_elev(top_l)
+		var worm_thresh: float = 0.42 if top_e >= 3 else 0.30
+		for l in range(2, top_l - 1):
+			var phase: float = float(l) * 0.62
+			var t1: float = absf(sin(d.x * 5.2 + d.z * 3.8 + phase + _seed_offset.x * 0.4) + cos(d.y * 4.7 - d.x * 3.1 + _seed_offset.y * 0.3))
+			var t2: float = sin(d.x * 3.3 - d.y * 4.1 + d.z * 3.7 + phase * 0.5)
+			if t1 < worm_thresh and t2 > -0.15:
+				set_voxel(cid, l, Block.AIR)
+
+	# 2. Break open visible mountainside cave mouths wherever steep cliffs meet lower valleys
+	for cid in n_cells:
+		if protected_surface[cid] == 1:
+			continue
+		var top_l: int = get_highest_solid_layer(cid)
+		var top_e: int = _layer_to_elev(top_l)
+		if top_e < 3 or top_l < 6:
+			continue
+		var d: Vector3 = _cells[cid]["dir"]
+		var orth: Array = _cells[cid].get("orth_neighbors", [])
+		var lower_nbr: int = -1
+		var lower_l: int = top_l
+		for nid_v in orth:
+			var nid: int = int(nid_v)
+			if bool(_cells[nid]["is_water"]):
+				continue
+			var nl: int = get_highest_solid_layer(nid)
+			if nl <= top_l - 3 and nl < lower_l:
+				lower_l = nl
+				lower_nbr = nid
+		if lower_nbr != -1 and _hash_dir(d * 5.3 + _seed_offset) > 0.54:
+			var mouth_l1: int = clampi(lower_l + 1, 2, top_l - 2)
+			var mouth_l2: int = clampi(lower_l + 2, 2, top_l - 2)
+			set_voxel(cid, mouth_l1, Block.AIR)
+			if mouth_l2 > mouth_l1:
+				set_voxel(cid, mouth_l2, Block.AIR)
+			# Deepen 1 step into adjacent highland behind cliff for a genuine cavern recess
+			for nid2_v in orth:
+				var nid2: int = int(nid2_v)
+				if nid2 != lower_nbr and get_highest_solid_layer(nid2) >= top_l:
+					set_voxel(nid2, mouth_l1, Block.AIR)
+					break
+
+	# 3. Guarantee at least one scenic cave mouth in the Western/North-East cliffs overlooking Clearing 0
+	var scenic_cli: int = _find_cell_index(Vector3(-0.49, 0.85, -0.18).normalized())
+	if scenic_cli != -1 and not bool(_cells[scenic_cli]["is_water"]):
+		var stop_l: int = get_highest_solid_layer(scenic_cli)
+		if stop_l >= 6:
+			set_voxel(scenic_cli, _elev_to_layer(1), Block.AIR)
+			if stop_l >= 7:
+				set_voxel(scenic_cli, _elev_to_layer(2), Block.AIR)
+			set_voxel(scenic_cli, stop_l, Block.MOSS_STONE)
+			for n_v in _cells[scenic_cli].get("orth_neighbors", []):
+				var nid: int = int(n_v)
+				if get_highest_solid_layer(nid) >= 6:
+					set_voxel(nid, _elev_to_layer(1), Block.AIR)
+					break
+
+	# 3b. Support pass: eliminate paper-thin detached 1-block horizontal shelves
+	for cid in n_cells:
+		var orth: Array = _cells[cid].get("orth_neighbors", [])
+		for l in range(2, LAYER_COUNT - 1):
+			if get_voxel(cid, l) != Block.AIR and get_voxel(cid, l - 1) == Block.AIR and get_voxel(cid, l + 1) == Block.AIR:
+				var solid_support: int = 0
+				for nid_v in orth:
+					var nid: int = int(nid_v)
+					if get_voxel(nid, l) != Block.AIR and get_voxel(nid, l - 1) != Block.AIR:
+						solid_support += 1
+				if solid_support < 2:
+					set_voxel(cid, l - 1, Block.CAVE_STONE)
+
+	# 4. Dress cave interiors & tally cave statistics
+	cave_voxel_count = 0
+	cave_mouth_count = 0
+	for cid in n_cells:
+		var top_l: int = get_highest_solid_layer(cid)
+		var orth: Array = _cells[cid].get("orth_neighbors", [])
+		var has_mouth_here: bool = false
+		for l in range(1, top_l):
+			if get_voxel(cid, l) != Block.AIR:
+				continue
+			cave_voxel_count += 1
+			# Darken floor voxel underneath to CAVE_STONE unless ore/bedrock
+			var floor_b: int = get_voxel(cid, l - 1)
+			if floor_b == Block.STONE or floor_b == Block.DIRT:
+				set_voxel(cid, l - 1, Block.CAVE_STONE)
+			if not has_mouth_here:
+				for nid_v in orth:
+					var nid: int = int(nid_v)
+					if get_highest_solid_layer(nid) < l and get_voxel(nid, l) == Block.AIR:
+						has_mouth_here = true
+						break
+		if has_mouth_here:
+			cave_mouth_count += 1
+
+
+func _sync_cell_surface_from_voxels(cid: int) -> void:
+	var c: Dictionary = _cells[cid]
+	var top_l: int = get_highest_solid_layer(cid)
+	var top_e: int = _layer_to_elev(top_l)
+	var top_blk: int = get_voxel(cid, top_l)
+	c["elev"] = top_e
+	c["radius"] = base_radius + float(top_e) * STEP_H
+	if top_blk != Block.AIR:
+		c["tile"] = int(BLOCK_TO_TILE.get(top_blk, Tile.STONE))
+	_refresh_cell_derived(c)
+
+
+func _sync_all_cell_surfaces_from_voxels() -> void:
+	for cid in _cells.size():
+		_sync_cell_surface_from_voxels(cid)
 
 
 func _init_moisture_texture() -> void:
@@ -484,7 +816,7 @@ func _build_nav_graph() -> void:
 		var pos: Vector3 = c["dir"] * float(c["radius"])
 		_astar.add_point(c["id"], pos, 1.0)
 
-	# Connect 4 orthogonal edge neighbors & valid in-face diagonals in O(N) whenever |de| <= 1
+	# Connect 4 orthogonal edge neighbors whenever |de| <= 2 (mountain passes) & valid diagonals whenever |de| <= 1
 	for i in _cells.size():
 		if not _astar.has_point(i):
 			continue
@@ -494,7 +826,7 @@ func _build_nav_graph() -> void:
 		for nid_v in orth:
 			var j := int(nid_v)
 			if j > i and _astar.has_point(j):
-				if absi(elev_a - int(_cells[j]["elev"])) <= 1:
+				if absi(elev_a - int(_cells[j]["elev"])) <= 2:
 					_astar.connect_points(i, j, true)
 		var f: int = c_a["face"]
 		var iu: int = c_a["iu"]
@@ -556,7 +888,21 @@ func _side_tile_for_top(top_tile: int) -> int:
 		return Tile.STONE_GRASS
 	if top_tile == Tile.GRAVEL_STONE:
 		return Tile.STONE
+	if top_tile == Tile.SNOW:
+		return Tile.SNOW
+	if top_tile == Tile.CAVE_STONE or top_tile == Tile.ORE_COPPER or top_tile == Tile.ORE_IRON or top_tile == Tile.BEDROCK:
+		return top_tile
+	if top_tile == Tile.SAND:
+		return Tile.SAND
 	return Tile.DIRT
+
+
+func _blit_synthesized_tile(atlas: Image, tile_id: int, img: Image) -> void:
+	if img.get_width() != TILE_PX or img.get_height() != TILE_PX:
+		img.resize(TILE_PX, TILE_PX, Image.INTERPOLATE_NEAREST)
+	var col: int = tile_id % ATLAS_COLS
+	var row: int = tile_id / ATLAS_COLS
+	atlas.blit_rect(img, Rect2i(0, 0, TILE_PX, TILE_PX), Vector2i(col * TILE_PX, row * TILE_PX))
 
 
 func _build_atlas_texture() -> ImageTexture:
@@ -567,6 +913,8 @@ func _build_atlas_texture() -> ImageTexture:
 		stone_base = stone_tex.get_image()
 		if stone_base != null and stone_base.get_format() != Image.FORMAT_RGBA8:
 			stone_base.convert(Image.FORMAT_RGBA8)
+		if stone_base != null and (stone_base.get_width() != TILE_PX or stone_base.get_height() != TILE_PX):
+			stone_base.resize(TILE_PX, TILE_PX, Image.INTERPOLATE_NEAREST)
 
 	for tile_id in TILE_PATHS.keys():
 		var path: String = TILE_PATHS[tile_id]
@@ -584,9 +932,50 @@ func _build_atlas_texture() -> ImageTexture:
 		if int(tile_id) == Tile.ROCK_MOSS and stone_base != null:
 			final_tile = stone_base.duplicate()
 			final_tile.blend_rect(src, Rect2i(0, 0, TILE_PX, TILE_PX), Vector2i.ZERO)
-		var col: int = int(tile_id) % ATLAS_COLS
-		var row: int = int(tile_id) / ATLAS_COLS
-		atlas.blit_rect(final_tile, Rect2i(0, 0, TILE_PX, TILE_PX), Vector2i(col * TILE_PX, row * TILE_PX))
+		_blit_synthesized_tile(atlas, int(tile_id), final_tile)
+
+	# Synthesize 16x16 blocky macro-pixel tiles for Snow, Cave Stone, Copper/Iron Ore, Bedrock
+	var snow_16: Image = Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	for py in 16:
+		for px in 16:
+			var n: float = fmod(absf(sin(float(px) * 12.98 + float(py) * 78.23) * 43758.54), 1.0)
+			var c_s: Color = Color(0.84, 0.90, 0.96, 1.0) if n > 0.34 else Color(0.73, 0.82, 0.92, 1.0)
+			if py >= 12 and ((px + py) % 3 == 0):
+				c_s = Color(0.66, 0.77, 0.90, 1.0)
+			snow_16.set_pixel(px, py, c_s)
+	_blit_synthesized_tile(atlas, Tile.SNOW, snow_16)
+
+	var cave_img: Image = stone_base.duplicate() if stone_base != null else Image.create(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8)
+	var copper_img: Image = cave_img.duplicate()
+	var iron_img: Image = cave_img.duplicate()
+	for y in TILE_PX:
+		for x in TILE_PX:
+			var bx: int = x / 8
+			var by: int = y / 8
+			var sc: Color = cave_img.get_pixel(x, y) if stone_base != null else Color(0.42, 0.42, 0.45, 1.0)
+			cave_img.set_pixel(x, y, Color(sc.r * 0.50, sc.g * 0.52, sc.b * 0.58, 1.0))
+			var base_dark: Color = Color(sc.r * 0.80, sc.g * 0.80, sc.b * 0.82, 1.0)
+			var h: float = fmod(absf(sin(float(bx) * 23.1 + float(by) * 51.7) * 9321.7), 1.0)
+			var cop_col: Color = base_dark
+			if (bx == 3 and (by == 3 or by == 4)) or (bx == 4 and by == 3) or (bx == 10 and (by == 9 or by == 10)) or (bx == 11 and by == 10) or (bx == 6 and by == 12) or (bx == 12 and by == 4):
+				cop_col = Color(0.94, 0.52, 0.22, 1.0) if h > 0.45 else Color(0.30, 0.72, 0.62, 1.0)
+			copper_img.set_pixel(x, y, cop_col)
+			var irn_col: Color = base_dark
+			if (bx == 2 and by == 5) or (bx == 3 and (by == 5 or by == 6)) or (bx == 8 and (by == 3 or by == 4)) or (bx == 9 and by == 4) or (bx == 11 and (by == 11 or by == 12)) or (bx == 5 and by == 10):
+				irn_col = Color(0.86, 0.76, 0.66, 1.0) if h > 0.4 else Color(0.56, 0.44, 0.38, 1.0)
+			iron_img.set_pixel(x, y, irn_col)
+	_blit_synthesized_tile(atlas, Tile.CAVE_STONE, cave_img)
+	_blit_synthesized_tile(atlas, Tile.ORE_COPPER, copper_img)
+	_blit_synthesized_tile(atlas, Tile.ORE_IRON, iron_img)
+
+	var bed_16: Image = Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	for py in 16:
+		for px in 16:
+			var n_b: float = fmod(absf(sin(float(px) * 41.2 + float(py) * 19.7) * 19283.3), 1.0)
+			var lum: float = 0.14 if n_b < 0.45 else (0.24 if n_b < 0.80 else 0.34)
+			bed_16.set_pixel(px, py, Color(lum, lum * 0.98, lum * 1.12, 1.0))
+	_blit_synthesized_tile(atlas, Tile.BEDROCK, bed_16)
+
 	atlas.generate_mipmaps()
 	return ImageTexture.create_from_image(atlas)
 
@@ -606,131 +995,161 @@ func _tile_uv_rect(tile_id: int) -> Rect2:
 
 
 func _build_mesh_and_collider() -> void:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	# Precompute vertex AO per cell corner (checks if nearby cells are higher than current cell)
-	for f in 6:
-		for iv in face_res:
-			for iu in face_res:
-				var cid := _cell_idx(f, iu, iv)
-				var c: Dictionary = _cells[cid]
-				var r_top: float = c["radius"]
-				var elev: int = c["elev"]
-				var tile: int = c["tile"]
-				var corners: Array = c["corners"]
-
-				var jitter := 0.94 + _hash_dir(c["dir"] * 13.0) * 0.10
-				var tint := Color(jitter, jitter, jitter, 1.0)
-				if tile == Tile.GRASS_TOP:
-					tint *= Color(0.76, 0.80, 0.68, 1.0)
-				elif tile == Tile.GRAVEL_STONE:
-					tint *= Color(0.84, 0.82, 0.80, 1.0)
-				elif tile == Tile.SAND:
-					tint *= Color(0.82, 0.76, 0.62, 1.0)
-
-				var d0: Vector3 = corners[0]
-				var d1: Vector3 = corners[1]
-				var d2: Vector3 = corners[2]
-				var d3: Vector3 = corners[3]
-
-				var p0 := d0 * r_top
-				var p1 := d1 * r_top
-				var p2 := d2 * r_top
-				var p3 := d3 * r_top
-
-				# Approximate corner AO based on nearby higher cells
-				var ao0 := _corner_ao(cid, d0, elev)
-				var ao1 := _corner_ao(cid, d1, elev)
-				var ao2 := _corner_ao(cid, d2, elev)
-				var ao3 := _corner_ao(cid, d3, elev)
-
-				_emit_oriented_quad(
-					st, p0, p1, p2, p3, c["dir"], _tile_uv_rect(tile),
-					Color(tint.r, tint.g, tint.b, ao0),
-					Color(tint.r, tint.g, tint.b, ao1),
-					Color(tint.r, tint.g, tint.b, ao2),
-					Color(tint.r, tint.g, tint.b, ao3)
-				)
-
-				# Emit cliff side faces on the 4 edges if adjacent cell is lower
-				var edge_defs := [
-					{"a": d0, "b": d1, "du": 0, "dv": -1},
-					{"a": d1, "b": d2, "du": 1, "dv": 0},
-					{"a": d2, "b": d3, "du": 0, "dv": 1},
-					{"a": d3, "b": d0, "du": -1, "dv": 0},
-				]
-				for ed in edge_defs:
-					var neighbor_id := _neighbor_across_edge(f, iu, iv, ed["du"], ed["dv"], ed["a"], ed["b"])
-					if neighbor_id == -1:
-						continue
-					var n_elev: int = _cells[neighbor_id]["elev"]
-					if elev <= n_elev:
-						continue
-					var r_bot: float = _cells[neighbor_id]["radius"]
-					var side_tile := _side_tile_for_top(tile)
-					var edge_mid: Vector3 = (ed["a"] + ed["b"]).normalized()
-					var c_dir: Vector3 = c["dir"]
-					var out_nrm: Vector3 = (edge_mid - c_dir).normalized()
-					if out_nrm.length_squared() < 0.001:
-						out_nrm = (edge_mid * r_top - c_dir * r_top).normalized()
-
-					var diff := elev - n_elev
-					for step_i in diff:
-						var s_top := r_top - float(step_i) * STEP_H
-						var s_bot := s_top - STEP_H
-						var st_tile := side_tile if step_i == 0 else Tile.STONE
-						var sp0: Vector3 = ed["a"] * s_top
-						var sp1: Vector3 = ed["b"] * s_top
-						var sp2: Vector3 = ed["b"] * s_bot
-						var sp3: Vector3 = ed["a"] * s_bot
-						_emit_oriented_quad(
-							st, sp0, sp1, sp2, sp3, out_nrm, _tile_uv_rect(st_tile),
-							Color(0.95, 0.95, 0.95, 0.95),
-							Color(0.95, 0.95, 0.95, 0.95),
-							Color(0.88, 0.88, 0.88, 0.62),
-							Color(0.88, 0.88, 0.88, 0.62)
-						)
-
-	var mesh := st.commit()
-	var arrays := mesh.surface_get_arrays(0)
-	if arrays.size() > Mesh.ARRAY_VERTEX and arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:
-		vertex_count = (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
-
-	_mesh_instance = MeshInstance3D.new()
-	_mesh_instance.name = "PlanetMesh"
-	_mesh_instance.mesh = mesh
-
 	planet_material = ShaderMaterial.new()
 	planet_material.shader = SHADER_PLANET_VOXEL
 	planet_material.set_shader_parameter("atlas_tex", _build_atlas_texture())
 	if _moisture_tex != null:
 		planet_material.set_shader_parameter("moisture_map", _moisture_tex)
 		planet_material.set_shader_parameter("use_moisture_map", true)
-	_mesh_instance.material_override = planet_material
-	add_child(_mesh_instance)
 
-	_collider = CollisionShape3D.new()
-	_collider.name = "PlanetCollider"
-	_collider.shape = mesh.create_trimesh_shape()
-	add_child(_collider)
+	var total_chunks: int = 6 * CHUNK_DIV * CHUNK_DIV
+	_chunk_meshes.clear()
+	_chunk_colliders.clear()
+	_chunk_vert_counts.resize(total_chunks)
+	_chunk_vert_counts.fill(0)
+
+	for chunk_id in total_chunks:
+		var mi := MeshInstance3D.new()
+		mi.name = "PlanetMesh_%d" % chunk_id
+		mi.material_override = planet_material
+		add_child(mi)
+		_chunk_meshes.append(mi)
+
+		var col := CollisionShape3D.new()
+		col.name = "PlanetCollider_%d" % chunk_id
+		add_child(col)
+		_chunk_colliders.append(col)
+
+		_rebuild_chunk(chunk_id)
+
+	_recompute_total_vertex_count()
 
 
-func _neighbor_across_edge(f: int, iu: int, iv: int, du: int, dv: int, ea: Vector3, eb: Vector3) -> int:
-	var nu := iu + du
-	var nv := iv + dv
-	if nu >= 0 and nu < face_res and nv >= 0 and nv < face_res:
-		return _cell_idx(f, nu, nv)
-
-	# Across cube seam: pick the non-same-face cell closest to edge midpoint outside cell f
-	var edge_mid := ((ea + eb) * 0.5).normalized()
-	var c_dir: Vector3 = _cells[_cell_idx(f, iu, iv)]["dir"]
-	var outward := (edge_mid - c_dir).normalized()
-	var probe := (edge_mid + outward * 0.06).normalized()
-	return _find_cell_index(probe, f)
+func _recompute_total_vertex_count() -> void:
+	var total: int = 0
+	for v in _chunk_vert_counts:
+		total += int(v)
+	vertex_count = total
 
 
-func _corner_ao(cid: int, corner_dir: Vector3, elev: int) -> float:
+func _rebuild_chunk(chunk_id: int) -> void:
+	if chunk_id < 0 or chunk_id >= _chunk_meshes.size():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var face: int = chunk_id / (CHUNK_DIV * CHUNK_DIV)
+	var rem: int = chunk_id % (CHUNK_DIV * CHUNK_DIV)
+	var cu: int = rem % CHUNK_DIV
+	var cv: int = rem / CHUNK_DIV
+
+	for iv in face_res:
+		var cell_cv: int = mini(CHUNK_DIV - 1, (iv * CHUNK_DIV) / face_res)
+		if cell_cv != cv:
+			continue
+		for iu in face_res:
+			var cell_cu: int = mini(CHUNK_DIV - 1, (iu * CHUNK_DIV) / face_res)
+			if cell_cu != cu:
+				continue
+			var cid := _cell_idx(face, iu, iv)
+			_emit_column_voxels(st, cid)
+
+	var mesh := st.commit()
+	var verts_in_chunk: int = 0
+	if mesh.get_surface_count() > 0:
+		var arrays := mesh.surface_get_arrays(0)
+		if arrays.size() > Mesh.ARRAY_VERTEX and arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:
+			verts_in_chunk = (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+	_chunk_vert_counts[chunk_id] = verts_in_chunk
+	_chunk_meshes[chunk_id].mesh = mesh
+	_chunk_colliders[chunk_id].shape = mesh.create_trimesh_shape() if verts_in_chunk > 0 else null
+
+
+func _emit_column_voxels(st: SurfaceTool, cid: int) -> void:
+	var c: Dictionary = _cells[cid]
+	var corners: Array = c["corners"]
+	var d0: Vector3 = corners[0]
+	var d1: Vector3 = corners[1]
+	var d2: Vector3 = corners[2]
+	var d3: Vector3 = corners[3]
+	var c_dir: Vector3 = c["dir"]
+	var top_l: int = get_highest_solid_layer(cid)
+	var edge_nbrs: Array = c.get("edge_neighbors", [])
+	var edge_pts := [[d0, d1], [d1, d2], [d2, d3], [d3, d0]]
+
+	var jitter := 0.94 + _hash_dir(c_dir * 13.0) * 0.10
+
+	for l in LAYER_COUNT:
+		var b: int = get_voxel(cid, l)
+		if b == Block.AIR:
+			continue
+		var elev: int = _layer_to_elev(l)
+		var r_top: float = base_radius + float(elev) * STEP_H
+		var r_bot: float = base_radius + float(elev - 1) * STEP_H
+		var tile: int = int(BLOCK_TO_TILE.get(b, Tile.STONE))
+
+		var tint := Color(jitter, jitter, jitter, 1.0)
+		if tile == Tile.GRASS_TOP:
+			tint *= Color(0.76, 0.80, 0.68, 1.0)
+		elif tile == Tile.GRAVEL_STONE:
+			tint *= Color(0.84, 0.82, 0.80, 1.0)
+		elif tile == Tile.SAND:
+			tint *= Color(0.82, 0.76, 0.62, 1.0)
+		var is_cave_floor: bool = l < top_l
+		if is_cave_floor:
+			tint *= Color(0.58, 0.60, 0.66, 1.0)
+
+		# 1. Top exposed face
+		if l == LAYER_COUNT - 1 or get_voxel(cid, l + 1) == Block.AIR:
+			var ao0 := _corner_voxel_ao(cid, d0, l)
+			var ao1 := _corner_voxel_ao(cid, d1, l)
+			var ao2 := _corner_voxel_ao(cid, d2, l)
+			var ao3 := _corner_voxel_ao(cid, d3, l)
+			_emit_oriented_quad(
+				st, d0 * r_top, d1 * r_top, d2 * r_top, d3 * r_top, c_dir, _tile_uv_rect(tile),
+				Color(tint.r, tint.g, tint.b, ao0),
+				Color(tint.r, tint.g, tint.b, ao1),
+				Color(tint.r, tint.g, tint.b, ao2),
+				Color(tint.r, tint.g, tint.b, ao3)
+			)
+
+		# 2. Bottom cave ceiling face (only if open air directly below)
+		if l > 0 and get_voxel(cid, l - 1) == Block.AIR:
+			var ceil_tile: int = tile if (b == Block.ORE_COPPER or b == Block.ORE_IRON or b == Block.BEDROCK) else Tile.CAVE_STONE
+			var ceil_col := Color(0.52 * jitter, 0.54 * jitter, 0.60 * jitter, 0.55)
+			_emit_oriented_quad(
+				st, d0 * r_bot, d1 * r_bot, d2 * r_bot, d3 * r_bot, -c_dir, _tile_uv_rect(ceil_tile),
+				ceil_col, ceil_col, ceil_col, ceil_col
+			)
+
+		# 3. 4 side walls wherever horizontal neighbor has AIR at layer l
+		var side_tile: int = tile
+		if l == LAYER_COUNT - 1 or get_voxel(cid, l + 1) == Block.AIR:
+			side_tile = _side_tile_for_top(tile)
+		for e_idx in mini(4, edge_nbrs.size()):
+			var nid: int = int(edge_nbrs[e_idx])
+			if nid != -1 and get_voxel(nid, l) != Block.AIR:
+				continue
+			var ep: Array = edge_pts[e_idx]
+			var ea: Vector3 = ep[0]
+			var eb: Vector3 = ep[1]
+			var edge_mid: Vector3 = (ea + eb).normalized()
+			var out_nrm: Vector3 = (edge_mid - c_dir).normalized()
+			if out_nrm.length_squared() < 0.001:
+				out_nrm = (edge_mid * r_top - c_dir * r_top).normalized()
+			var wall_shade: float = 0.64 if (nid != -1 and get_highest_solid_layer(nid) > l) else 0.96
+			_emit_oriented_quad(
+				st, ea * r_top, eb * r_top, eb * r_bot, ea * r_bot, out_nrm, _tile_uv_rect(side_tile),
+				Color(wall_shade, wall_shade, wall_shade, 0.94),
+				Color(wall_shade, wall_shade, wall_shade, 0.94),
+				Color(wall_shade * 0.90, wall_shade * 0.90, wall_shade * 0.92, 0.64),
+				Color(wall_shade * 0.90, wall_shade * 0.90, wall_shade * 0.92, 0.64)
+			)
+
+
+func _corner_voxel_ao(cid: int, corner_dir: Vector3, layer: int) -> float:
+	if layer + 1 >= LAYER_COUNT:
+		return 1.0
 	var higher_cnt := 0
 	var checked: Dictionary = {}
 	var queue: Array[int] = [cid]
@@ -744,7 +1163,7 @@ func _corner_ao(cid: int, corner_dir: Vector3, elev: int) -> float:
 			continue
 		checked[cur] = true
 		var c: Dictionary = _cells[cur]
-		if int(c["elev"]) > elev and corner_dir.dot(c["dir"]) > 0.990:
+		if cur != cid and get_voxel(cur, layer + 1) != Block.AIR and corner_dir.dot(c["dir"]) > 0.990:
 			higher_cnt += 1
 		if idx_q <= 5:
 			for n2_v in c.get("orth_neighbors", []):
@@ -785,15 +1204,74 @@ func _emit_oriented_quad(
 		st.add_vertex(pts[idx])
 
 
+func _neighbor_across_edge(f: int, iu: int, iv: int, du: int, dv: int, ea: Vector3, eb: Vector3) -> int:
+	var nu := iu + du
+	var nv := iv + dv
+	if nu >= 0 and nu < face_res and nv >= 0 and nv < face_res:
+		return _cell_idx(f, nu, nv)
+
+	# Across cube seam: pick the non-same-face cell closest to edge midpoint outside cell f
+	var edge_mid := ((ea + eb) * 0.5).normalized()
+	var c_dir: Vector3 = _cells[_cell_idx(f, iu, iv)]["dir"]
+	var outward := (edge_mid - c_dir).normalized()
+	var probe := (edge_mid + outward * 0.06).normalized()
+	return _find_cell_index(probe, f)
+
+
 func _build_ocean_sphere() -> void:
 	_water_mesh = MeshInstance3D.new()
 	_water_mesh.name = "PlanetOcean"
-	var sphere := SphereMesh.new()
-	sphere.radius = water_radius
-	sphere.height = water_radius * 2.0
-	sphere.radial_segments = 48
-	sphere.rings = 24
-	_water_mesh.mesh = sphere
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	for c in _cells:
+		if not bool(c["is_water"]):
+			continue
+		var corners: Array = c["corners"]
+		var d0: Vector3 = corners[0]
+		var d1: Vector3 = corners[1]
+		var d2: Vector3 = corners[2]
+		var d3: Vector3 = corners[3]
+		var dc: Vector3 = c["dir"]
+		var m01: Vector3 = (d0 + d1).normalized()
+		var m12: Vector3 = (d1 + d2).normalized()
+		var m23: Vector3 = (d2 + d3).normalized()
+		var m30: Vector3 = (d3 + d0).normalized()
+
+		# Subdivide 2x2 per water cell so vertex shader waves curve smoothly over the sphere without filling land caves
+		var sub_quads := [
+			[d0, m01, dc, m30],
+			[m01, d1, m12, dc],
+			[dc, m12, d2, m23],
+			[m30, dc, m23, d3],
+		]
+		for sq in sub_quads:
+			var qa: Vector3 = sq[0]
+			var qb: Vector3 = sq[1]
+			var qc: Vector3 = sq[2]
+			var qd: Vector3 = sq[3]
+			var qn: Vector3 = ((qa + qb + qc + qd) * 0.25).normalized()
+			var uva := Vector2(atan2(qa.z, qa.x) / TAU + 0.5, asin(clampf(qa.y, -1.0, 1.0)) / PI + 0.5)
+			var uvb := Vector2(atan2(qb.z, qb.x) / TAU + 0.5, asin(clampf(qb.y, -1.0, 1.0)) / PI + 0.5)
+			var uvc := Vector2(atan2(qc.z, qc.x) / TAU + 0.5, asin(clampf(qc.y, -1.0, 1.0)) / PI + 0.5)
+			var uvd := Vector2(atan2(qd.z, qd.x) / TAU + 0.5, asin(clampf(qd.y, -1.0, 1.0)) / PI + 0.5)
+
+			var p0: Vector3 = qa * water_radius
+			var p1: Vector3 = qb * water_radius
+			var p2: Vector3 = qc * water_radius
+			var p3: Vector3 = qd * water_radius
+			var cross_n := (p1 - p0).cross(p2 - p0)
+			var use_default := cross_n.dot(qn) < 0.0
+			var pts := [p0, p1, p2, p3]
+			var uvs := [uva, uvb, uvc, uvd]
+			var indices := [0, 1, 2, 0, 2, 3] if use_default else [0, 3, 2, 0, 2, 1]
+			for idx in indices:
+				st.set_normal(qn)
+				st.set_uv(uvs[idx])
+				st.set_color(Color.WHITE)
+				st.add_vertex(pts[idx])
+
+	_water_mesh.mesh = st.commit()
 	_water_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	water_material = ShaderMaterial.new()
@@ -881,3 +1359,206 @@ func get_surface_basis(dir: Vector3, yaw_rad: float = 0.0) -> Basis:
 	if absf(yaw_rad) > 0.0001:
 		b = b.rotated(up, yaw_rad)
 	return b
+
+
+# --- Minecraft-Style Volumetric Voxel Picking & Digging API ---
+
+func get_voxel_world_center(cid: int, layer: int) -> Vector3:
+	if cid < 0 or cid >= _cells.size():
+		return Vector3.ZERO
+	var elev: int = _layer_to_elev(layer)
+	var r_mid: float = base_radius + (float(elev) - 0.5) * STEP_H
+	return (_cells[cid]["dir"] as Vector3) * r_mid
+
+
+func get_voxel_bounds(cid: int, layer: int) -> Dictionary:
+	if cid < 0 or cid >= _cells.size() or layer < 0 or layer >= LAYER_COUNT:
+		return {}
+	var c: Dictionary = _cells[cid]
+	var elev: int = _layer_to_elev(layer)
+	var b: int = get_voxel(cid, layer)
+	return {
+		"cid": cid,
+		"layer": layer,
+		"elev": elev,
+		"block": b,
+		"block_name": str(BLOCK_NAMES.get(b, "Block")),
+		"dir": c["dir"],
+		"corners": c["corners"],
+		"r_inner": base_radius + float(elev - 1) * STEP_H,
+		"r_outer": base_radius + float(elev) * STEP_H,
+		"world_pos": get_voxel_world_center(cid, layer),
+		"breakable": b != Block.AIR and b != Block.BEDROCK,
+	}
+
+
+func pick_voxel_from_hit(hit_pos: Vector3, hit_normal: Vector3) -> Dictionary:
+	var nrm: Vector3 = hit_normal.normalized()
+	if nrm.length_squared() < 0.01:
+		nrm = hit_pos.normalized()
+	var probes: Array[Vector3] = [
+		hit_pos - nrm * (STEP_H * 0.22),
+		hit_pos - nrm * (STEP_H * 0.45),
+		hit_pos - nrm * 0.08,
+	]
+	for p in probes:
+		if p.length_squared() < 0.01:
+			continue
+		var cid: int = _find_cell_index(p.normalized())
+		if cid < 0 or cid >= _cells.size():
+			continue
+		var e_float: float = (p.length() - base_radius) / STEP_H
+		var layer: int = _elev_to_layer(clampi(int(ceil(e_float)), MIN_ELEV, MAX_ELEV))
+		for dl in [0, -1, 1]:
+			var l_try: int = layer + int(dl)
+			if l_try >= 0 and l_try < LAYER_COUNT:
+				var b: int = get_voxel(cid, l_try)
+				if b != Block.AIR:
+					var info: Dictionary = get_voxel_bounds(cid, l_try)
+					info["ok"] = true
+					return info
+	return {"ok": false}
+
+
+func _refresh_astar_cell(cid: int) -> void:
+	if cid < 0 or cid >= _cells.size():
+		return
+	var c: Dictionary = _cells[cid]
+	if bool(c["is_water"]) or bool(c["blocked"]):
+		if _astar.has_point(cid):
+			_astar.remove_point(cid)
+		return
+	var pos: Vector3 = (c["dir"] as Vector3) * float(c["radius"])
+	if _astar.has_point(cid):
+		_astar.set_point_position(cid, pos)
+		var conns: PackedInt64Array = _astar.get_point_connections(cid)
+		for other in conns:
+			_astar.disconnect_points(cid, int(other))
+	else:
+		_astar.add_point(cid, pos, 1.0)
+	var elev_a: int = int(c["elev"])
+	for nid_v in c.get("orth_neighbors", []):
+		var j: int = int(nid_v)
+		if _astar.has_point(j) and absi(elev_a - int(_cells[j]["elev"])) <= 2:
+			_astar.connect_points(cid, j, true)
+	var f: int = int(c["face"])
+	var iu: int = int(c["iu"])
+	var iv: int = int(c["iv"])
+	for diag in [[1, 1], [-1, 1], [1, -1], [-1, -1]]:
+		var nu: int = iu + int(diag[0])
+		var nv: int = iv + int(diag[1])
+		if nu >= 0 and nu < face_res and nv >= 0 and nv < face_res:
+			var j2: int = _cell_idx(f, nu, nv)
+			if _astar.has_point(j2) and absi(elev_a - int(_cells[j2]["elev"])) <= 1:
+				_astar.connect_points(cid, j2, true)
+
+
+func dig_voxel(cid: int, layer: int) -> Dictionary:
+	if cid < 0 or cid >= _cells.size() or layer < 0 or layer >= LAYER_COUNT:
+		return {"ok": false, "reason": "out_of_bounds"}
+	var prev_blk: int = get_voxel(cid, layer)
+	if prev_blk == Block.AIR:
+		return {"ok": false, "reason": "air"}
+	if prev_blk == Block.BEDROCK or layer == 0:
+		return {"ok": false, "reason": "bedrock", "block": Block.BEDROCK, "block_name": "Bedrock"}
+
+	var hit_world: Vector3 = get_voxel_world_center(cid, layer)
+	var had_roof_above: bool = get_highest_solid_layer(cid) > layer
+	set_voxel(cid, layer, Block.AIR)
+	if had_roof_above:
+		cave_voxel_count += 1
+	elif layer > 1 and get_voxel(cid, layer - 1) == Block.AIR:
+		cave_voxel_count = maxi(0, cave_voxel_count - 1)
+
+	# Determine resource yield
+	var yield_kind: String = "stone"
+	if prev_blk == Block.ORE_COPPER:
+		yield_kind = "copper"
+	elif prev_blk == Block.ORE_IRON:
+		yield_kind = "iron"
+	elif prev_blk == Block.DIRT or prev_blk == Block.GRASS or prev_blk == Block.SAND:
+		yield_kind = "dirt"
+	elif prev_blk == Block.SNOW:
+		yield_kind = "snow"
+
+	_sync_cell_surface_from_voxels(cid)
+	_refresh_astar_cell(cid)
+	_moisture_dirty = true
+
+	var dirty_chunks: Dictionary = {}
+	dirty_chunks[_chunk_id_for_cell(cid)] = true
+	for nid_v in _cells[cid].get("orth_neighbors", []):
+		dirty_chunks[_chunk_id_for_cell(int(nid_v))] = true
+	for ch_v in dirty_chunks.keys():
+		_rebuild_chunk(int(ch_v))
+	_recompute_total_vertex_count()
+
+	var c: Dictionary = _cells[cid]
+	return {
+		"ok": true,
+		"cid": cid,
+		"layer": layer,
+		"block": prev_blk,
+		"block_name": str(BLOCK_NAMES.get(prev_blk, "Rock")),
+		"yield_kind": yield_kind,
+		"world_pos": hit_world,
+		"dir": c["dir"],
+		"top_radius": float(c["radius"]),
+		"new_elev": int(c["elev"]),
+	}
+
+
+func find_nearest_diggable_ore_or_stone(from_pos: Vector3, max_dist: float = 22.0) -> Dictionary:
+	var best_score: float = 1e9
+	var best: Dictionary = {}
+	var c1_dir: Vector3 = SPAWN_CLEARING_DIRS[1].normalized()
+	var c2_dir: Vector3 = SPAWN_CLEARING_DIRS[2].normalized()
+
+	for cid in _cells.size():
+		var c: Dictionary = _cells[cid]
+		if bool(c["is_water"]):
+			continue
+		var d: Vector3 = c["dir"]
+		# Protect central starter village pads from autonomous strip mining
+		if d.y > 0.90 or d.dot(c1_dir) > 0.94 or d.dot(c2_dir) > 0.94:
+			continue
+		var top_l: int = get_highest_solid_layer(cid)
+		var elev: int = _layer_to_elev(top_l)
+		if elev < 1:
+			continue
+		var surf_pos: Vector3 = d * float(c["radius"])
+		var dist: float = from_pos.distance_to(surf_pos)
+		if dist > max_dist:
+			continue
+
+		# Prefer exposed ore blocks on cliff/cave faces first, else exposed highland stone/moss rock
+		var target_l: int = -1
+		var target_b: int = Block.AIR
+		for l in range(top_l, maxi(1, top_l - 3), -1):
+			var b: int = get_voxel(cid, l)
+			if b == Block.ORE_COPPER or b == Block.ORE_IRON:
+				target_l = l
+				target_b = b
+				break
+		if target_l == -1:
+			var top_b: int = get_voxel(cid, top_l)
+			if top_b == Block.STONE or top_b == Block.MOSS_STONE or top_b == Block.CAVE_STONE or elev >= 2:
+				target_l = top_l
+				target_b = top_b
+		if target_l == -1:
+			continue
+
+		var ore_bonus: float = -7.0 if (target_b == Block.ORE_COPPER or target_b == Block.ORE_IRON) else 0.0
+		var score: float = dist + ore_bonus
+		if score < best_score:
+			best_score = score
+			best = {
+				"ok": true,
+				"cid": cid,
+				"layer": target_l,
+				"block": target_b,
+				"block_name": str(BLOCK_NAMES.get(target_b, "Rock")),
+				"world_pos": get_voxel_world_center(cid, target_l),
+				"stand_pos": surf_pos,
+			}
+	return best

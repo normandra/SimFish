@@ -8,17 +8,18 @@ Hierarchy: `RtsCamera (Node3D fixed at Vector3.ZERO, quaternion = _curr_rot)` ->
 - **Universal Focus / Follow (`F` or Double-Click)**: Focuses smoothly on **any** selected entity (`NpcAgent`, `TreeEntity`, `BushEntity`, `MineNode`, or `BuildingEntity`) via shortest-arc quaternion slerp until unlocked by orbiting or `Esc`.
 - **UI Respect**: Camera scroll/click inputs yield whenever `get_viewport().gui_get_hovered_control() != null`.
 
-## Pure Observer Selection & Focus (`scripts/world/npc_interaction.gd`)
+## Observer Inspection & Minecraft-Style Voxel Digging (`scripts/world/npc_interaction.gd`)
 
-- **Observer-Only Model**: Players cannot place buildings, steer tech priorities, or drag villagers around; the simulation runs purely autonomously.
-- **Prioritized Dual-Layer Raycast**: Casts Layer `2` (`NpcAgent`, `145.0m` range) first, then Layer `16` (`InspectableEntity` pick colliders carrying `inspect_owner` metadata).
+- **Default Observer Model**: Players cannot place buildings, steer tech priorities, or drag villagers around; the colony simulation runs autonomously.
+- **Prioritized Dual-Layer Raycast (Inspect Mode)**: Casts Layer `2` (`NpcAgent` & `AnimalAgent`) first, then Layer `16` (`InspectableEntity` pick colliders carrying `inspect_owner` metadata).
+- **Minecraft-Style Dig Mode (`Dig` Button / `X` Key / `Esc`)**: Activating **Dig Mode** (`NpcInteraction.set_dig_mode(true)`) switches pointer raycasting to Layer `1` (`PlanetTerrain`), highlights the targeted 3D radial voxel prism with a curved amber wireframe cursor (`_dig_cursor`, crimson on unbreakable `Bedrock`), and breaks individual blocks on left-click (`ColonyWorld.dig_terrain_voxel`) — revealing cave interiors, overhangs, copper/iron ore veins, and particle bursts while immediately rebuilding the touching terrain chunk + Jolt collider and re-grounding overlying entities.
 - **Selection & Hover Rings**: Highlights hovered entities (teal) and selected entities (gold) using tangent-aligned `selection_ring.gdshader` quads; double-click or press `F` to follow/focus.
 
 ## Translucent Minimalist Observer HUD (`scripts/ui/colony_hud.gd` & `kenney_theme_builder.gd`)
 
 - Styled with a clean dark warm-espresso translucent `StyleBoxFlat` theme (`ThemeDB.fallback_font` mixed-case typography + Kenney vector/pixel icons) on `CanvasLayer` `layer = 2`, intentionally omitting gathered-resource counters to minimize text clutter.
 - **Compact Adaptive `StatusPanel`**:
-  - Single-row bar (`>= 560px`) wrapping into two neat groups (`< 560px`) containing the Orbit Clock (`+4h`), living human population chip, Speed controls (`Pause`, `1x`, `2x`), **History**, **Bonds**, **Controls (`?`)**, and **New World (`★`)** triggers.
+  - Single-row bar (`>= 620px`) wrapping into two neat groups (`< 620px`) containing the Orbit Clock (`+4h`), living human population chip, Speed controls (`Pause`, `1x`, `2x`), **History**, **Bonds**, **Dig** (`X`), **Controls (`?`)**, and **New World (`★`)** triggers.
 - **Procedural World Setup Modal (`scripts/ui/world_setup_modal.gd`)**: Opens on boot (and via **New World**) allowing the observer to customize seed, **Planet Size** (`Small` `R=18`, `Medium` `R=24`, `Large` `R=30`), **Wetness** (`Arid`..`Oceanic`), **Starting Life** (`Humans`, `Animals`, `Trees`), and **Starting Era** (`Dawn Era`, `Early Village`, `Thriving Settlement`).
 - **Collapsible Drawers (`HistoryPanel`, `RelationshipGraphPanel`, `HelpPanel`)**:
   - **World History Highlights (`HistoryPanel`)**: Displays the planet's chronological milestone feed (`ColonyWorld.world_history`: dawn awakening, discoveries, births, construction, crafting, lessons, migrations, wildlife hunts, conflicts, deaths) with color-coded category icons and click-to-inspect / click-to-focus navigation onto live subjects.

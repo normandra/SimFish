@@ -34,6 +34,7 @@ func _run_all() -> void:
 	await _test_craftable_vehicles_and_water_navigation()
 	await _test_graphics_fog_multimesh_and_culling()
 	await _test_procedural_world_generation()
+	await _test_mountains_caves_and_minecraft_digging()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -1145,6 +1146,86 @@ func _test_all_goap_goals_on_planet() -> void:
 	main.queue_free()
 	await process_frame
 	print("[OK] Dawn-Era survival, Fire invention, & upgraded colony GOAP goals verified end-to-end")
+
+
+func _test_mountains_caves_and_minecraft_digging() -> void:
+	var main := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	if is_instance_valid(main.setup_modal):
+		main.setup_modal.visible = false
+
+	var world: ColonyWorld = main.world
+	var pt: PlanetTerrain = world.planet_terrain
+	_assert(pt != null, "PlanetTerrain missing in mountain/cave test")
+
+	# 1. Dramatic mountains & snowy alpine peaks
+	var max_elev: int = -99
+	var snow_cells: int = 0
+	for c in pt.get_cells():
+		max_elev = maxi(max_elev, int(c["elev"]))
+		if int(c.get("biome", -1)) == PlanetTerrain.Biome.SNOW_PEAK:
+			snow_cells += 1
+	_assert(max_elev >= 4, "Expected towering mountain peaks (elev >= 4), got max_elev=%d" % max_elev)
+	_assert(snow_cells >= 2, "Expected Snowy Peak biome cells at mountain summits, got %d" % snow_cells)
+
+	# 2. True volumetric underground caves & visible cave mouths
+	_assert(pt.cave_voxel_count >= 25, "Expected >= 25 procedural underground cave voxels, got %d" % pt.cave_voxel_count)
+	_assert(pt.cave_mouth_count >= 1, "Expected >= 1 visible mountainside cave mouth, got %d" % pt.cave_mouth_count)
+	var overhang_found: bool = false
+	for cid in pt.get_cells().size():
+		var top_l: int = pt.get_highest_solid_layer(cid)
+		for l in range(1, top_l):
+			if pt.get_voxel(cid, l) == PlanetTerrain.Block.AIR:
+				overhang_found = true
+				break
+		if overhang_found:
+			break
+	_assert(overhang_found, "Expected true volumetric overhang (Block.AIR underneath solid roof voxel)")
+
+	# 3. Minecraft-style digging & bedrock protection
+	var dig_cid: int = -1
+	var dig_l: int = -1
+	for c in pt.get_cells():
+		if not bool(c["is_water"]) and int(c["elev"]) >= 3:
+			dig_cid = int(c["id"])
+			dig_l = pt.get_highest_solid_layer(dig_cid)
+			break
+	_assert(dig_cid != -1 and dig_l > 1, "Expected breakable mountain peak voxel")
+	var prev_block: int = pt.get_voxel(dig_cid, dig_l)
+	var dig_res: Dictionary = world.dig_terrain_voxel(dig_cid, dig_l)
+	_assert(bool(dig_res.get("ok", false)), "dig_terrain_voxel failed on solid mountain block")
+	_assert(pt.get_voxel(dig_cid, dig_l) == PlanetTerrain.Block.AIR, "Expected dug voxel to become Block.AIR (was %d)" % prev_block)
+	_assert(pt.vertex_count > 3000, "Expected chunked PlanetTerrain vertex_count > 3000 after dig, got %d" % pt.vertex_count)
+
+	var bedrock_res: Dictionary = world.dig_terrain_voxel(dig_cid, 0)
+	_assert(not bool(bedrock_res.get("ok", false)) and str(bedrock_res.get("reason", "")) == "bedrock", "Expected Bedrock at layer 0 to refuse digging")
+	_assert(pt.get_voxel(dig_cid, 0) == PlanetTerrain.Block.BEDROCK, "Expected layer 0 to stay BEDROCK")
+
+	# 4. Dig Mode HUD toggle & pure-observer invariant
+	var dig_btn: Button = main.hud.get_node_or_null("RootMargin/RootVBox/TopRow/LeftCol/StatusPanel/StatusRow/ViewGroup/DigToggleBtn")
+	if dig_btn == null:
+		for child in main.hud.find_children("DigToggleBtn", "Button", true, false):
+			dig_btn = child as Button
+			break
+	_assert(dig_btn != null, "Expected DigToggleBtn inside ColonyHud")
+	_assert(not ("_is_dragging" in main.interaction), "NpcInteraction must never reintroduce _is_dragging")
+	if dig_btn != null:
+		dig_btn.pressed.emit()
+		await process_frame
+		_assert(main.interaction.dig_mode == true, "Expected DigToggleBtn press to enable interaction.dig_mode")
+		dig_btn.pressed.emit()
+		await process_frame
+		_assert(main.interaction.dig_mode == false, "Expected second DigToggleBtn press to disable interaction.dig_mode")
+
+	# 5. Autonomous villager quarry target detection
+	var p0: Node = world.npcs[0] if not world.npcs.is_empty() else null
+	_assert(p0 != null and world.has_terrain_quarry_target(p0), "Expected villager to detect diggable mountain/ore quarry voxel")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Dramatic mountains, snowy peaks, volumetric caves, bedrock, & Minecraft-style digging verified")
 
 
 func _test_responsive_ui_viewports() -> void:

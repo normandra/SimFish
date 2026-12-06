@@ -78,6 +78,10 @@ func _ready() -> void:
 		if is_instance_valid(setup_modal):
 			setup_modal.open_modal(false, world.gen_config if world != null else null)
 	)
+	hud.dig_mode_toggled.connect(func(enabled: bool) -> void:
+		if interaction != null:
+			interaction.set_dig_mode(enabled)
+	)
 
 	setup_modal = WorldSetupModalScript.new()
 	setup_modal.name = "WorldSetupModal"
@@ -108,6 +112,9 @@ func regenerate_world(cfg: WorldGenConfigScript) -> void:
 		cfg = WorldGenConfigScript.create_default()
 	if interaction != null:
 		interaction.select_entity(null)
+		interaction.set_dig_mode(false)
+	if hud != null:
+		hud.set_dig_mode(false)
 	if rts_camera != null:
 		rts_camera.clear_follow_target()
 	if _npcs_root != null and is_instance_valid(_npcs_root):
@@ -284,8 +291,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		hud.set_speed_indicator(sim_speed)
 	elif event.is_action_pressed("cam_focus_selected"):
 		_on_follow_requested()
-	elif event.is_action_pressed("ui_deselect"):
-		interaction.select_entity(null)
+	elif event is InputEventKey:
+		var kev := event as InputEventKey
+		if kev.pressed and not kev.echo and kev.keycode == KEY_X:
+			if not (is_instance_valid(setup_modal) and setup_modal.visible):
+				var next_dig := not interaction.dig_mode if interaction != null else false
+				if interaction != null:
+					interaction.set_dig_mode(next_dig)
+				if hud != null:
+					hud.set_dig_mode(next_dig)
+				return
+	if event.is_action_pressed("ui_deselect"):
+		if interaction != null and interaction.dig_mode:
+			interaction.set_dig_mode(false)
+			if hud != null:
+				hud.set_dig_mode(false)
+		else:
+			interaction.select_entity(null)
 
 
 func _on_entity_selected(entity: Node) -> void:
