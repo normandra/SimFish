@@ -6,6 +6,7 @@ const SHADER_CLOUDS := preload("res://shaders/stylized_clouds.gdshader")
 
 var storms: Array[Dictionary] = []
 var global_wind: float = 0.16
+var wind_phase: float = 0.0
 
 var _hydro_acc: float = 0.0
 var _gust_t: float = 0.0
@@ -94,7 +95,9 @@ func setup_weather(terrain: PlanetTerrain) -> void:
 			"rain": rain,
 		})
 
+	wind_phase = 0.0
 	RenderingServer.global_shader_parameter_set("weather_wind", global_wind)
+	RenderingServer.global_shader_parameter_set("weather_wind_phase", wind_phase)
 	RenderingServer.global_shader_parameter_set("fog_density", 0.24)
 
 
@@ -116,7 +119,9 @@ func step(sim_dt: float, terrain: PlanetTerrain, sun_dir: Vector3) -> void:
 		max_int = maxf(max_int, float(st["intensity"]))
 
 	global_wind = clampf(0.14 + max_int * 0.26 + sin(_gust_t * 0.7) * 0.08, 0.05, 0.85)
+	wind_phase = fposmod(wind_phase + sim_dt * (1.0 + global_wind * 0.9), TAU * 400.0)
 	RenderingServer.global_shader_parameter_set("weather_wind", global_wind)
+	RenderingServer.global_shader_parameter_set("weather_wind_phase", wind_phase)
 	RenderingServer.global_shader_parameter_set("fog_density", clampf(0.20 + max_int * 0.22, 0.20, 0.44))
 
 	_hydro_acc += sim_dt

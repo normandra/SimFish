@@ -947,6 +947,15 @@ func _test_graphics_fog_multimesh_and_culling() -> void:
 	world.lighting.update_camera_culling(Vector3(0.0, 40.0, 0.0))
 	_assert(world.lighting._campfire_visible, "Expected near-hemisphere village campfire light visibility active")
 
+	var phase_cfg: Variant = ProjectSettings.get_setting("shader_globals/weather_wind_phase")
+	_assert(phase_cfg is Dictionary, "Expected shader_globals/weather_wind_phase registered")
+	for _s in 600:
+		world.weather.step(1.0, world.planet_terrain, Vector3.UP)
+	var prev_phase: float = world.weather.wind_phase
+	world.weather.step(0.5, world.planet_terrain, Vector3.UP)
+	var delta_p: float = fposmod(world.weather.wind_phase - prev_phase, TAU * 400.0)
+	_assert(delta_p > 0.3 and delta_p < 1.5, "Wind phase delta must remain bounded after long runs, got %.3f" % delta_p)
+
 	main.queue_free()
 	await process_frame
 	print("[OK] Graphics Fidelity (Planetary Fog, MultiMesh Grass/Pebbles, Hemisphere Culling) verified")

@@ -3,6 +3,7 @@ render_mode blend_mix, depth_draw_opaque, cull_back;
 
 global uniform vec3 sun_world_dir;
 global uniform float weather_wind;
+global uniform float weather_wind_phase;
 global uniform float fog_density;
 
 uniform vec4 albedo_color : source_color = vec4(1.0);
@@ -19,11 +20,10 @@ varying vec3 planet_up_v;
 void vertex() {
 	vec3 world_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 	float height_factor = clamp((VERTEX.y - min_sway_height) * 1.4, 0.0, 1.0);
-	float eff_speed = sway_speed * (1.0 + weather_wind * 0.9);
 	float eff_strength = sway_strength * (1.0 + weather_wind * 2.4);
-	float phase = TIME * eff_speed + world_origin.x * 0.73 + world_origin.y * 0.41 + world_origin.z * 0.51;
+	float phase = weather_wind_phase * sway_speed + world_origin.x * 0.73 + world_origin.y * 0.41 + world_origin.z * 0.51;
 	VERTEX.x += sin(phase) * eff_strength * height_factor;
-	VERTEX.z += cos(phase * 0.83) * eff_strength * 0.7 * height_factor;
+	VERTEX.z += cos(phase * 0.75) * eff_strength * 0.7 * height_factor;
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	sun_view_dir = normalize((VIEW_MATRIX * vec4(sun_world_dir, 0.0)).xyz);
 	planet_up_v = normalize((VIEW_MATRIX * vec4(normalize(world_pos), 0.0)).xyz);

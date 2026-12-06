@@ -99,6 +99,10 @@ weather_wind={
 "type": "float",
 "value": 0.15
 }
+weather_wind_phase={
+"type": "float",
+"value": 0.0
+}
 fog_density={
 "type": "float",
 "value": 0.24
