@@ -140,6 +140,26 @@ func _test_camera_solar_and_shadows() -> void:
 	lighting.advance_time_hours(14.0)
 	_assert(not lighting.is_night(), "Expected village back in sunlight after 24h orbit")
 
+	# Verify deterministic atmosphere/ocean render priority & non-self-shadowing campfire
+	var halo_mi := lighting.get_node_or_null("PlanetAtmosphereHalo") as MeshInstance3D
+	_assert(halo_mi != null and halo_mi.material_override != null, "PlanetAtmosphereHalo missing material")
+	if halo_mi != null and halo_mi.material_override != null:
+		_assert(halo_mi.material_override.render_priority < main.world.planet_terrain.water_material.render_priority, "Atmosphere render_priority must precede water_material")
+	var hearth: BuildingEntity = main.world.buildings[0]
+	var fire_light := hearth.get_node_or_null("CampfireOmniLight") as OmniLight3D
+	_assert(fire_light != null and fire_light.omni_range <= 9.5, "CampfireOmniLight omni_range too wide: %.2f" % (fire_light.omni_range if fire_light else -1.0))
+	for part_name in ["CampfirePit", "CampfireStand"]:
+		var part: Node = hearth.completed_root.get_node_or_null(part_name)
+		_assert(part != null, "Expected %s under VillageHearth" % part_name)
+		if part != null:
+			var stk: Array[Node] = [part]
+			while not stk.is_empty():
+				var n: Node = stk.pop_back()
+				if n is MeshInstance3D:
+					_assert((n as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "%s mesh should not cast shadow" % part_name)
+				for c in n.get_children():
+					stk.push_back(c)
+
 	main.queue_free()
 	await process_frame
 	print("[OK] Planet-centered zoom, 3D orbital Sun, and 4096px orthogonal shadows verified")

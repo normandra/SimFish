@@ -35,7 +35,5 @@ void light() {
 		vec3 sun_contrib = LIGHT_COLOR * mix(0.25, 1.0, ramp);
 		vec3 fill_contrib = LIGHT_COLOR * smoothstep(-0.30, 0.75, ndl) * 0.70;
 		DIFFUSE_LIGHT += ALBEDO * mix(fill_contrib, sun_contrib, is_sun);
-	} else {
-		DIFFUSE_LIGHT += ALBEDO * LIGHT_COLOR * max(ndl, 0.0) * ATTENUATION;
 	}
 }

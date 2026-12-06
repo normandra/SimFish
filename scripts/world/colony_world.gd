@@ -198,6 +198,16 @@ func find_path(from_pos: Vector3, to_pos: Vector3) -> PackedVector3Array:
 	return PackedVector3Array()
 
 
+func _set_cast_shadow_recursive(root_node: Node, mode: GeometryInstance3D.ShadowCastingSetting) -> void:
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			(n as MeshInstance3D).cast_shadow = mode
+		for c in n.get_children():
+			stack.push_back(c)
+
+
 func _place_on_planet(node: Node3D, dir: Vector3, yaw_deg: float = 0.0) -> Vector3:
 	var n := dir.normalized()
 	var pt := get_surface_point(n)
@@ -267,15 +277,19 @@ func _build_primitive_camp() -> void:
 	hearth.setup_building("hearth_0", "hearth", "Village Hearth", BuildingEntity.State.COMPLETED, 0, 0, 0, Vector3.UP, 0.0, self, 2.3)
 
 	var pit := SCENE_CAMPFIRE.instantiate()
+	pit.name = "CampfirePit"
 	pit.scale = Vector3.ONE * 2.8
 	hearth.completed_root.add_child(pit)
 	apply_stylized_materials(pit)
+	_set_cast_shadow_recursive(pit, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 
 	var stand := SCENE_CAMPFIRE_STAND.instantiate()
+	stand.name = "CampfireStand"
 	stand.scale = Vector3.ONE * 2.5
 	stand.rotation_degrees.y = 35.0
 	hearth.completed_root.add_child(stand)
 	apply_stylized_materials(stand)
+	_set_cast_shadow_recursive(stand, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 
 	_add_static_cylinder_collider(hearth, 0.65, 0.8)
 	lighting.bind_campfire(hearth)

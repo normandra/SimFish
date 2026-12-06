@@ -517,6 +517,7 @@ func _build_ocean_sphere() -> void:
 
 	water_material = ShaderMaterial.new()
 	water_material.shader = SHADER_PLANET_WATER
+	water_material.render_priority = -2
 	water_material.set_shader_parameter("water_tex", TEX_WATER)
 	_water_mesh.material_override = water_material
 	add_child(_water_mesh)

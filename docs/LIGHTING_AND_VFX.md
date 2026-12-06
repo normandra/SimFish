@@ -10,10 +10,10 @@ SimFish drives day, golden sunset/dawn terminator belts, and starry night **dyna
   - Uses `directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL` at `4096x4096` desktop (`2048` mobile, `soft_shadow_filter_quality = 2`, `shadow_bias = 0.015`, `shadow_normal_bias = 0.35`, `shadow_blur = 0.65`, `directional_shadow_pancake_size = 22.0`).
   - `VillageLighting.set_camera_distance()` dynamically tightens `directional_shadow_max_distance` (`23.0m` to `88.0m`) to match `RtsCamera` zoom so village roofs, fences, lampposts, and villagers cast crisp, artifact-free shadows.
   - Non-opaque ocean spheres (`PlanetOcean`) and high-altitude `OrbitingClouds` disable shadow casting (`SHADOW_CASTING_SETTING_OFF`) to keep terrain & building shadows clean.
-- **Starlight Fill, Tangent Bounce & Geometric Village Practicals**:
+- **Starlight Fill, Tangent Bounce & Localized Village Practicals**:
   - `StarlightFillLight` aims opposite `-sun_world_dir` (`Color(0.32, 0.48, 0.85)`, `light_energy = 0.22`) so shadows and the night hemisphere stay legible in cool indigo contrast.
   - `TangentBounceLight` adds subtle warm underside bounce (`light_energy = 0.12`).
-  - Village practicals — shadow-casting flickering **Village Hearth** `OmniLight3D`, glowing **Cottage Windows** & **Porch Lights**, **Lantern Posts**, **Forge Embers**, and spherical **NightFireflies** — respond organically to the North Cap's actual dot product with `sun_dir` (`VILLAGE_UP.dot(sun_dir)`).
+  - Village practicals — stationary soft-shadow **Village Hearth** `OmniLight3D` (`omni_range <= 8.6m`, `shadow_blur = 1.80`, gentle `±7%` organic breathing, with `cast_shadow = OFF` on the hearth pit & wooden tripod stand meshes to eliminate self-shadow spikes), glowing **Cottage Windows** & **Porch Lights**, **Lantern Posts** (`omni_range = 5.2m`), **Forge Embers**, and spherical **NightFireflies** — respond organically to the North Cap's actual dot product with `sun_dir` (`VILLAGE_UP.dot(sun_dir)`).
 
 ## Custom Stylized Shader Suite (`shaders/`)
 
@@ -23,7 +23,7 @@ Every planetary and sky shader reads `global uniform vec3 sun_world_dir` updated
 2. **`stylized_sky.gdshader` (`shader_type sky`)**:
    - Deep-space cosmic backdrop with subtle nebula ribbon, twinkling starfield, and gentle atmospheric-space solar glare behind the real 3D Sun.
 3. **`planet_atmosphere.gdshader`**:
-   - Soft additive Fresnel rim around radius `14.1` shifting naturally per fragment from sunlit azure (`sun_dot > 0`) through sunset coral-orange (`sun_dot ~ 0`) to deep-space indigo (`sun_dot < 0`).
+   - Soft additive Fresnel rim around radius `14.1` (`64x32` mesh, `render_priority = -6` ordered between `OrbitTrack` `-7` and `PlanetOcean` `-2`) shifting naturally per fragment from sunlit azure (`sun_dot > 0`) through sunset coral-orange (`sun_dot ~ 0`) to deep-space indigo (`sun_dot < 0`) via explicit `sun_dir` uniform.
 4. **`planet_voxel.gdshader`, `stylized_prop.gdshader`, `foliage_wind.gdshader`, `planet_water.gdshader`, `stylized_clouds.gdshader`**:
    - View-space `sun_view_dir` identification in `light()` (`is_sun` vs fill/point lights) plus per-vertex planetary horizon masking (`horizon_mask`) and warm Rayleigh terminator glow (`twilight`) so sunlit roofs, cliffs, rippling water, foliage, and clouds transition continuously across the globe while point lights (`Campfire`, lanterns, windows, forge) illuminate the night side cleanly.
 5. **`post_grade.gdshader` (`shader_type canvas_item`)**:

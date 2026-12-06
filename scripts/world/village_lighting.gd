@@ -68,9 +68,9 @@ func _setup_environment() -> void:
 	_env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	_env.tonemap_exposure = 0.92
 	_env.glow_enabled = true
-	_env.glow_intensity = 0.50
-	_env.glow_bloom = 0.16
-	_env.glow_hdr_threshold = 1.15
+	_env.glow_intensity = 0.42
+	_env.glow_bloom = 0.04
+	_env.glow_hdr_threshold = 1.25
 	_env.fog_enabled = false
 
 	_world_env = WorldEnvironment.new()
@@ -143,6 +143,7 @@ func _setup_solar_system() -> void:
 	corona.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var corona_mat := ShaderMaterial.new()
 	corona_mat.shader = SHADER_CORONA
+	corona_mat.render_priority = -5
 	corona.material_override = corona_mat
 	sun_body.add_child(corona)
 
@@ -174,6 +175,7 @@ func _build_orbit_track() -> void:
 	track.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var track_mat := ShaderMaterial.new()
 	track_mat.shader = SHADER_ORBIT
+	track_mat.render_priority = -7
 	track.material_override = track_mat
 	_solar_origin.add_child(track)
 
@@ -184,13 +186,14 @@ func _setup_atmosphere_halo() -> void:
 	var sphere := SphereMesh.new()
 	sphere.radius = 14.1
 	sphere.height = 28.2
-	sphere.radial_segments = 48
-	sphere.rings = 24
+	sphere.radial_segments = 64
+	sphere.rings = 32
 	halo.mesh = sphere
 	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	_atmos_mat = ShaderMaterial.new()
 	_atmos_mat.shader = SHADER_ATMOS
+	_atmos_mat.render_priority = -6
 	halo.material_override = _atmos_mat
 	add_child(halo)
 
@@ -224,15 +227,15 @@ func set_camera_distance(cam_dist: float) -> void:
 func bind_campfire(campfire_node: Node3D) -> void:
 	_campfire_light = OmniLight3D.new()
 	_campfire_light.name = "CampfireOmniLight"
-	_campfire_light.position = Vector3(0, 0.85, 0)
+	_campfire_light.position = Vector3(0.0, 0.78, 0.0)
 	_campfire_light.light_color = Color(1.0, 0.50, 0.16)
 	_campfire_light.light_energy = 1.2
-	_campfire_light.omni_range = 12.5
+	_campfire_light.omni_range = 7.5
 	_campfire_light.omni_attenuation = 1.35
 	_campfire_light.shadow_enabled = true
-	_campfire_light.shadow_bias = 0.04
-	_campfire_light.shadow_normal_bias = 0.25
-	_campfire_light.shadow_blur = 0.75
+	_campfire_light.shadow_bias = 0.05
+	_campfire_light.shadow_normal_bias = 0.35
+	_campfire_light.shadow_blur = 1.80
 	campfire_node.add_child(_campfire_light)
 	_campfire_particles = VfxFactory.create_campfire_bundle(campfire_node)
 
@@ -246,7 +249,7 @@ func register_lantern(lantern_node: Node3D) -> void:
 	light.position = Vector3(0, 1.72, 0)
 	light.light_color = Color(1.0, 0.70, 0.30)
 	light.light_energy = 0.0
-	light.omni_range = 6.5
+	light.omni_range = 5.2
 	light.omni_attenuation = 1.35
 	light.shadow_enabled = false
 	lantern_node.add_child(light)
@@ -328,6 +331,8 @@ func _apply_lighting(_delta: float) -> void:
 		sun_body.rotate_y(0.002)
 
 	RenderingServer.global_shader_parameter_set("sun_world_dir", sun_dir)
+	if _atmos_mat != null:
+		_atmos_mat.set_shader_parameter("sun_dir", sun_dir)
 
 	var safe_up := Vector3.UP if absf(sun_dir.y) < 0.95 else Vector3.FORWARD
 	_sun_light.look_at_from_position(sun_dir * 30.0, Vector3.ZERO, safe_up)
@@ -347,25 +352,16 @@ func _apply_lighting(_delta: float) -> void:
 	var night_f := 1.0 - smoothstep(-0.16, 0.20, village_sun_dot)
 	var village_twilight := exp(-pow(village_sun_dot / 0.25, 2.0))
 
-	# Campfire organic flicker
+	# Gentle campfire organic breathing (localized to village square)
 	var fuel_norm := clampf(_campfire_fuel / 100.0, 0.0, 1.0)
-	var flicker := (
-		sin(_flicker_t * 7.3) * 0.11
-		+ sin(_flicker_t * 13.7 + 1.4) * 0.07
-		+ sin(_flicker_t * 21.1 + 0.5) * 0.04
-	)
+	var flicker := sin(_flicker_t * 3.6) * 0.045 + sin(_flicker_t * 6.4 + 1.1) * 0.025
 	if is_instance_valid(_campfire_light):
 		if _campfire_fuel <= 1.0:
 			_campfire_light.light_energy = 0.0
 		else:
-			var base_energy := lerpf(0.65, 1.45, fuel_norm) + night_f * 3.8 + village_twilight * 1.25
+			var base_energy := lerpf(0.65, 1.45, fuel_norm) + night_f * 3.4 + village_twilight * 1.15
 			_campfire_light.light_energy = maxf(0.25, base_energy * (1.0 + flicker))
-			_campfire_light.omni_range = lerpf(6.5, 13.0, fuel_norm) + night_f * 2.5
-			_campfire_light.position = Vector3(
-				sin(_flicker_t * 9.1) * 0.035,
-				0.85 + cos(_flicker_t * 11.3) * 0.025,
-				cos(_flicker_t * 8.4) * 0.035
-			)
+			_campfire_light.omni_range = lerpf(4.8, 7.2, fuel_norm) + night_f * 1.4
 
 	if not _campfire_particles.is_empty():
 		var active := _campfire_fuel > 1.0
@@ -378,7 +374,7 @@ func _apply_lighting(_delta: float) -> void:
 		flames.scale = Vector3.ONE * lerpf(0.45, 1.15, fuel_norm)
 
 	var warm_practical := smoothstep(0.12, 0.78, maxf(night_f, village_twilight * 0.70))
-	var lantern_energy := warm_practical * (2.6 + flicker * 0.45)
+	var lantern_energy := warm_practical * (2.4 + flicker * 0.25)
 	for entry in _lantern_entries:
 		var l: OmniLight3D = entry["light"]
 		var m: StandardMaterial3D = entry["mat"]
@@ -397,7 +393,7 @@ func _apply_lighting(_delta: float) -> void:
 
 	for fl in _forge_lights:
 		if is_instance_valid(fl):
-			fl.light_energy = (1.1 + night_f * 1.5) * (1.0 + flicker * 0.8)
+			fl.light_energy = (1.1 + night_f * 1.4) * (1.0 + flicker * 0.4)
 
 	if is_instance_valid(_fireflies):
 		_fireflies.emitting = night_f > 0.30

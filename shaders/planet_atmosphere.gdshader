@@ -1,8 +1,7 @@
 shader_type spatial;
 render_mode blend_add, cull_front, depth_draw_never, unshaded;
 
-global uniform vec3 sun_world_dir;
-
+uniform vec3 sun_dir = vec3(-0.77, 0.59, 0.24);
 uniform vec3 day_rim_color : source_color = vec3(0.30, 0.68, 1.0);
 uniform vec3 sunset_rim_color : source_color = vec3(1.0, 0.46, 0.20);
 uniform vec3 night_rim_color : source_color = vec3(0.10, 0.18, 0.44);
@@ -20,7 +19,7 @@ void fragment() {
 	float inner_fade = 1.0 - smoothstep(0.56, 0.94, ndotv);
 	float halo = outer_wisp * inner_fade * 1.45;
 
-	float sun_dot = dot(world_nrm, normalize(sun_world_dir));
+	float sun_dot = dot(world_nrm, normalize(sun_dir));
 	float day_w = smoothstep(-0.15, 0.45, sun_dot);
 	float sunset_w = exp(-pow((sun_dot - 0.02) / 0.24, 2.0));
 
