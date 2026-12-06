@@ -19,9 +19,11 @@ Simulation starts in **Dawn Era** (`Oog & Ada`, `Korg & Nara`, `Tuka & Luma` as 
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `fire_making` | Discover Fire | Fire Age | `14` | None | `tree` (`TreeEntity`) | `Campfire Hearth` & firelight |
 | `stone_tools` | Stone Knapping | Stone Age | `18` | `fire_making` | `stone_mine` (`MineNode`) | Stone Mining (`1.05x` speed), `Stone Axe`, `Camp Stockpile`, `Primitive Shelter` |
+| `fishing` | Shoreline Fishing | Stone Age | `16` | `fire_making` | `fish_school` (`FishSchool`) | Unlocks `FishAtShoreAction` coastal fishing |
 | `silviculture` | Seedcraft | Stone Age | `22` | `stone_tools` | `bush_or_tree` (`BushEntity` / `TreeEntity`) | `PlantSeedAction` + `+40%` tree/berry growth when researched |
 | `agriculture` | Farming | Stone Age | `24` | `silviculture` | `bush_or_tree` (`BushEntity` / `TreeEntity`) | Unlocks `TillFarmPlotAction`, `TendFarmPlotAction`, `HarvestFarmPlotAction` |
 | `timber_framing` | Timber Carpentry | Timber Age | `30` | `stone_tools` | `tree` (`TreeEntity`) | `Timber Cottage`s & new villagers |
+| `transport` | Carts & Rafts | Timber Age | `28` | `timber_framing` | `tree` (`TreeEntity`) | Unlocks `CraftVehicleAction` (`Hand Cart`, `Outrigger Raft`) |
 | `deep_mining` | Deep Mining | Timber Age | `32` | `stone_tools` | `ore_mine` (`MineNode`) | Copper & Iron Ore excavation + deep seam prospecting |
 | `hearth_baking` | Hearth Baking | Timber Age | `34` | `timber_framing` | `hearth_or_bush` (`Hearth` / `BushEntity`) | `Market Bakery` + `BakeAtMarketAction` |
 | `metallurgy` | Iron Smelting | Iron Age | `45` | `deep_mining`, `timber_framing` | `ore_mine` (`MineNode`) | `Village Forge`, `Iron Axe` & `1.45x` iron tool speed |
@@ -55,6 +57,9 @@ Knowledge spreads organically from human to human instead of globally:
   - `ColonyWorld.evaluate_habitability()` scores local water access, moisture, soil fertility, living flora, active farm plots, and rival threat (`rel <= -20`). Degraded drought clearings push villagers (`< 0.42`) to relocate `home_pos` across `AStar3D` toward healthier biomes, while closely bonded companions (`rel >= 35`) naturally follow toward the same new homeland.
 - **Emergent Farming (`FarmPlotEntity`)**:
   - Farmers knowing `agriculture` till watered soil (`TillFarmPlotAction`), sow & irrigate crops (`TendFarmPlotAction`), and harvest `3` food (`HarvestFarmPlotAction`). Plots wilt below `18%` hydration without rain/watering and recover when tended or rained on.
+- **Wildlife Ecosystem, Fishing & Vehicles (`AnimalAgent`, `FishSchool`, `VehicleEntity`)**:
+  - Animals (`Deer`, `Rabbit`, `Fox`, `Wolf`) form proximity bonds (`-100..+100`), mate with bonded companions (`rel >= 48`), graze flora or drink at shorelines, flee predators, or execute pack-boosted hunts (`resolve_hunt`) leaving carcass drops (`PhysicsProps`). Armed humans can also hunt wildlife (`HuntAnimalAction`).
+  - Discovering `fishing` unlocks coastal `FishAtShoreAction` on `FishSchool`s; discovering `transport` unlocks `CraftVehicleAction` building land `Hand Cart`s (`4` cargo) and seagoing `Outrigger Raft`s (`find_water_path`), with unauthorized borrowing dropping owner trust (`-30`).
 
 Tribal behavior is **never hardcoded** (there are no `tribe_id` or `faction_id` fields anywhere in the codebase); instead, it emerges naturally from spatial localization and base simulation rules:
 

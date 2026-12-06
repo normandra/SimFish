@@ -8,6 +8,8 @@ static func create_all() -> Array[GoapAction]:
 		EatFromPantryAction.new(),
 		EatPocketFoodAction.new(),
 		EatWildBerriesAction.new(),
+		FishAtShoreAction.new(),
+		HuntAnimalAction.new(),
 		StealResourceAction.new(),
 		ShareFoodAction.new(),
 		ForageFoodAction.new(),
@@ -25,6 +27,7 @@ static func create_all() -> Array[GoapAction]:
 		TillFarmPlotAction.new(),
 		TendFarmPlotAction.new(),
 		HarvestFarmPlotAction.new(),
+		CraftVehicleAction.new(),
 		TeachKnowledgeAction.new(),
 		MigrateToBetterLandAction.new(),
 		WarmUpAtFireAction.new(),
@@ -1811,7 +1814,6 @@ class TendFarmPlotAction extends GoapAction:
 	func get_active_anim() -> String:
 		return "interact-right"
 
-
 class HarvestFarmPlotAction extends GoapAction:
 	var _plot: FarmPlotEntity = null
 	var _elapsed: float = 0.0
@@ -1860,6 +1862,173 @@ class HarvestFarmPlotAction extends GoapAction:
 		if _plot != null and is_instance_valid(_plot) and _plot.claimed_by == npc:
 			_plot.claimed_by = null
 		_plot = null
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class FishAtShoreAction extends GoapAction:
+	var _school: FishSchool = null
+	var _shore_pos: Vector3 = Vector3.ZERO
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "fish_shore"
+		display_name = "Fish at Shore"
+		cost = 3.6
+		interaction_range = 2.05
+		preconditions = {}
+		effects = {"is_hungry": false, "has_food_item": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or not npc.knows_tech("fishing"):
+			return false
+		return not world.find_fish_shore_for(npc).is_empty()
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _school == null or not is_instance_valid(_school):
+			var d: Dictionary = world.find_fish_shore_for(npc)
+			if not d.is_empty():
+				_school = d["school"]
+				_shore_pos = d["shore_pos"]
+		return _shore_pos if _shore_pos != Vector3.ZERO else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		var d: Dictionary = world.find_fish_shore_for(npc)
+		if d.is_empty():
+			return false
+		_school = d["school"]
+		_shore_pos = d["shore_pos"]
+		_school.claimed_by = npc
+		return true
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _school == null or not is_instance_valid(_school) or _school.stock <= 0:
+			return Status.FAILED
+		_elapsed += delta
+		npc.face_toward(_school.global_position, delta)
+		if _elapsed >= 2.6 / maxf(1.0, float(npc.get_work_speed_mult())):
+			if not _school.catch_one(world, npc.npc_name):
+				return Status.FAILED
+			npc.hunger = minf(100.0, npc.hunger + 50.0)
+			npc.personal_food = mini(3, npc.personal_food + 1)
+			npc.set_carried_item("food")
+			VfxFactory.spawn_burst(world.get_vfx_root(), _school.global_position + _school.global_position.normalized() * 0.4, "forage")
+			npc.record_history("Caught %s at shoreline" % _school.species, world)
+			_school = null
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(npc: Node, _world: Node) -> void:
+		if _school != null and is_instance_valid(_school) and _school.claimed_by == npc:
+			_school.claimed_by = null
+		_school = null
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class HuntAnimalAction extends GoapAction:
+	var _prey: AnimalAgent = null
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "hunt_animal"
+		display_name = "Hunt Wildlife"
+		cost = 4.6
+		interaction_range = 2.0
+		preconditions = {}
+		effects = {"is_hungry": false, "has_food_item": true}
+
+	func _find_prey(npc: Node, world: Node) -> AnimalAgent:
+		if world == null or npc == null:
+			return null
+		var best: AnimalAgent = null
+		var best_d2 := 16.0 * 16.0
+		for a in world.animals:
+			if is_instance_valid(a) and not a.is_dead:
+				var d2: float = (npc as Node3D).global_position.distance_squared_to(a.global_position)
+				if d2 <= best_d2:
+					best_d2 = d2
+					best = a
+		return best
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.is_child or npc.weapon_kind.is_empty():
+			return false
+		return _find_prey(npc, world) != null
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _prey == null or not is_instance_valid(_prey) or _prey.is_dead:
+			_prey = _find_prey(npc, world)
+		return _prey.global_position if _prey != null else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_prey = _find_prey(npc, world)
+		return _prey != null
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _prey == null or not is_instance_valid(_prey) or _prey.is_dead:
+			return Status.FAILED
+		_elapsed += delta
+		npc.face_toward(_prey.global_position, delta)
+		if _elapsed >= 1.6:
+			var pwr: float = npc.get_combat_power()
+			var p_name: String = _prey.animal_name
+			_prey.take_damage(pwr * 48.0, "hunted by %s" % npc.npc_name, npc)
+			npc.hunger = minf(100.0, npc.hunger + 54.0)
+			npc.personal_food = mini(3, npc.personal_food + 2)
+			npc.set_carried_item("food")
+			npc.record_history("Hunted %s" % p_name, world)
+			_prey = null
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_prey = null
+
+	func get_active_anim() -> String:
+		return "attack-melee-right"
+
+
+class CraftVehicleAction extends GoapAction:
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "craft_vehicle"
+		display_name = "Craft Vehicle"
+		cost = 2.2
+		interaction_range = 2.2
+		preconditions = {}
+		effects = {"crafted_vehicle": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.is_child or not npc.knows_tech("transport"):
+			return false
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+		return world.wood_stock >= 2 and world.count_vehicles_near(anchor, 14.0) < 2
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		return world.stockpile_pos if world.has_food_storage() else npc.home_pos
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		return npc.knows_tech("transport") and world.wood_stock >= 2
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		if _elapsed >= 2.4:
+			if world.wood_stock < 2:
+				return Status.FAILED
+			world.wood_stock -= 2
+			var v_kind := VehicleEntity.VehicleKind.HAND_CART if (world.vehicles.size() % 2 == 0) else VehicleEntity.VehicleKind.WOOD_RAFT
+			var veh: VehicleEntity = world.craft_vehicle(v_kind, npc, npc.global_position.normalized())
+			if veh != null:
+				npc.record_history("Built %s #%d" % [veh.display_name, veh.vehicle_id + 1], world)
+			return Status.COMPLETED
+		return Status.RUNNING
 
 	func get_active_anim() -> String:
 		return "interact-right"

@@ -77,6 +77,7 @@ const FACE_BASES := [
 
 var _cells: Array[Dictionary] = [] # 6 * 20 * 20 = 2400 cells
 var _astar: AStar3D = AStar3D.new()
+var _water_astar: AStar3D = AStar3D.new()
 var _mesh_instance: MeshInstance3D
 var _collider: CollisionShape3D
 var _water_mesh: MeshInstance3D
@@ -473,6 +474,33 @@ func _build_nav_graph() -> void:
 				var j2 := _cell_idx(f, nu, nv)
 				if j2 > i and _astar.has_point(j2) and absi(elev_a - int(_cells[j2]["elev"])) <= 1:
 					_astar.connect_points(i, j2, true)
+
+	_water_astar.clear()
+	for c in _cells:
+		var wd := int(c.get("water_dist", 9))
+		if bool(c["is_water"]) or wd <= 1:
+			var r_surf := WATER_RADIUS if bool(c["is_water"]) else float(c["radius"])
+			_water_astar.add_point(c["id"], (c["dir"] as Vector3) * r_surf, 1.0)
+	for i in _cells.size():
+		if not _water_astar.has_point(i):
+			continue
+		for nid_v in _cells[i].get("orth_neighbors", []):
+			var j := int(nid_v)
+			if j > i and _water_astar.has_point(j):
+				_water_astar.connect_points(i, j, true)
+
+
+func find_water_path(from_world: Vector3, to_world: Vector3) -> PackedVector3Array:
+	var result := PackedVector3Array()
+	if _water_astar.get_point_count() == 0:
+		return result
+	var start_id := _water_astar.get_closest_point(from_world)
+	var end_id := _water_astar.get_closest_point(to_world)
+	if start_id == -1 or end_id == -1:
+		return result
+	for p in _water_astar.get_point_path(start_id, end_id):
+		result.append(p)
+	return result
 
 
 func find_path(from_world: Vector3, to_world: Vector3) -> PackedVector3Array:

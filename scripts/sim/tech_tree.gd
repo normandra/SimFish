@@ -25,6 +25,15 @@ const TECH_DEFS: Array[Dictionary] = [
 		"desc": "Knap stone outcrops for Mining, Stockpile & Shelters",
 	},
 	{
+		"id": "fishing",
+		"name": "Shoreline Fishing",
+		"era": "Stone Age",
+		"cost": 16.0,
+		"prereqs": ["fire_making"],
+		"study_object": "fish_school",
+		"desc": "Study coastal fish schools to catch shoreline fish",
+	},
+	{
 		"id": "silviculture",
 		"name": "Seedcraft",
 		"era": "Stone Age",
@@ -50,6 +59,15 @@ const TECH_DEFS: Array[Dictionary] = [
 		"prereqs": ["stone_tools"],
 		"study_object": "tree",
 		"desc": "Study timber joinery for Cottages",
+	},
+	{
+		"id": "transport",
+		"name": "Carts & Rafts",
+		"era": "Timber Age",
+		"cost": 28.0,
+		"prereqs": ["timber_framing"],
+		"study_object": "tree",
+		"desc": "Craft timber hand-carts & ocean rafts",
 	},
 	{
 		"id": "deep_mining",

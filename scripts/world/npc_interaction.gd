@@ -73,15 +73,15 @@ func _raycast_inspectable(screen_pos: Vector2) -> Node3D:
 	var to := from + cam.project_ray_normal(screen_pos) * 230.0
 	var space := get_world_3d().direct_space_state
 
-	# Layer 2: Villagers (priority)
+	# Layer 2: Villagers & Wildlife (priority)
 	var q_npc := PhysicsRayQueryParameters3D.create(from, to, 2)
 	q_npc.collide_with_areas = false
 	q_npc.collide_with_bodies = true
 	var res_npc := space.intersect_ray(q_npc)
 	if not res_npc.is_empty():
 		var col: Object = res_npc.get("collider")
-		if col is NpcAgent:
-			return col as NpcAgent
+		if col is NpcAgent or col is AnimalAgent:
+			return col as Node3D
 
 	# Layer 16: Inspectable Trees, Bushes, Mine Veins, and Buildings
 	var q_ent := PhysicsRayQueryParameters3D.create(from, to, 16)

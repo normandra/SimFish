@@ -29,6 +29,9 @@ func _run_all() -> void:
 	await _test_mortality_cairns_and_lost_knowledge()
 	await _test_emergent_migration()
 	await _test_emergent_farming()
+	await _test_animal_ecosystem_relationships_and_hunting()
+	await _test_aquatic_fish_and_shoreline_fishing()
+	await _test_craftable_vehicles_and_water_navigation()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -742,6 +745,157 @@ func _test_emergent_farming() -> void:
 	main.queue_free()
 	await process_frame
 	print("[OK] Emergent Farming tech gating, Till->Sow->Wilt->Tend->Harvest lifecycle, & FarmPlot history verified")
+
+
+func _test_animal_ecosystem_relationships_and_hunting() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	_assert(world.animals.size() >= 6, "Expected >= 6 spawned animals across species, got %d" % world.animals.size())
+
+	var deer_a: AnimalAgent = world.animals[0]
+	var deer_b: AnimalAgent = world.animals[1]
+	var rabbit: AnimalAgent = world.animals[2]
+	var wolf: AnimalAgent = null
+	for a in world.animals:
+		if a.species == AnimalAgent.Species.WOLF:
+			wolf = a
+			break
+	_assert(deer_a.species == AnimalAgent.Species.DEER and wolf != null, "Expected Deer and Wolf species")
+
+	# Same-species proximity organically builds herd bonds (zero hardcoded packs)
+	deer_b.global_position = deer_a.global_position
+	for _i in 6:
+		deer_a._rel_acc = 0.6
+		deer_a._tick_animal_bonds(0.6)
+	_assert(deer_a.get_relationship(deer_b) >= 2.0, "Proximity should build herd bond between same-species animals")
+
+	# Wolf pack hunt against weak Rabbit -> prey killed, wolf feeds, animal history & carcass drop
+	wolf.global_position = rabbit.global_position
+	wolf.hunger = 40.0
+	var hunted := wolf.resolve_hunt(rabbit, world)
+	_assert(hunted and wolf.hunger > 75.0, "Predator Wolf should hunt weaker Rabbit")
+	await process_frame
+	_assert(not is_instance_valid(rabbit), "Killed prey Rabbit should be cleaned up cleanly")
+	_assert("Hunted" in "\n".join(wolf.get_history_entries(10)), "Wolf history missing hunt chronicle")
+
+	# Wildlife toggle on RelationshipGraphView
+	var gv: RelationshipGraphView = main.hud.find_child("RelationshipGraphView", true, false) as RelationshipGraphView
+	var fauna_btn := main.hud.find_child("FaunaToggleBtn", true, false) as Button
+	_assert(gv != null and fauna_btn != null, "Expected RelationshipGraphView & FaunaToggleBtn")
+	if gv != null:
+		_assert(gv.get_node_layout().size() == world.npcs.size(), "Default graph should show humans only")
+		gv.show_wildlife = true
+		_assert(gv.get_node_layout().size() > world.npcs.size(), "Wildlife mode should include animal nodes")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Deep animal ecosystem, organic bonds, predator-prey hunting, & wildlife graph verified")
+
+
+func _test_aquatic_fish_and_shoreline_fishing() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var oog: NpcAgent = world.npcs[0]
+	var ada: NpcAgent = world.npcs[1]
+	_assert(world.fish_schools.size() >= 3, "Expected coastal FishSchools, got %d" % world.fish_schools.size())
+
+	var fs: FishSchool = world.fish_schools[0]
+	var fd := fs.get_inspect_data()
+	_assert("School" in str(fd["title"]) and fs.stock == 5, "Invalid FishSchool initial inspect data")
+
+	var fish_act := ColonyActions.FishAtShoreAction.new()
+	_assert(not fish_act.check_procedural_precondition(oog, world), "Fishing must be locked before Shoreline Fishing discovery")
+
+	# Discovering Fire -> studying FishSchool locally unlocks fishing only for Oog
+	oog.learn_tech("fire_making")
+	oog.knowledge.active_tech_id = "fishing"
+	var study := ColonyActions.ResearchTechAction.new()
+	_assert(study.on_start(oog, world) and study._study_obj is FishSchool, "Expected Shoreline Fishing study to target a physical FishSchool")
+	for _s in 3:
+		study.on_start(oog, world)
+		study.perform(oog, world, 4.0)
+	_assert(oog.knows_tech("fishing") and not ada.knows_tech("fishing"), "Shoreline Fishing must stay local to researcher")
+
+	_assert(fish_act.on_start(oog, world), "Knowledgeable Oog should start FishAtShoreAction")
+	fish_act.perform(oog, world, 3.0)
+	_assert(fs.stock == 4 and oog.carried_item == "food" and "Caught" in "\n".join(oog.get_history_entries(10)), "Shoreline fishing catch failed")
+	_assert("Caught by Oog" in "\n".join(fs.get_history_entries(10)), "FishSchool history missing catch record")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Aquatic FishSchools, physical fish study discovery, & shoreline fishing verified")
+
+
+func _test_craftable_vehicles_and_water_navigation() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var oog: NpcAgent = world.npcs[0]
+	var ada: NpcAgent = world.npcs[1]
+	var korg: NpcAgent = world.npcs[2]
+
+	var craft_v := ColonyActions.CraftVehicleAction.new()
+	_assert(not craft_v.check_procedural_precondition(oog, world), "Vehicle crafting must be locked before Carts & Rafts tech")
+
+	oog.learn_tech("fire_making")
+	oog.learn_tech("stone_tools")
+	oog.learn_tech("timber_framing")
+	oog.learn_tech("transport")
+	world.wood_stock = 5
+	_assert(craft_v.on_start(oog, world), "Knowledgeable Oog should start CraftVehicleAction")
+	craft_v.perform(oog, world, 3.0)
+	_assert(world.vehicles.size() == 1, "Expected 1 crafted VehicleEntity")
+
+	var cart: VehicleEntity = world.vehicles[0]
+	cart.load_cargo("wood", "Oog", world)
+	cart.load_cargo("stone", "Oog", world)
+	_assert(cart.cargo.size() == 2, "Cart bulk cargo failed")
+	var prev_wood := world.wood_stock
+	cart.unload_all_cargo(world, "Oog")
+	_assert(world.wood_stock == prev_wood + 1 and world.stone_stock >= 1 and cart.cargo.is_empty(), "Cart bulk cargo unload failed")
+
+	# Peaceful companion borrowing vs outsider theft relationship drop
+	oog.modify_relationship(ada, 45.0)
+	_assert(cart.can_use_peacefully(ada, world), "Bonded companion should borrow vehicle peacefully")
+	_assert(not cart.can_use_peacefully(korg, world), "Non-bonded outsider should not have peaceful permission")
+	cart.board(korg, world)
+	_assert(oog.get_relationship(korg) <= -25.0 and "without consent" in "\n".join(cart.get_history_entries(10)), "Unauthorized vehicle use must reduce relationship & log history")
+	cart.disembark(korg, world)
+
+	# Outrigger Raft & aquatic water_astar path across connected sea basin
+	var raft: VehicleEntity = world.craft_vehicle(VehicleEntity.VehicleKind.WOOD_RAFT, oog, Vector3(-0.46, 0.86, 0.22).normalized())
+	_assert(raft.kind == VehicleEntity.VehicleKind.WOOD_RAFT, "Expected WOOD_RAFT vehicle")
+	var start_pos: Vector3 = world.fish_schools[0].global_position
+	var cells := world.planet_terrain.get_cells()
+	var start_cid: int = world.planet_terrain.get_cell_index(start_pos)
+	var visited: Dictionary = {start_cid: true}
+	var q: Array[int] = [start_cid]
+	var farthest_pos: Vector3 = start_pos
+	while not q.is_empty() and visited.size() < 12:
+		var cur: int = q.pop_front()
+		for nid_v in cells[cur].get("orth_neighbors", []):
+			var nid := int(nid_v)
+			if not visited.has(nid) and bool(cells[nid]["is_water"]):
+				visited[nid] = true
+				q.append(nid)
+				farthest_pos = (cells[nid]["dir"] as Vector3) * PlanetTerrain.WATER_RADIUS
+	var w_path := world.find_water_path(start_pos, farthest_pos)
+	_assert(w_path.size() >= 3, "Expected valid water AStar3D path across connected sea (size=%d)" % w_path.size())
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Craftable Vehicles (Carts & Rafts), bulk cargo, ownership fallout, & ocean A* verified")
 
 
 func _test_all_goap_goals_on_planet() -> void:

@@ -56,6 +56,7 @@ const FOOD_SCENES: Array[PackedScene] = [
 const MAX_FOOD_STOCK: int = 12
 const MAX_TREES: int = 64
 const MAX_FARM_PLOTS: int = 12
+const MAX_ANIMALS: int = 16
 const MAX_POPULATION: int = 14
 
 const BUILDING_DEFS: Array[Dictionary] = [
@@ -143,6 +144,9 @@ var bed_slots: Array[Dictionary] = []
 var trees: Array[TreeEntity] = []
 var bushes: Array[BushEntity] = []
 var farm_plots: Array[FarmPlotEntity] = []
+var fish_schools: Array[FishSchool] = []
+var vehicles: Array[VehicleEntity] = []
+var animals: Array[AnimalAgent] = []
 var mine_nodes: Array[MineNode] = []
 var buildings: Array[BuildingEntity] = []
 var cairns: Array[CairnEntity] = []
@@ -155,6 +159,9 @@ var _fire_logs_visual: Array[Node3D] = []
 
 var _next_tree_id: int = 0
 var _next_farm_id: int = 0
+var _next_fish_id: int = 0
+var _next_vehicle_id: int = 0
+var _next_animal_id: int = 0
 
 
 func _ready() -> void:
@@ -184,6 +191,8 @@ func _ready() -> void:
 	_init_wild_clearing()
 	_build_ecological_forest_and_berries()
 	_build_geological_mines()
+	_build_aquatic_fish_schools()
+	_build_wildlife_animals()
 	_build_far_planet_scenery()
 	_build_decorations()
 	_build_orbiting_clouds()
@@ -222,6 +231,12 @@ func is_water_at_dir(dir: Vector3) -> bool:
 func find_path(from_pos: Vector3, to_pos: Vector3) -> PackedVector3Array:
 	if planet_terrain != null:
 		return planet_terrain.find_path(from_pos, to_pos)
+	return PackedVector3Array()
+
+
+func find_water_path(from_pos: Vector3, to_pos: Vector3) -> PackedVector3Array:
+	if planet_terrain != null:
+		return planet_terrain.find_water_path(from_pos, to_pos)
 	return PackedVector3Array()
 
 
@@ -287,6 +302,19 @@ func step(delta: float, sim_scale: float) -> void:
 	for fp in farm_plots:
 		if is_instance_valid(fp):
 			fp.step_ecology(sim_dt, self, growth_mult)
+
+	for fs in fish_schools:
+		if is_instance_valid(fs):
+			fs.step_ecology(sim_dt, self)
+
+	var anim_snap := animals.duplicate()
+	for a in anim_snap:
+		if is_instance_valid(a):
+			a.step(delta, sim_scale)
+
+	for v in vehicles:
+		if is_instance_valid(v):
+			v.sync_to_driver(self)
 
 	for bld in buildings:
 		if is_instance_valid(bld) and bld.state == BuildingEntity.State.COMPLETED:
@@ -438,12 +466,19 @@ func find_study_object_for(npc: Node, study_kind: String) -> Node3D:
 				best_d = d
 				best = mn
 		if best == null:
-			for mn in mine_nodes:
-				if is_instance_valid(mn) and mn.remaining > 0:
-					var d := anchor.distance_squared_to(mn.global_position)
-					if d < best_d:
-						best_d = d
-						best = mn
+			for mn2 in mine_nodes:
+				if is_instance_valid(mn2) and mn2.remaining > 0:
+					var d2 := anchor.distance_squared_to(mn2.global_position)
+					if d2 < best_d:
+						best_d = d2
+						best = mn2
+	if study_kind == "fish_school":
+		for fs in fish_schools:
+			if is_instance_valid(fs) and fs.stock > 0:
+				var d := anchor.distance_squared_to(fs.global_position)
+				if d < best_d:
+					best_d = d
+					best = fs
 	return best
 
 
@@ -966,6 +1001,11 @@ func handle_npc_death(npc: Node, cause: String = "old age") -> CairnEntity:
 	for fp in farm_plots:
 		if is_instance_valid(fp) and fp.claimed_by == npc:
 			fp.claimed_by = null
+	for fs in fish_schools:
+		if is_instance_valid(fs) and fs.claimed_by == npc:
+			fs.claimed_by = null
+	if "mounted_vehicle" in npc and npc.mounted_vehicle != null and is_instance_valid(npc.mounted_vehicle):
+		npc.mounted_vehicle.disembark(npc, self)
 
 	var dead_pos: Vector3 = npc.global_position
 	var dead_dir := dead_pos.normalized() if dead_pos.length_squared() > 0.01 else Vector3.UP
@@ -1021,6 +1061,10 @@ func evaluate_habitability(pos: Vector3, actor: Node = null) -> float:
 		if is_instance_valid(t) and t.stage != TreeEntity.Stage.STUMP and t.hydration_state != TreeEntity.HydrationState.DEAD_SNAG and pos.distance_squared_to(t.global_position) <= 15.0 * 15.0:
 			living_trees += 1
 	var active_farms := count_farm_plots_near(pos, 13.5)
+	var coastal_fish := 0
+	for fs in fish_schools:
+		if is_instance_valid(fs) and fs.stock > 0 and pos.distance_squared_to(fs.global_position) <= 15.0 * 15.0:
+			coastal_fish += 1
 	var hostile_rivals := 0
 	if actor != null and is_instance_valid(actor) and actor.has_method("get_relationship"):
 		for other in npcs:
@@ -1031,6 +1075,7 @@ func evaluate_habitability(pos: Vector3, actor: Node = null) -> float:
 	score += clampf(float(thriving_bushes) / 3.0, 0.0, 1.0) * 0.22
 	score += clampf(float(living_trees) / 4.0, 0.0, 1.0) * 0.10
 	score += clampf(float(active_farms) / 2.0, 0.0, 1.0) * 0.18
+	score += minf(0.14, float(coastal_fish) * 0.07)
 	score -= clampf(float(hostile_rivals) * 0.16, 0.0, 0.45)
 	return score
 
@@ -1168,6 +1213,168 @@ func find_farm_plot_for(npc: Node, states: Array, max_dist: float = 14.0) -> Far
 			best_d2 = d2
 			best = fp
 	return best
+
+
+# --- Wildlife Animals (#5), Fish Schools (#6) & Craftable Vehicles (#7) ---
+
+func _build_aquatic_fish_schools() -> void:
+	if planet_terrain == null:
+		return
+	var fish_species := ["River Trout", "Sea Bass", "Silver Carp"]
+	var placed_dirs: Array[Vector3] = []
+	var cells := planet_terrain.get_cells()
+	# Prefer water cells adjacent to shore first (including North Cap Western Cove)
+	for c in cells:
+		if not bool(c["is_water"]):
+			continue
+		var d: Vector3 = c["dir"]
+		var is_coastal := false
+		for nid_v in c.get("orth_neighbors", []):
+			if not bool(cells[int(nid_v)]["is_water"]):
+				is_coastal = true
+				break
+		if not is_coastal:
+			continue
+		var too_close := false
+		for pd in placed_dirs:
+			if (pd * PlanetTerrain.WATER_RADIUS).distance_to(d * PlanetTerrain.WATER_RADIUS) < 9.5:
+				too_close = true
+				break
+		if too_close:
+			continue
+		placed_dirs.append(d)
+		var fs := FishSchool.new()
+		fs.name = "FishSchool_%d" % _next_fish_id
+		_props_root.add_child(fs)
+		fs.position = d * (PlanetTerrain.WATER_RADIUS - 0.12)
+		fs.basis = get_surface_basis(d, float(_next_fish_id * 0.7))
+		fs.setup_school(_next_fish_id, fish_species[_next_fish_id % fish_species.size()], self)
+		_next_fish_id += 1
+		fish_schools.append(fs)
+		if fish_schools.size() >= 6:
+			break
+
+
+func _build_wildlife_animals() -> void:
+	var specs := [
+		{"name": "Buck", "sp": AnimalAgent.Species.DEER, "dir": Vector3(0.18, 0.88, 0.44)},
+		{"name": "Fawn", "sp": AnimalAgent.Species.DEER, "dir": Vector3(0.24, 0.87, 0.43)},
+		{"name": "Clover", "sp": AnimalAgent.Species.RABBIT, "dir": Vector3(-0.32, 0.88, -0.34)},
+		{"name": "Pip", "sp": AnimalAgent.Species.RABBIT, "dir": Vector3(-0.28, 0.89, -0.36)},
+		{"name": "Rusty", "sp": AnimalAgent.Species.FOX, "dir": Vector3(0.76, -0.20, -0.62)},
+		{"name": "Fang", "sp": AnimalAgent.Species.WOLF, "dir": Vector3(-0.72, -0.34, 0.60)},
+		{"name": "Ash", "sp": AnimalAgent.Species.WOLF, "dir": Vector3(-0.68, -0.36, 0.63)},
+		{"name": "Moss", "sp": AnimalAgent.Species.DEER, "dir": Vector3(0.58, 0.24, 0.78)},
+	]
+	for sp in specs:
+		var raw_d: Vector3 = (sp["dir"] as Vector3).normalized()
+		if is_water_at_dir(raw_d):
+			for c in planet_terrain.get_cells():
+				if not bool(c["is_water"]) and not bool(c["blocked"]) and raw_d.dot(c["dir"]) > 0.85:
+					raw_d = c["dir"]
+					break
+		spawn_animal(str(sp["name"]), int(sp["sp"]), raw_d, false)
+
+
+func spawn_animal(p_name: String, p_species: int, dir: Vector3, young: bool = false) -> AnimalAgent:
+	var a := AnimalAgent.new()
+	a.name = "Animal_%s_%d" % [p_name, _next_animal_id]
+	a.is_young = young
+	if young:
+		a.age_days = 0.0
+	a.setup_animal(p_name, p_species, self, float(_next_animal_id + 1))
+	_props_root.add_child(a)
+	var n := dir.normalized()
+	a.global_position = get_surface_point(n) + n * 0.08
+	a.global_basis = get_surface_basis(n)
+	a.home_pos = a.global_position
+	_next_animal_id += 1
+	animals.append(a)
+	return a
+
+
+func spawn_animal_offspring(parent_a: AnimalAgent, parent_b: AnimalAgent) -> AnimalAgent:
+	if animals.size() >= MAX_ANIMALS or parent_a == null or parent_b == null:
+		return null
+	var mid_dir := (parent_a.global_position + parent_b.global_position).normalized()
+	var pup_name := "%s Jr" % parent_a.animal_name
+	var baby := spawn_animal(pup_name, parent_a.species, mid_dir, true)
+	baby.modify_relationship(parent_a, 75.0)
+	baby.modify_relationship(parent_b, 75.0)
+	parent_a.modify_relationship(baby, 75.0)
+	parent_b.modify_relationship(baby, 75.0)
+	baby.record_history("Born to %s & %s" % [parent_a.animal_name, parent_b.animal_name], self)
+	return baby
+
+
+func handle_animal_death(animal: Node, cause: String = "old age") -> void:
+	if animal == null:
+		return
+	animals.erase(animal)
+	var pos: Vector3 = animal.global_position
+	if _props_root != null:
+		PhysicsProps.spawn_dropped_food(_props_root, pos)
+	for other in animals:
+		if is_instance_valid(other) and not other.is_dead and other.get_relationship(animal) >= 25.0:
+			other.record_history("Lost companion %s (%s)" % [animal.animal_name, cause], self)
+	colony_stats_changed.emit()
+	animal.queue_free()
+
+
+func find_fish_shore_for(npc: Node) -> Dictionary:
+	if planet_terrain == null or npc == null or not is_instance_valid(npc):
+		return {}
+	var best_school: FishSchool = null
+	var best_shore := Vector3.ZERO
+	var best_d2 := INF
+	var cells := planet_terrain.get_cells()
+	for fs in fish_schools:
+		if not is_instance_valid(fs) or not fs.is_fishable_by(npc):
+			continue
+		var water_cid := planet_terrain.get_cell_index(fs.global_position)
+		var shore_pt := Vector3.ZERO
+		var shore_best := INF
+		for nid_v in cells[water_cid].get("orth_neighbors", []):
+			var nc: Dictionary = cells[int(nid_v)]
+			if not bool(nc["is_water"]) and not bool(nc["blocked"]):
+				var pt: Vector3 = (nc["dir"] as Vector3) * float(nc["radius"])
+				var d2 := (npc as Node3D).global_position.distance_squared_to(pt)
+				if d2 < shore_best:
+					shore_best = d2
+					shore_pt = pt
+		if shore_pt != Vector3.ZERO and shore_best < best_d2:
+			best_d2 = shore_best
+			best_school = fs
+			best_shore = shore_pt
+	if best_school == null:
+		return {}
+	return {"school": best_school, "shore_pos": best_shore}
+
+
+func count_vehicles_near(pos: Vector3, radius: float = 14.0) -> int:
+	var n := 0
+	var r2 := radius * radius
+	for v in vehicles:
+		if is_instance_valid(v) and v.global_position.distance_squared_to(pos) <= r2:
+			n += 1
+	return n
+
+
+func craft_vehicle(v_kind: int, builder_npc: Node, spawn_dir: Vector3) -> VehicleEntity:
+	var veh := VehicleEntity.new()
+	veh.name = "Vehicle_%d" % _next_vehicle_id
+	_props_root.add_child(veh)
+	var d := spawn_dir.normalized()
+	if v_kind == VehicleEntity.VehicleKind.WOOD_RAFT and is_water_at_dir(d):
+		veh.position = d * (PlanetTerrain.WATER_RADIUS + 0.08)
+		veh.basis = get_surface_basis(d)
+	else:
+		_place_on_planet(veh, d, float(_next_vehicle_id * 35))
+	veh.setup_vehicle(_next_vehicle_id, v_kind, builder_npc, self)
+	_next_vehicle_id += 1
+	vehicles.append(veh)
+	colony_stats_changed.emit()
+	return veh
 
 
 # --- Geological Mines ---

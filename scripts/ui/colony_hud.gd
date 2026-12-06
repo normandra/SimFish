@@ -355,11 +355,25 @@ func _build_bonds_panel(parent: Control) -> void:
 	vbox.add_child(hdr)
 
 	var title := Label.new()
-	title.text = "Human Bonds"
+	title.text = "Bonds"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_size_override("font_size", 14)
 	title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.48))
 	hdr.add_child(title)
+
+	var fauna_btn := Button.new()
+	fauna_btn.name = "FaunaToggleBtn"
+	fauna_btn.text = "Fauna"
+	fauna_btn.custom_minimum_size = Vector2(54, 24)
+	fauna_btn.focus_mode = Control.FOCUS_NONE
+	fauna_btn.add_theme_font_size_override("font_size", 11)
+	fauna_btn.toggle_mode = true
+	fauna_btn.toggled.connect(func(on: bool) -> void:
+		if is_instance_valid(_graph_view):
+			_graph_view.show_wildlife = on
+			_graph_view.queue_redraw()
+	)
+	hdr.add_child(fauna_btn)
 
 	var close_b := _make_icon_button(ICON_CLOSE, "Close", 24)
 	close_b.pressed.connect(func() -> void: _bonds_panel.visible = false)
@@ -374,8 +388,8 @@ func _build_bonds_panel(parent: Control) -> void:
 	_graph_view.name = "RelationshipGraphView"
 	_graph_view.world = _world
 	_graph_view.custom_minimum_size = Vector2(244, 206)
-	_graph_view.npc_clicked.connect(func(npc: NpcAgent) -> void: entity_selected_from_ui.emit(npc))
-	_graph_view.npc_double_clicked.connect(func(npc: NpcAgent) -> void: entity_focus_requested.emit(npc))
+	_graph_view.npc_clicked.connect(func(npc: Node3D) -> void: entity_selected_from_ui.emit(npc))
+	_graph_view.npc_double_clicked.connect(func(npc: Node3D) -> void: entity_focus_requested.emit(npc))
 	_graph_view.hover_summary_changed.connect(func(txt: String) -> void:
 		if is_instance_valid(_graph_info_label):
 			_graph_info_label.text = txt

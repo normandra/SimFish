@@ -43,6 +43,7 @@ var repro_cooldown: float = 22.0
 var personal_food: int = 0
 var weapon_kind: String = "" # "", "wood_club", "stone_axe", "iron_axe"
 var home_pos: Vector3 = Vector3.ZERO
+var mounted_vehicle: Node = null
 
 # GOAP runtime state
 var current_goal_name: String = "Idle"
@@ -604,6 +605,8 @@ func step(delta: float, sim_scale: float) -> void:
 	_jump_cooldown = maxf(0.0, _jump_cooldown - sim_dt)
 	_path_refresh_t = maxf(0.0, _path_refresh_t - sim_dt)
 	_tick_goap(sim_dt)
+	if mounted_vehicle != null and is_instance_valid(mounted_vehicle) and mounted_vehicle.has_method("sync_to_driver"):
+		mounted_vehicle.sync_to_driver(_world)
 
 
 func _tick_needs(sim_dt: float) -> void:
@@ -760,7 +763,8 @@ func _move_toward(target: Vector3, sim_dt: float) -> void:
 	if _world != null and (_path_refresh_t <= 0.0 or _path_target.distance_to(target) > 0.85 or _waypoints.is_empty()):
 		_path_target = target
 		_path_refresh_t = 0.85
-		_waypoints = _world.find_path(global_position, target)
+		var on_raft: bool = mounted_vehicle != null and is_instance_valid(mounted_vehicle) and (mounted_vehicle as VehicleEntity) != null and (mounted_vehicle as VehicleEntity).kind == VehicleEntity.VehicleKind.WOOD_RAFT
+		_waypoints = _world.find_water_path(global_position, target) if on_raft else _world.find_path(global_position, target)
 		_waypoint_idx = 0
 		while _waypoint_idx < _waypoints.size() - 1:
 			if _tangent_distance(global_position, _waypoints[_waypoint_idx]) < 0.65:
@@ -877,6 +881,7 @@ func _build_world_state() -> Dictionary:
 		"built_progress": false,
 		"planted_seed": false,
 		"farmed_crop": false,
+		"crafted_vehicle": false,
 		"has_good_homeland": not needs_migration(),
 		"worked_forge": false,
 		"worked_bakery": false,
@@ -982,6 +987,11 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 		var farm_prio := 41.5 if ripe_p != null else 36.5
 		if _world.count_farm_plots_near(anchor_f, 12.0) < 2 or _world.find_farm_plot_for(self, [FarmPlotEntity.PlotState.TILLED, FarmPlotEntity.PlotState.SEEDED, FarmPlotEntity.PlotState.SPROUTING, FarmPlotEntity.PlotState.WILTED, FarmPlotEntity.PlotState.RIPE], 14.0) != null:
 			goals.append(GoapGoal.new("farm_crops", "Tend Farm Crops", {"farmed_crop": true}, farm_prio))
+
+	if not is_child and knows_tech("transport") and _world != null and mounted_vehicle == null:
+		var anchor_v: Vector3 = home_pos if home_pos != Vector3.ZERO else global_position
+		if _world.count_vehicles_near(anchor_v, 14.0) < 2 and _world.wood_stock >= 2:
+			goals.append(GoapGoal.new("craft_vehicle", "Craft Cart / Raft", {"crafted_vehicle": true}, 37.5))
 
 	match profession:
 		"Primitive":
