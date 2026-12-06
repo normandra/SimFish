@@ -72,6 +72,10 @@ func setup_tree(
 	setup_pick_collider(0.75, 2.8, 1.85)
 	_rebuild_visual(p_world)
 	_sync_scale()
+	if stage == Stage.SEED:
+		record_history("Sprouted from seed (Gen %d)" % generation, p_world)
+	else:
+		record_history("Grew wild (%s, Gen %d)" % [_stage_name(), generation], p_world)
 
 
 func _rebuild_visual(world: Node) -> void:
@@ -139,23 +143,27 @@ func step_ecology(sim_dt: float, world: Node, growth_mult: float) -> void:
 				stage = Stage.SAPLING
 				stage_progress = 0.0
 				_rebuild_visual(world)
+				record_history("Grew into Sapling", world)
 		Stage.SAPLING:
 			stage_progress += rate / 18.0
 			if stage_progress >= 1.0:
 				stage = Stage.MATURE
 				stage_progress = 0.0
 				seed_timer = 16.0
+				record_history("Matured into adult %s" % species, world)
 		Stage.MATURE:
 			stage_progress += rate / 38.0
 			if stage_progress >= 1.0:
 				stage = Stage.ANCIENT
 				stage_progress = 1.0
+				record_history("Became an Ancient %s" % species, world)
 			seed_timer -= rate
 			if seed_timer <= 0.0:
 				seed_timer = 26.0
 				if world != null and world.has_method("try_disperse_seed_from"):
 					if world.try_disperse_seed_from(self):
 						seeds_dropped += 1
+						record_history("Dispersed seed #%d" % seeds_dropped, world)
 		Stage.ANCIENT:
 			seed_timer -= rate
 			if seed_timer <= 0.0:
@@ -163,6 +171,7 @@ func step_ecology(sim_dt: float, world: Node, growth_mult: float) -> void:
 				if world != null and world.has_method("try_disperse_seed_from"):
 					if world.try_disperse_seed_from(self):
 						seeds_dropped += 1
+						record_history("Dispersed seed #%d" % seeds_dropped, world)
 
 	_sync_scale()
 
@@ -177,7 +186,7 @@ func get_wood_yield() -> int:
 	return 3 if stage == Stage.ANCIENT else 2
 
 
-func fell_tree(world: Node) -> int:
+func fell_tree(world: Node, actor_name: String = "") -> int:
 	var wood_yield := get_wood_yield()
 	stage = Stage.STUMP
 	stage_progress = 0.0
@@ -185,11 +194,16 @@ func fell_tree(world: Node) -> int:
 	claimed_by = null
 	_rebuild_visual(world)
 	_sync_scale()
+	if not actor_name.is_empty():
+		record_history("Felled by %s (yielded %d wood)" % [actor_name, wood_yield], world)
+	else:
+		record_history("Felled (yielded %d wood)" % wood_yield, world)
 	if world != null and world.has_method("try_disperse_seed_from"):
 		var count := 2 if wood_yield >= 3 else 1
 		for _i in count:
 			if world.try_disperse_seed_from(self):
 				seeds_dropped += 1
+				record_history("Dispersed seed #%d" % seeds_dropped, world)
 	return wood_yield
 
 
@@ -243,4 +257,5 @@ func get_inspect_data() -> Dictionary:
 			"Seeds Dropped: %d" % seeds_dropped,
 			status_txt,
 		],
+		"history": get_history_entries(20),
 	}

@@ -47,6 +47,7 @@ func setup_bush(p_id: int, initial_berries: int, p_fertility: float, p_world: No
 
 	_sync_berry_visuals()
 	setup_pick_collider(0.75, 1.45, 1.50)
+	record_history("Took root (%d berries)" % berries_count, p_world)
 
 
 func _sync_berry_visuals() -> void:
@@ -55,7 +56,7 @@ func _sync_berry_visuals() -> void:
 			_berry_visuals[i].visible = i < berries_count
 
 
-func step_ecology(sim_dt: float, growth_mult: float) -> void:
+func step_ecology(sim_dt: float, growth_mult: float, world: Node = null) -> void:
 	age_days += sim_dt * 0.5
 	if berries_count < max_berries:
 		regrow_progress += sim_dt * 0.14 * soil_fertility * growth_mult
@@ -63,6 +64,8 @@ func step_ecology(sim_dt: float, growth_mult: float) -> void:
 			regrow_progress -= 1.0
 			berries_count = mini(max_berries, berries_count + 1)
 			_sync_berry_visuals()
+			if berries_count == max_berries:
+				record_history("Ripened fresh berries", world)
 
 
 func is_harvestable(npc: Node) -> bool:
@@ -71,11 +74,16 @@ func is_harvestable(npc: Node) -> bool:
 	return claimed_by == null or not is_instance_valid(claimed_by) or claimed_by == npc
 
 
-func harvest_berry() -> int:
+func harvest_berry(world: Node = null, actor_name: String = "") -> int:
 	var taken := mini(2, berries_count)
 	berries_count = maxi(0, berries_count - taken)
 	claimed_by = null
 	_sync_berry_visuals()
+	if taken > 0:
+		if not actor_name.is_empty():
+			record_history("Harvested by %s (-%d)" % [actor_name, taken], world)
+		else:
+			record_history("Harvested (-%d berries)" % taken, world)
 	return taken
 
 
@@ -99,4 +107,5 @@ func get_inspect_data() -> Dictionary:
 			"Ripe Fruit: %d / %d" % [berries_count, max_berries],
 			next_txt,
 		],
+		"history": get_history_entries(20),
 	}

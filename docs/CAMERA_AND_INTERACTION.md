@@ -19,6 +19,9 @@ Hierarchy: `RtsCamera (Node3D fixed at Vector3.ZERO, quaternion = _curr_rot)` ->
 - Styled 100% with Kenney assets (`ui-pack-rpg-expansion`, `game-icons`, `board-game-icons`, and `Kenney Future Narrow.ttf`) on `CanvasLayer` `layer = 2`.
 - **2-Row Compact `StatusPanel`**:
   - Row 1: Orbit Clock (`+4h`), Hearth Fuel % (`--` until Hearth built), Food stock, Speed (`Pause`, `1x`, `2x`), Help `?`.
-  - Row 2: `Pop`, `Wood`, `Stone`, `Ore` counters + read-only **Tech** drawer toggle.
-- **Collapsible Drawers (`TechPanel`, `HelpPanel`)**: Read-only 7-tech progress rows (`Done`, `%`, `Locked`) and Observer Controls card (`<= 268px` wide), cleanly mutual-exclusive with Inspector on narrow (`< 680px`) mobile screens down to `360x640`.
-- **Universal `InspectorPanel` (Top-Right)**: Dynamically renders entity icons, progress bars (`Needs`, `Tree Growth & Fertility`, `Mine Reserves & Hardness`, `Build Progress`), and live stat readouts (`Age`, `Seeds`, `Strata Depth`, `Materials`, or Villager `Goal/Doing/Weapon/Pockets/Bonds`), alongside Focus (`F`) and Close (`Esc`) buttons.
+  - Row 2: `Pop`, `Wood`, `Stone`, `Ore` counters + read-only **Tech** & interactive **Bonds** drawer toggles.
+- **Collapsible Drawers (`TechPanel`, `RelationshipGraphPanel`, `HelpPanel`)**:
+  - Read-only 7-tech progress rows (`Done`, `%`, `Locked`).
+  - **Human Relationship Graph (`RelationshipGraphView`)**: Elliptical node-and-edge canvas plotting all humans (`12.5px` adults, `9.5px` children, weapon pip) with green affinity edges, crimson hostility edges, numeric midpoint pills, hover edge highlighting + directional bond summary, and click-to-inspect / double-click-to-focus.
+  - All drawers stay `<= 268px` wide and mutually exclusive with `InspectorPanel` on narrow (`< 680px`) mobile screens down to `360x640`.
+- **Universal `InspectorPanel` (Top-Right)**: Dynamically renders entity icons, progress bars (`Needs`, `Tree Growth & Fertility`, `Mine Reserves & Hardness`, `Build Progress`), live stat readouts (`Age`, `Seeds`, `Strata Depth`, `Materials`, or Villager `Goal/Doing/Weapon/Pockets/Bonds`), and a scrollable **`History`** chronicle (`[D1 15:21] ...`, newest-first up to `40` stored events per object), alongside Focus (`F`) and Close (`Esc`) buttons.

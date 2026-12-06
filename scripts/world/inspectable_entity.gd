@@ -3,7 +3,9 @@ extends Node3D
 ## Base class for clickable/focusable planet entities (trees, bushes, mine veins, buildings).
 
 const SHADER_RING := preload("res://shaders/selection_ring.gdshader")
+const MAX_HISTORY: int = 40
 
+var history: PackedStringArray = PackedStringArray()
 var _pick_body: StaticBody3D
 var _ring_mesh: MeshInstance3D
 var _ring_mat: ShaderMaterial
@@ -64,6 +66,23 @@ func _refresh_ring() -> void:
 		_ring_mat.set_shader_parameter("ring_color", Color(0.35, 0.90, 0.88, 0.72))
 
 
+func record_history(event_text: String, world_ref: Node = null) -> void:
+	var ts: String = "D1 15:21"
+	if world_ref != null and world_ref.has_method("get_timestamp"):
+		ts = str(world_ref.get_timestamp())
+	history.append("[%s] %s" % [ts, event_text])
+	while history.size() > MAX_HISTORY:
+		history.remove_at(0)
+
+
+func get_history_entries(limit: int = 20) -> PackedStringArray:
+	var out := PackedStringArray()
+	var stop_idx := maxi(0, history.size() - limit)
+	for i in range(history.size() - 1, stop_idx - 1, -1):
+		out.append(history[i])
+	return out
+
+
 func get_inspect_data() -> Dictionary:
 	return {
 		"kind": "entity",
@@ -72,4 +91,5 @@ func get_inspect_data() -> Dictionary:
 		"icon_key": "target",
 		"bars": [],
 		"stats": [],
+		"history": get_history_entries(20),
 	}

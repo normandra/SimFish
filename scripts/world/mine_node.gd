@@ -52,6 +52,8 @@ func setup_mine(
 
 	_build_visuals(p_world)
 	setup_pick_collider(0.95, 1.65, 1.90)
+	var yield_lbl := "Stone" if kind == Kind.STONE else ("Copper Ore" if kind == Kind.COPPER else "Iron Ore")
+	record_history("Exposed at depth %dm (%d %s)" % [strata_depth, remaining, yield_lbl], p_world)
 
 
 func _tint_for_kind() -> Color:
@@ -127,11 +129,15 @@ func get_item_kind() -> String:
 	return "stone" if kind == Kind.STONE else "ore"
 
 
-func extract_one(world: Node) -> String:
+func extract_one(world: Node, actor_name: String = "") -> String:
 	var item_kind := get_item_kind()
 	remaining = maxi(0, remaining - 1)
 	times_mined += 1
 	claimed_by = null
+	if not actor_name.is_empty():
+		record_history("Excavated by %s (%s)" % [actor_name, item_kind], world)
+	else:
+		record_history("Excavated (%s)" % item_kind, world)
 
 	var up := global_position.normalized()
 	if world != null:
@@ -149,6 +155,7 @@ func extract_one(world: Node) -> String:
 		max_amount = 4
 		remaining = 4
 		_build_visuals(world)
+		record_history("Granite depleted; uncovered Copper seam!", world)
 	else:
 		_sync_visuals()
 
@@ -174,4 +181,5 @@ func get_inspect_data() -> Dictionary:
 			"Times Mined: %d" % times_mined,
 			req_lbl,
 		],
+		"history": get_history_entries(20),
 	}

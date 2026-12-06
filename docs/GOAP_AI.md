@@ -53,6 +53,9 @@ Tribal behavior is **never hardcoded** (there are no `tribe_id` or `faction_id` 
   - When a hungry character has zero pocket berries and no ripe local bushes within `9.5m`, `StealResourceAction` scores potential food-carrying targets strongly toward **lowest relationship** (refusing to target companions `>= 25.0` unless starving `< 8.0`).
   - Combat power + nearby allies (`<= 5.5m` with `rel >= 25.0`, `+0.45` each) determines whether the thief succeeds or is **repelled**, and theft triggers steep negative relationship penalties on both the victim (`-45.0`) and witnesses loyal to the victim (`-24.0`).
 
+- **Per-Character & Per-Object History (`MAX_HISTORY = 40`)**:
+  - Every `NpcAgent`, `TreeEntity`, `BushEntity`, `MineNode`, and `BuildingEntity` maintains a timestamped chronicle (`[D<day> HH:MM] ...`) recording births, maturation, weapon crafting, foraging, tree felling, seed dispersal, excavations, deep-seam discoveries, site staking, material deliveries, social bonding, reproduction, and theft raids/defenses.
+
 ## Autonomous NPC Construction & Population Growth
 
 - Constructing buildings is **100% NPC-initiated** (players are pure observers with no Build menu). Once prerequisites are researched, adult camp villagers plan `Plan Construction` (`StakeBuildingAction`) to walk to the next plot and stake a construction site (`hearth`, `stockpile`, `tent_shelter`, `cottage`, `bakery`, `forge`), then gather materials and hammer it to completion (`BuildStructureAction`).

@@ -195,6 +195,7 @@ func _test_dawn_start_and_progression() -> void:
 	for ent in [sample_tree, stone_mine, sample_bush, world.npcs[0]]:
 		var d: Dictionary = ent.get_inspect_data()
 		_assert(not str(d.get("title", "")).is_empty() and d.get("stats", []).size() > 0, "Invalid inspect data on %s" % ent.name)
+		_assert(d.get("history", PackedStringArray()).size() >= 1, "Expected initial object history on %s" % ent.name)
 
 	main.interaction.select_entity(sample_tree)
 	_assert(main.hud._inspector_panel.visible, "HUD failed to display Tree inspector")
@@ -204,17 +205,25 @@ func _test_dawn_start_and_progression() -> void:
 	var cam_dir := cam.camera.global_position.normalized()
 	_assert(cam_dir.dot(sample_tree.global_position.normalized()) > 0.92, "Camera did not focus onto inspected TreeEntity")
 
-	# Tree ecology & natural seed dispersal
+	# Tree ecology & natural seed dispersal + object history tracking
 	var age0 := sample_tree.age_days
 	world.step(4.0, 2.0)
 	_assert(sample_tree.age_days > age0, "Tree age_days did not advance")
 	var tree_cnt_before := world.trees.size()
-	var yield_amt := sample_tree.fell_tree(world)
+	var yield_amt := sample_tree.fell_tree(world, "Oog")
 	_assert(yield_amt >= 2 and sample_tree.stage == TreeEntity.Stage.STUMP, "Felling tree should leave STUMP")
 	_assert(world.trees.size() > tree_cnt_before, "Felling mature tree should disperse natural SEED entity")
+	var tree_hist := "\n".join(sample_tree.get_history_entries(20))
+	_assert("Oog" in tree_hist and "Felled" in tree_hist, "Tree history must record felling actor: %s" % tree_hist)
 
-	# Verify Observer-Only UI & Input (no Build button/panel, read-only Tech panel, no drag state)
+	# Verify Observer-Only UI & Input + Relationship Graph UI
 	_assert(main.hud.find_child("BuildToggleBtn", true, false) == null and main.hud.find_child("BuildPanel", true, false) == null, "Observer mode must not expose Build UI")
+	_assert(main.hud.find_child("BondsToggleBtn", true, false) != null, "Expected BondsToggleBtn")
+	var graph_panel: Node = main.hud.find_child("RelationshipGraphPanel", true, false)
+	var graph_view: RelationshipGraphView = main.hud.find_child("RelationshipGraphView", true, false) as RelationshipGraphView
+	_assert(graph_panel != null and graph_view != null, "Expected RelationshipGraphPanel & RelationshipGraphView")
+	if graph_view != null:
+		_assert(graph_view.get_node_layout().size() == world.npcs.size(), "RelationshipGraphView node count mismatch")
 	var tech_panel: Node = main.hud.find_child("TechPanel", true, false)
 	_assert(tech_panel != null, "Expected read-only TechPanel")
 	if tech_panel != null:
@@ -229,7 +238,7 @@ func _test_dawn_start_and_progression() -> void:
 		_assert(btn_cnt == 1, "TechPanel must be read-only (only Close button allowed, got %d buttons)" % btn_cnt)
 	_assert(not ("_is_dragging" in main.interaction), "Observer NpcInteraction must not support villager dragging")
 
-	# Invent Fire -> NPC autonomously stakes Campfire Hearth (no hidden auto-queue!) -> verify hearth shadows
+	# Invent Fire -> NPC autonomously stakes Campfire Hearth (no hidden auto-queue!) -> verify hearth shadows & history
 	world.tech_tree.add_research_points(15.0)
 	_assert(world.tech_tree.is_unlocked("fire_making"), "Discover Fire failed to unlock via RP")
 	_assert(world.get_active_construction_site() == null, "Unlocking tech must NOT auto-queue construction without an NPC action")
@@ -241,9 +250,11 @@ func _test_dawn_start_and_progression() -> void:
 	var hearth_site: BuildingEntity = world.get_active_construction_site()
 	_assert(hearth_site != null and hearth_site.building_type == "hearth", "Expected NPC-staked Campfire Hearth construction site")
 	while not hearth_site.has_all_materials():
-		hearth_site.deliver_material(hearth_site.needs_material())
+		hearth_site.deliver_material(hearth_site.needs_material(), "Oog")
 	hearth_site.add_work(105.0)
-	world.complete_building(hearth_site)
+	world.complete_building(hearth_site, "Oog")
+	var hearth_hist := "\n".join(hearth_site.get_history_entries(20))
+	_assert("staked by Oog" in hearth_hist and "Completed by Oog" in hearth_hist, "Building history missing actor trail: %s" % hearth_hist)
 	_assert(hearth_site.state == BuildingEntity.State.COMPLETED and world.campfire_fuel > 40.0, "Campfire Hearth completion failed")
 
 	var fire_light := hearth_site.get_node_or_null("CampfireOmniLight") as OmniLight3D
@@ -264,8 +275,9 @@ func _test_dawn_start_and_progression() -> void:
 	world.tech_tree.add_research_points(20.0)
 	_assert(world.tech_tree.is_unlocked("stone_tools"), "Stone Knapping failed to unlock")
 	_assert(stone_mine.is_minable_by(null, world.tech_tree), "Stone quarry should unlock after Stone Knapping")
-	var dug := stone_mine.extract_one(world)
-	_assert(dug == "stone" and stone_mine.remaining == 5, "Stone extraction failed")
+	var stone_dug := stone_mine.extract_one(world, "Oog")
+	_assert(stone_dug == "stone" and stone_mine.remaining == 5, "Stone extraction failed")
+	_assert("Oog" in "\n".join(stone_mine.get_history_entries(20)), "Mine history must record miner actor")
 
 	var shelter := world.queue_building("tent_shelter")
 	_assert(shelter != null, "Failed to queue Primitive Shelter")
@@ -387,6 +399,12 @@ func _test_tribes_relationships_weapons_and_stealing() -> void:
 	nara.equip_weapon("")
 	var stole_ok := ColonyActions.StealResourceAction.resolve_steal_encounter(oog, nara, world)
 	_assert(stole_ok and nara.personal_food == 0 and oog.hunger > 60.0, "Armed thief should successfully steal food from unarmed outsider")
+
+	# Character history captures lifecycle, weapons, family, & theft events
+	var oog_hist := "\n".join(oog.get_history_entries(20))
+	var child_hist := "\n".join(child.get_history_entries(20))
+	_assert("Born to Oog & Ada" in child_hist, "Child history missing birth record: %s" % child_hist)
+	_assert("Equipped" in oog_hist and "Raised child with Ada" in oog_hist and "Stole food from Nara" in oog_hist, "Oog history missing key events: %s" % oog_hist)
 
 	main.queue_free()
 	await process_frame
@@ -513,13 +531,17 @@ func _test_responsive_ui_viewports() -> void:
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
+		hud.set_drawer_open("bonds")
+		await process_frame
+		_audit_ui_tree(hud, vp_size)
+
 		hud.set_drawer_open("help")
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
 		svp.queue_free()
 		await process_frame
-	print("[OK] Observer UI bounds (Read-only Tech, Help, & Inspector) audited across 1280x720, 465x828, and 360x640")
+	print("[OK] Observer UI bounds (Read-only Tech, Bonds Graph, Help, & History Inspector) audited across 1280x720, 465x828, and 360x640")
 
 
 func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:

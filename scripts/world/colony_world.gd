@@ -178,6 +178,12 @@ func _ready() -> void:
 	_build_orbiting_clouds()
 
 
+func get_timestamp() -> String:
+	if lighting != null:
+		return lighting.get_timestamp_string()
+	return "D1 15:21"
+
+
 func get_surface_point(dir: Vector3) -> Vector3:
 	if planet_terrain != null:
 		return planet_terrain.get_surface_point(dir)
@@ -250,7 +256,7 @@ func step(delta: float, sim_scale: float) -> void:
 
 	for b in bushes:
 		if is_instance_valid(b):
-			b.step_ecology(sim_dt, growth_mult)
+			b.step_ecology(sim_dt, growth_mult, self)
 
 	for bld in buildings:
 		if is_instance_valid(bld) and bld.state == BuildingEntity.State.COMPLETED:
@@ -356,7 +362,7 @@ func get_next_plot_pos(building_type: String) -> Vector3:
 	return get_surface_point(plot_dir)
 
 
-func queue_building(building_type: String) -> BuildingEntity:
+func queue_building(building_type: String, actor_name: String = "") -> BuildingEntity:
 	if not can_queue_building(building_type):
 		return null
 	var bd := get_building_def(building_type)
@@ -382,17 +388,24 @@ func queue_building(building_type: String) -> BuildingEntity:
 		self,
 		2.6
 	)
+	if not actor_name.is_empty():
+		site.history.clear()
+		site.record_history("Site staked by %s" % actor_name, self)
 	buildings.append(site)
 	colony_stats_changed.emit()
 	return site
 
 
-func complete_building(site: BuildingEntity) -> void:
+func complete_building(site: BuildingEntity, actor_name: String = "") -> void:
 	if not is_instance_valid(site):
 		return
 	site.state = BuildingEntity.State.COMPLETED
 	site.build_progress = 100.0
 	site._sync_state_visuals()
+	if not actor_name.is_empty():
+		site.record_history("Completed by %s" % actor_name, self)
+	else:
+		site.record_history("Construction completed", self)
 
 	match site.building_type:
 		"hearth":
@@ -1116,14 +1129,15 @@ func claim_nearest_tree(from_pos: Vector3, npc: Node) -> int:
 	return -1
 
 
-func complete_tree_chop(tree_id: int, _npc: Node) -> int:
+func complete_tree_chop(tree_id: int, npc: Node) -> int:
 	var t := _find_tree(tree_id)
 	if t == null:
 		return 1
 	var up := t.global_position.normalized()
 	VfxFactory.spawn_burst(_vfx_root, t.global_position + up * 0.8, "chop")
 	PhysicsProps.spawn_dropped_log(_props_root, t.global_position)
-	return t.fell_tree(self)
+	var actor: String = npc.npc_name if npc != null and is_instance_valid(npc) else ""
+	return t.fell_tree(self, actor)
 
 
 func release_tree(tree_id: int, npc: Node) -> void:
@@ -1168,14 +1182,15 @@ func claim_nearest_bush(from_pos: Vector3, npc: Node) -> int:
 	return -1
 
 
-func complete_bush_forage(bush_id: int, _npc: Node) -> int:
+func complete_bush_forage(bush_id: int, npc: Node) -> int:
 	var b := _find_bush(bush_id)
 	if b == null:
 		return 1
 	var up := b.global_position.normalized()
 	VfxFactory.spawn_burst(_vfx_root, b.global_position + up * 0.5, "forage")
 	PhysicsProps.spawn_dropped_food(_props_root, b.global_position)
-	return b.harvest_berry()
+	var actor: String = npc.npc_name if npc != null and is_instance_valid(npc) else ""
+	return b.harvest_berry(self, actor)
 
 
 func release_bush(bush_id: int, npc: Node) -> void:
@@ -1250,11 +1265,12 @@ func claim_nearest_mine(from_pos: Vector3, npc: Node, prefer_kind: String = "") 
 	return -1
 
 
-func complete_mine_dig(mine_id: int, _npc: Node) -> String:
+func complete_mine_dig(mine_id: int, npc: Node) -> String:
 	var mn := _find_mine(mine_id)
 	if mn == null:
 		return "stone"
-	return mn.extract_one(self)
+	var actor: String = npc.npc_name if npc != null and is_instance_valid(npc) else ""
+	return mn.extract_one(self, actor)
 
 
 func release_mine(mine_id: int, npc: Node) -> void:

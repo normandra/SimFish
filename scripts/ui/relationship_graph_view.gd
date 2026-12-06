@@ -1,0 +1,198 @@
+class_name RelationshipGraphView
+extends Control
+## Interactive human relationship graph drawing villagers as nodes and affinity/rivalry bonds as weighted edges.
+
+signal npc_clicked(npc: NpcAgent)
+signal npc_double_clicked(npc: NpcAgent)
+signal hover_summary_changed(summary_text: String)
+
+const FONT_KENNEY := preload("res://assets/kenney/fonts/Kenney Future Narrow.ttf")
+
+var world: ColonyWorld
+var selected_npc: NpcAgent = null
+var hovered_npc: NpcAgent = null
+
+var _last_click_time_ms: int = 0
+var _last_clicked_npc: NpcAgent = null
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	clip_contents = true
+
+
+func get_node_layout() -> Array[Dictionary]:
+	var layout: Array[Dictionary] = []
+	if world == null:
+		return layout
+	var alive: Array[NpcAgent] = []
+	for n in world.npcs:
+		if is_instance_valid(n) and n is NpcAgent:
+			alive.append(n as NpcAgent)
+	var cnt := alive.size()
+	if cnt == 0:
+		return layout
+
+	var sz := size
+	if sz.x < 10.0 or sz.y < 10.0:
+		sz = custom_minimum_size
+	var center := sz * 0.5
+	var rx := maxf(48.0, sz.x * 0.35)
+	var ry := maxf(44.0, sz.y * 0.32)
+
+	for i in cnt:
+		var ang := -PI * 0.5 + TAU * float(i) / float(cnt)
+		var pos := Vector2(center.x + cos(ang) * rx, center.y + sin(ang) * ry)
+		var n: NpcAgent = alive[i]
+		layout.append({
+			"npc": n,
+			"pos": pos,
+			"radius": 9.5 if n.is_child else 12.5,
+			"top_half": sin(ang) < -0.1,
+		})
+	return layout
+
+
+func _draw() -> void:
+	var layout := get_node_layout()
+	if layout.is_empty():
+		draw_string(
+			FONT_KENNEY,
+			Vector2(12.0, size.y * 0.5),
+			"No humans",
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			12,
+			Color(0.32, 0.24, 0.16)
+		)
+		return
+
+	var focus_npc: NpcAgent = hovered_npc if is_instance_valid(hovered_npc) else (selected_npc if is_instance_valid(selected_npc) else null)
+
+	# 1. Draw relationship edges
+	for i in layout.size():
+		var a_entry: Dictionary = layout[i]
+		var a: NpcAgent = a_entry["npc"]
+		var pos_a: Vector2 = a_entry["pos"]
+		for j in range(i + 1, layout.size()):
+			var b_entry: Dictionary = layout[j]
+			var b: NpcAgent = b_entry["npc"]
+			var pos_b: Vector2 = b_entry["pos"]
+
+			var r_ab: float = a.get_relationship(b)
+			var r_ba: float = b.get_relationship(a)
+			var avg_r: float = (r_ab + r_ba) * 0.5
+			var max_abs: float = maxf(absf(r_ab), absf(r_ba))
+			var is_incident := (focus_npc == a or focus_npc == b)
+
+			if max_abs < 3.0:
+				if is_incident:
+					draw_line(pos_a, pos_b, Color(0.45, 0.38, 0.30, 0.28), 1.0, true)
+				continue
+
+			var strength := clampf(max_abs / 85.0, 0.0, 1.0)
+			var alpha := 0.90 if (focus_npc == null or is_incident) else 0.22
+			var col: Color
+			if avg_r >= 55.0:
+				col = Color(0.14, 0.72, 0.34, alpha)
+			elif avg_r >= 0.0:
+				col = Color(0.28, 0.62, 0.24, alpha)
+			else:
+				col = Color(0.84, 0.22, 0.20, alpha)
+
+			var width := lerpf(1.5, 4.2, strength)
+			draw_line(pos_a, pos_b, col, width, true)
+
+			if (max_abs >= 12.0 or is_incident) and alpha > 0.4:
+				var mid := (pos_a + pos_b) * 0.5
+				var val_i := roundi(avg_r)
+				var txt := "%s%d" % ["+" if val_i >= 0 else "", val_i]
+				var pill_sz := Vector2(28.0, 14.0)
+				var pill_rect := Rect2(mid - pill_sz * 0.5, pill_sz)
+				draw_rect(pill_rect, Color(0.92, 0.86, 0.74, 0.90), true)
+				draw_rect(pill_rect, col, false, 1.2)
+				draw_string(
+					FONT_KENNEY,
+					Vector2(mid.x - 13.0, mid.y + 4.0),
+					txt,
+					HORIZONTAL_ALIGNMENT_CENTER,
+					26.0,
+					10,
+					Color(0.12, 0.42, 0.16) if avg_r >= 0.0 else Color(0.62, 0.12, 0.12)
+				)
+
+	# 2. Draw villager nodes & names
+	for entry in layout:
+		var n: NpcAgent = entry["npc"]
+		var pos: Vector2 = entry["pos"]
+		var r: float = float(entry["radius"])
+		var is_sel := (n == selected_npc)
+		var is_hov := (n == hovered_npc)
+
+		var fill := Color(0.95, 0.88, 0.70)
+		var rim := Color(0.32, 0.22, 0.14)
+		var rim_w := 2.0
+		if is_sel:
+			fill = Color(1.0, 0.88, 0.46)
+			rim = Color(0.95, 0.64, 0.12)
+			rim_w = 3.0
+		elif is_hov:
+			fill = Color(0.76, 0.94, 0.92)
+			rim = Color(0.22, 0.68, 0.66)
+			rim_w = 2.6
+
+		draw_circle(pos, r, fill)
+		draw_arc(pos, r, 0.0, TAU, 24, rim, rim_w, true)
+
+		if not n.weapon_kind.is_empty():
+			draw_circle(pos + Vector2(r * 0.72, -r * 0.72), 3.2, Color(0.86, 0.34, 0.20))
+
+		var lbl_y := (pos.y - r - 5.0) if bool(entry.get("top_half", false)) else (pos.y + r + 12.0)
+		draw_string(
+			FONT_KENNEY,
+			Vector2(pos.x - 28.0, lbl_y),
+			n.npc_name,
+			HORIZONTAL_ALIGNMENT_CENTER,
+			56.0,
+			11,
+			Color(0.14, 0.10, 0.06)
+		)
+
+
+func _hit_test(local_pos: Vector2) -> NpcAgent:
+	var best: NpcAgent = null
+	var best_d2 := 18.0 * 18.0
+	for entry in get_node_layout():
+		var pos: Vector2 = entry["pos"]
+		var d2 := pos.distance_squared_to(local_pos)
+		if d2 <= best_d2:
+			best_d2 = d2
+			best = entry["npc"]
+	return best
+
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		var hit := _hit_test(mm.position)
+		if hit != hovered_npc:
+			hovered_npc = hit
+			queue_redraw()
+			if hit != null:
+				hover_summary_changed.emit("%s (%s): %s" % [hit.npc_name, hit.get_weapon_display_name(), hit.get_top_bonds_text()])
+			else:
+				hover_summary_changed.emit("Green: Bond | Red: Rival | Click: Inspect")
+
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+			var hit := _hit_test(mb.position)
+			if hit != null:
+				var now := Time.get_ticks_msec()
+				if _last_clicked_npc == hit and now - _last_click_time_ms < 360:
+					npc_double_clicked.emit(hit)
+				else:
+					npc_clicked.emit(hit)
+				_last_clicked_npc = hit
+				_last_click_time_ms = now
+				accept_event()

@@ -12,6 +12,9 @@ const WEAPON_IRON_AXE := preload("res://assets/kenney/survival-kit/tool-axe-upgr
 
 const MOVE_SPEED: float = 2.65
 const GRAVITY: float = 22.0
+const MAX_HISTORY: int = 40
+
+var history: PackedStringArray = PackedStringArray()
 
 var npc_name: String = "Urist"
 var trait_name: String = "Tinkerer"
@@ -151,6 +154,8 @@ func _ready() -> void:
 	_actions = ColonyActions.create_all()
 	_play_anim("idle")
 	align_to_planet_up()
+	if history.is_empty():
+		record_history("Awoke in the wild", _world)
 
 
 func _setup_selection_ring() -> void:
@@ -331,6 +336,7 @@ func equip_weapon(kind: String) -> void:
 		if _world != null and _world.has_method("apply_stylized_materials"):
 			_world.apply_stylized_materials(mesh_inst)
 		_weapon_node.add_child(mesh_inst)
+		record_history("Equipped %s" % get_weapon_display_name(), _world)
 
 
 func get_weapon_display_name() -> String:
@@ -348,6 +354,24 @@ func get_combat_power() -> float:
 		"stone_axe": base_pwr = 2.35
 		"iron_axe": base_pwr = 3.25
 	return base_pwr * (0.6 if is_child else 1.0)
+
+
+func record_history(event_text: String, world_ref: Node = null) -> void:
+	var w_ref: Node = world_ref if world_ref != null else _world
+	var ts: String = "D1 15:21"
+	if w_ref != null and w_ref.has_method("get_timestamp"):
+		ts = str(w_ref.get_timestamp())
+	history.append("[%s] %s" % [ts, event_text])
+	while history.size() > MAX_HISTORY:
+		history.remove_at(0)
+
+
+func get_history_entries(limit: int = 20) -> PackedStringArray:
+	var out := PackedStringArray()
+	var stop_idx := maxi(0, history.size() - limit)
+	for i in range(history.size() - 1, stop_idx - 1, -1):
+		out.append(history[i])
+	return out
 
 
 func get_inspect_data() -> Dictionary:
@@ -376,6 +400,7 @@ func get_inspect_data() -> Dictionary:
 			"Pockets: %d food | Carry: %s" % [personal_food, carry_txt],
 			"Bonds: %s" % get_top_bonds_text(),
 		],
+		"history": get_history_entries(20),
 	}
 
 
@@ -562,6 +587,7 @@ func _tick_lifecycle_and_bonds(sim_dt: float) -> void:
 	if is_child and age_days >= 6.0:
 		is_child = false
 		apply_age_scale()
+		record_history("Came of age (Adult)", _world)
 	repro_cooldown = maxf(0.0, repro_cooldown - sim_dt)
 
 	if _world == null:

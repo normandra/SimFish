@@ -72,6 +72,7 @@ class EatFromPantryAction extends GoapAction:
 			if not world.consume_food(1):
 				return Status.FAILED
 			npc.hunger = minf(100.0, npc.hunger + 58.0)
+			npc.record_history("Ate food from camp pantry", world)
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -126,6 +127,7 @@ class EatWildBerriesAction extends GoapAction:
 			world.complete_bush_forage(_bush_id, npc)
 			npc.hunger = minf(100.0, npc.hunger + 52.0)
 			npc.personal_food = mini(3, npc.personal_food + 1)
+			npc.record_history("Foraged & ate wild berries", world)
 			_bush_id = -1
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -179,6 +181,7 @@ class ForageFoodAction extends GoapAction:
 		if _elapsed >= 3.0 / maxf(1.0, world.tech_tree.get_work_speed_mult() * 0.85):
 			world.complete_bush_forage(_bush_id, npc)
 			npc.set_carried_item("food")
+			npc.record_history("Foraged berries", world)
 			_bush_id = -1
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -222,6 +225,7 @@ class DeliverFoodAction extends GoapAction:
 		if _elapsed >= 0.9:
 			npc.set_carried_item("")
 			world.add_food(2)
+			npc.record_history("Stored food at camp", world)
 			var up: Vector3 = world.pantry_pos.normalized()
 			VfxFactory.spawn_burst(world.get_vfx_root(), world.pantry_pos + up * 0.85, "eat")
 			return Status.COMPLETED
@@ -272,6 +276,7 @@ class ChopWoodAction extends GoapAction:
 		if _elapsed >= dur:
 			world.complete_tree_chop(_tree_id, npc)
 			npc.set_carried_item("wood")
+			npc.record_history("Chopped timber", world)
 			_tree_id = -1
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -309,6 +314,7 @@ class DeliverWoodAction extends GoapAction:
 		if _elapsed >= 0.85:
 			npc.set_carried_item("")
 			world.add_wood(2)
+			npc.record_history("Stored timber", world)
 			var up: Vector3 = world.stockpile_pos.normalized()
 			VfxFactory.spawn_burst(world.get_vfx_root(), world.stockpile_pos + up * 0.8, "chop")
 			return Status.COMPLETED
@@ -345,6 +351,7 @@ class StokeCampfireAction extends GoapAction:
 		if _elapsed >= 1.1:
 			npc.set_carried_item("")
 			world.add_campfire_fuel(38.0)
+			npc.record_history("Stoked campfire hearth", world)
 			var up: Vector3 = world.campfire_pos.normalized()
 			VfxFactory.spawn_burst(world.get_vfx_root(), world.campfire_pos + up * 0.45, "stoke")
 			return Status.COMPLETED
@@ -404,6 +411,7 @@ class MineResourceAction extends GoapAction:
 		if _elapsed >= dur:
 			var kind: String = world.complete_mine_dig(_mine_id, npc)
 			npc.set_carried_item(kind)
+			npc.record_history("Mined %s" % kind, world)
 			_mine_id = -1
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -439,11 +447,13 @@ class DeliverMineralAction extends GoapAction:
 	func perform(npc: Node, world: Node, delta: float) -> int:
 		_elapsed += delta
 		if _elapsed >= 0.85:
-			if npc.carried_item == "ore":
+			var m_kind: String = npc.carried_item
+			if m_kind == "ore":
 				world.add_ore(2)
 			else:
 				world.add_stone(2)
 			npc.set_carried_item("")
+			npc.record_history("Stored %s" % m_kind, world)
 			var up: Vector3 = world.stockpile_pos.normalized()
 			VfxFactory.spawn_burst(world.get_vfx_root(), world.stockpile_pos + up * 0.85, "stoke")
 			return Status.COMPLETED
@@ -491,7 +501,15 @@ class ResearchTechAction extends GoapAction:
 			var up: Vector3 = npc.global_position.normalized()
 			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.05, "social")
 		if _elapsed >= 3.2:
-			world.tech_tree.add_research_points(6.5)
+			var cur_tid: String = world.tech_tree.active_tech_id
+			var cur_def: Dictionary = world.tech_tree.get_tech_def(cur_tid)
+			var cur_name: String = str(cur_def.get("name", cur_tid))
+			var unlocked_id: String = world.tech_tree.add_research_points(6.5)
+			if not unlocked_id.is_empty():
+				var udef: Dictionary = world.tech_tree.get_tech_def(unlocked_id)
+				npc.record_history("Discovered %s!" % str(udef.get("name", unlocked_id)), world)
+			elif not cur_name.is_empty():
+				npc.record_history("Researched %s" % cur_name, world)
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -533,7 +551,7 @@ class StakeBuildingAction extends GoapAction:
 		_building_type = world.pick_next_npc_building_type()
 		return not _building_type.is_empty()
 
-	func perform(_npc: Node, world: Node, delta: float) -> int:
+	func perform(npc: Node, world: Node, delta: float) -> int:
 		if _building_type.is_empty() or world.get_active_construction_site() != null:
 			_building_type = ""
 			return Status.FAILED
@@ -545,7 +563,9 @@ class StakeBuildingAction extends GoapAction:
 			VfxFactory.spawn_burst(world.get_vfx_root(), pt + pt.normalized() * 0.75, "chop")
 		if _elapsed >= 1.8:
 			if world.get_active_construction_site() == null and world.can_queue_building(_building_type):
-				world.queue_building(_building_type)
+				var site: BuildingEntity = world.queue_building(_building_type, npc.npc_name)
+				if site != null:
+					npc.record_history("Staked %s site" % site.display_name, world)
 			_building_type = ""
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -599,10 +619,10 @@ class BuildStructureAction extends GoapAction:
 		while not site.has_all_materials():
 			var need := site.needs_material()
 			if npc.carried_item == need:
-				site.deliver_material(need)
+				site.deliver_material(need, npc.npc_name)
 				npc.set_carried_item("")
 			elif world.consume_material(need, 1):
-				site.deliver_material(need)
+				site.deliver_material(need, npc.npc_name)
 			else:
 				break
 		_elapsed += delta
@@ -614,9 +634,13 @@ class BuildStructureAction extends GoapAction:
 		if _elapsed >= 2.8:
 			if site.has_all_materials():
 				if site.add_work(36.0):
-					world.complete_building(site)
+					world.complete_building(site, npc.npc_name)
+					npc.record_history("Completed %s" % site.display_name, world)
+				else:
+					npc.record_history("Built %s" % site.display_name, world)
 			else:
 				site.add_work(12.0)
+				npc.record_history("Worked on %s" % site.display_name, world)
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -649,12 +673,13 @@ class PlantSeedAction extends GoapAction:
 		_elapsed = 0.0
 		return true
 
-	func perform(_npc: Node, world: Node, delta: float) -> int:
+	func perform(npc: Node, world: Node, delta: float) -> int:
 		_elapsed += delta
 		if _elapsed >= 2.0:
 			var spawned: TreeEntity = world.plant_seed_near_village()
 			if spawned != null:
 				VfxFactory.spawn_burst(world.get_vfx_root(), spawned.global_position + spawned.global_position.normalized() * 0.4, "forage")
+				npc.record_history("Planted %s seed" % spawned.species, world)
 			_target = Vector3.ZERO
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -696,6 +721,7 @@ class WarmUpAtFireAction extends GoapAction:
 		_elapsed += delta
 		npc.warmth = minf(100.0, npc.warmth + 16.5 * delta)
 		if _elapsed >= 3.6 or npc.warmth >= 94.0:
+			npc.record_history("Warmed by campfire", world)
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -747,13 +773,14 @@ class HuddleForWarmthAction extends GoapAction:
 			_partner = _find_warmth_partner(npc, world)
 		return true
 
-	func perform(npc: Node, _world: Node, delta: float) -> int:
+	func perform(npc: Node, world: Node, delta: float) -> int:
 		_elapsed += delta
 		npc.warmth = minf(100.0, npc.warmth + 12.5 * delta)
 		if _elapsed >= 3.5 or npc.warmth >= 82.0:
 			if _partner != null and is_instance_valid(_partner) and npc.global_position.distance_to(_partner.global_position) <= 3.2:
 				npc.modify_relationship(_partner, 10.0)
 				_partner.modify_relationship(npc, 10.0)
+				npc.record_history("Huddled with %s" % _partner.npc_name, world)
 			_partner = null
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -806,6 +833,7 @@ class SleepAtBedAction extends GoapAction:
 			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.0, "sleep")
 		if _elapsed >= 4.8 or npc.energy >= 94.0:
 			world.release_bed(_bed_id, npc)
+			npc.record_history("Rested in camp bed", world)
 			_bed_id = -1
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -857,6 +885,7 @@ class SleepOnGroundAction extends GoapAction:
 			var up: Vector3 = npc.global_position.normalized()
 			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 0.9, "sleep")
 		if _elapsed >= 4.2 or npc.energy >= 86.0:
+			npc.record_history("Slept on wild grass", world)
 			_spot = Vector3.ZERO
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -937,6 +966,8 @@ class ChatWithNpcAction extends GoapAction:
 		if _elapsed >= 3.2 or npc.social >= 92.0:
 			npc.modify_relationship(_partner, 16.0)
 			_partner.modify_relationship(npc, 16.0)
+			npc.record_history("Bonded with %s" % _partner.npc_name, world)
+			_partner.record_history("Bonded with %s" % npc.npc_name, world)
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -1109,6 +1140,7 @@ class EatPocketFoodAction extends GoapAction:
 				return Status.FAILED
 			npc.personal_food -= 1
 			npc.hunger = minf(100.0, npc.hunger + 48.0)
+			npc.record_history("Ate pocket rations", world)
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -1173,6 +1205,8 @@ class ShareFoodAction extends GoapAction:
 			_recipient.hunger = minf(100.0, _recipient.hunger + 48.0)
 			npc.modify_relationship(_recipient, 14.0)
 			_recipient.modify_relationship(npc, 18.0)
+			npc.record_history("Shared food with %s" % _recipient.npc_name, world)
+			_recipient.record_history("Received food from %s" % npc.npc_name, world)
 			var mid: Vector3 = (npc.global_position + _recipient.global_position) * 0.5
 			VfxFactory.spawn_burst(world.get_vfx_root(), mid + mid.normalized() * 0.9, "social")
 			_recipient = null
@@ -1314,6 +1348,8 @@ class ReproduceAction extends GoapAction:
 			_partner.repro_cooldown = 55.0
 			npc.modify_relationship(_partner, 12.0)
 			_partner.modify_relationship(npc, 12.0)
+			npc.record_history("Raised child with %s" % _partner.npc_name, world)
+			_partner.record_history("Raised child with %s" % npc.npc_name, world)
 			world.request_child_birth(npc, _partner)
 			_partner = null
 			return Status.COMPLETED
@@ -1426,9 +1462,13 @@ class StealResourceAction extends GoapAction:
 			elif victim.carried_item == "food":
 				victim.set_carried_item("")
 			thief.hunger = minf(100.0, thief.hunger + 50.0)
+			thief.record_history("Stole food from %s" % victim.npc_name, world)
+			victim.record_history("Robbed of food by %s" % thief.npc_name, world)
 			VfxFactory.spawn_burst(world.get_vfx_root(), victim.global_position + up * 0.95, "chop")
 			return true
 		else:
+			thief.record_history("Repelled robbing %s" % victim.npc_name, world)
+			victim.record_history("Fended off %s's raid" % thief.npc_name, world)
 			VfxFactory.spawn_burst(world.get_vfx_root(), thief.global_position + up * 0.95, "land")
 			return false
 

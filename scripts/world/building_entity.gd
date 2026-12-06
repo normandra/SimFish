@@ -74,6 +74,10 @@ func setup_building(
 
 	setup_pick_collider(1.25, 2.2, ring_size)
 	_sync_state_visuals()
+	if state == State.COMPLETED:
+		record_history("Completed structure", p_world)
+	else:
+		record_history("Site staked", p_world)
 
 
 func _build_scaffold_visuals(world: Node) -> void:
@@ -122,17 +126,21 @@ func has_all_materials() -> bool:
 	return paid_wood >= cost_wood and paid_stone >= cost_stone and paid_ore >= cost_ore
 
 
-func deliver_material(kind: String) -> bool:
+func deliver_material(kind: String, actor_name: String = "") -> bool:
+	var ok := false
 	if kind == "wood" and paid_wood < cost_wood:
 		paid_wood += 1
-		return true
-	if kind == "stone" and paid_stone < cost_stone:
+		ok = true
+	elif kind == "stone" and paid_stone < cost_stone:
 		paid_stone += 1
-		return true
-	if kind == "ore" and paid_ore < cost_ore:
+		ok = true
+	elif kind == "ore" and paid_ore < cost_ore:
 		paid_ore += 1
-		return true
-	return false
+		ok = true
+	if ok:
+		var who := (" by %s" % actor_name) if not actor_name.is_empty() else ""
+		record_history("%s delivered%s" % [kind.capitalize(), who], _world_ref)
+	return ok
 
 
 func add_work(amount: float) -> bool:
@@ -164,6 +172,7 @@ func get_inspect_data() -> Dictionary:
 				"Ore: %d / %d" % [paid_ore, cost_ore],
 				"Villagers haul materials & hammer site",
 			],
+			"history": get_history_entries(20),
 		}
 
 	var bars: Array[Dictionary] = []
@@ -203,4 +212,5 @@ func get_inspect_data() -> Dictionary:
 		"icon_key": "house",
 		"bars": bars,
 		"stats": stats,
+		"history": get_history_entries(20),
 	}

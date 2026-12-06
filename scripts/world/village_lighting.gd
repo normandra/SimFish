@@ -18,6 +18,7 @@ const SHADER_ORBIT := preload("res://shaders/orbit_track.gdshader")
 
 var orbit_angle: float = -PI * 0.22 # Golden afternoon over North Cap village (~15:21)
 var time_of_day: float = 15.35 # Strictly derived from orbit_angle
+var day_count: int = 1
 var time_scale: float = 1.0
 
 var sun_body: Node3D
@@ -284,20 +285,24 @@ func set_campfire_fuel(fuel: float) -> void:
 	_campfire_fuel = clampf(fuel, 0.0, 100.0)
 
 
-func _sync_time_of_day() -> void:
+func _sync_time_of_day(track_day_wrap: bool = false) -> void:
+	var prev_tod := time_of_day
 	time_of_day = fposmod((orbit_angle / TAU) * 24.0 + 18.0, 24.0)
+	if track_day_wrap and time_of_day + 1.0 < prev_tod:
+		day_count += 1
 
 
 func advance_time_hours(hours: float) -> void:
+	var prev_angle := orbit_angle
 	orbit_angle = wrapf(orbit_angle + (hours / 24.0) * TAU, -PI, PI)
-	_sync_time_of_day()
+	_sync_time_of_day(hours > 0.0 and orbit_angle != prev_angle)
 	_apply_lighting(0.0)
 
 
 func step(delta: float) -> void:
 	if time_scale > 0.0:
 		orbit_angle = wrapf(orbit_angle + (delta * time_scale * TAU) / ORBIT_PERIOD_SECONDS, -PI, PI)
-		_sync_time_of_day()
+		_sync_time_of_day(true)
 	_flicker_t += delta * (1.0 if time_scale <= 0.0 else time_scale)
 	_apply_lighting(delta)
 
@@ -319,6 +324,10 @@ func get_time_string() -> String:
 	var h := int(floor(time_of_day)) % 24
 	var m := int(floor((time_of_day - floor(time_of_day)) * 60.0))
 	return "%02d:%02d" % [h, m]
+
+
+func get_timestamp_string() -> String:
+	return "D%d %s" % [day_count, get_time_string()]
 
 
 func _apply_lighting(_delta: float) -> void:

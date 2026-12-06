@@ -6,6 +6,8 @@ signal speed_selected(scale_value: float)
 signal time_skip_requested
 signal follow_requested
 signal close_inspector_requested
+signal entity_selected_from_ui(entity: Node)
+signal entity_focus_requested(entity: Node)
 
 const ICON_PAUSE := preload("res://assets/kenney/icons/pause.png")
 const ICON_PLAY := preload("res://assets/kenney/icons/right.png")
@@ -37,6 +39,7 @@ var _top_spacer: Control
 var _status_panel: PanelContainer
 var _help_panel: PanelContainer
 var _tech_panel: PanelContainer
+var _bonds_panel: PanelContainer
 var _inspector_panel: PanelContainer
 
 var _clock_btn: Button
@@ -47,12 +50,15 @@ var _wood_label: Label
 var _stone_label: Label
 var _ore_label: Label
 var _tech_btn: Button
+var _bonds_btn: Button
 var _speed_buttons: Dictionary = {} # float -> Button
 var _help_button: Button
 
 var _era_label: Label
 var _active_tech_bar: ProgressBar
 var _tech_rows: Dictionary = {} # tech_id -> {"icon": TextureRect, "label": Label}
+var _graph_view: RelationshipGraphView
+var _graph_info_label: Label
 
 var _inspect_icon: TextureRect
 var _inspect_title_label: Label
@@ -60,9 +66,14 @@ var _inspect_sub_label: Label
 var _follow_btn: Button
 var _bars_col: VBoxContainer
 var _stats_col: VBoxContainer
+var _history_inset: PanelContainer
+var _history_scroll: ScrollContainer
+var _history_col: VBoxContainer
 var _bar_rows: Dictionary = {} # label -> {"bar": ProgressBar, "val": Label}
 var _bar_signature: String = ""
+var _history_signature: String = ""
 var _stat_labels: Array[Label] = []
+var _history_labels: Array[Label] = []
 var _ui_refresh_acc: float = 0.0
 
 
@@ -104,6 +115,7 @@ func _ready() -> void:
 
 	_build_status_panel(left_col)
 	_build_tech_panel(left_col)
+	_build_bonds_panel(left_col)
 	_build_help_panel(left_col)
 
 	_top_spacer = Control.new()
@@ -213,29 +225,48 @@ func _build_status_panel(parent: Control) -> void:
 	_tech_btn.icon = ICON_BOOK
 	_tech_btn.expand_icon = true
 	_tech_btn.add_theme_constant_override("icon_max_width", 14)
-	_tech_btn.custom_minimum_size = Vector2(64, 26)
+	_tech_btn.custom_minimum_size = Vector2(56, 26)
 	_tech_btn.focus_mode = Control.FOCUS_NONE
 	_tech_btn.add_theme_font_size_override("font_size", 12)
 	_tech_btn.pressed.connect(func() -> void: _toggle_left_drawer("tech"))
 	row2.add_child(_tech_btn)
 
+	_bonds_btn = Button.new()
+	_bonds_btn.name = "BondsToggleBtn"
+	_bonds_btn.text = "Bonds"
+	_bonds_btn.icon = ICON_COLONIST
+	_bonds_btn.expand_icon = true
+	_bonds_btn.add_theme_constant_override("icon_max_width", 14)
+	_bonds_btn.custom_minimum_size = Vector2(62, 26)
+	_bonds_btn.focus_mode = Control.FOCUS_NONE
+	_bonds_btn.add_theme_font_size_override("font_size", 12)
+	_bonds_btn.pressed.connect(func() -> void: _toggle_left_drawer("bonds"))
+	row2.add_child(_bonds_btn)
+
 
 func _toggle_left_drawer(kind: String) -> void:
 	var show_tech := (kind == "tech") and not _tech_panel.visible
+	var show_bonds := (kind == "bonds") and not _bonds_panel.visible
 	var show_help := (kind == "help") and not _help_panel.visible
 	_tech_panel.visible = show_tech
+	_bonds_panel.visible = show_bonds
 	_help_panel.visible = show_help
-	if (show_tech or show_help) and _get_safe_viewport_size().x < 680.0:
+	if (show_tech or show_bonds or show_help) and _get_safe_viewport_size().x < 680.0:
 		_inspector_panel.visible = false
 	_refresh_tech_panel()
+	if show_bonds and is_instance_valid(_graph_view):
+		_graph_view.queue_redraw()
 
 
 func set_drawer_open(kind: String) -> void:
 	_tech_panel.visible = (kind == "tech")
+	_bonds_panel.visible = (kind == "bonds")
 	_help_panel.visible = (kind == "help")
 	if not kind.is_empty() and _get_safe_viewport_size().x < 680.0:
 		_inspector_panel.visible = false
 	_refresh_tech_panel()
+	if kind == "bonds" and is_instance_valid(_graph_view):
+		_graph_view.queue_redraw()
 
 
 func _build_tech_panel(parent: Control) -> void:
@@ -306,6 +337,58 @@ func _build_tech_panel(parent: Control) -> void:
 
 		rows_vbox.add_child(row)
 		_tech_rows[tid] = {"icon": ico, "label": lbl}
+
+
+func _build_bonds_panel(parent: Control) -> void:
+	_bonds_panel = PanelContainer.new()
+	_bonds_panel.name = "RelationshipGraphPanel"
+	_bonds_panel.visible = false
+	_bonds_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_bonds_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	parent.add_child(_bonds_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
+	_bonds_panel.add_child(vbox)
+
+	var hdr := HBoxContainer.new()
+	vbox.add_child(hdr)
+
+	var title := Label.new()
+	title.text = "Human Bonds"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 14)
+	title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.48))
+	hdr.add_child(title)
+
+	var close_b := _make_icon_button(ICON_CLOSE, "Close", 24)
+	close_b.pressed.connect(func() -> void: _bonds_panel.visible = false)
+	hdr.add_child(close_b)
+
+	var inset := PanelContainer.new()
+	inset.name = "GraphInset"
+	inset.theme_type_variation = &"InsetPanel"
+	vbox.add_child(inset)
+
+	_graph_view = RelationshipGraphView.new()
+	_graph_view.name = "RelationshipGraphView"
+	_graph_view.world = _world
+	_graph_view.custom_minimum_size = Vector2(244, 206)
+	_graph_view.npc_clicked.connect(func(npc: NpcAgent) -> void: entity_selected_from_ui.emit(npc))
+	_graph_view.npc_double_clicked.connect(func(npc: NpcAgent) -> void: entity_focus_requested.emit(npc))
+	_graph_view.hover_summary_changed.connect(func(txt: String) -> void:
+		if is_instance_valid(_graph_info_label):
+			_graph_info_label.text = txt
+	)
+	inset.add_child(_graph_view)
+
+	_graph_info_label = Label.new()
+	_graph_info_label.text = "Green: Bond | Red: Rival | Click: Inspect"
+	_graph_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_graph_info_label.custom_minimum_size = Vector2(200, 0)
+	_graph_info_label.add_theme_font_size_override("font_size", 11)
+	_graph_info_label.add_theme_color_override("font_color", Color(0.92, 0.88, 0.78))
+	vbox.add_child(_graph_info_label)
 
 
 func _build_help_panel(parent: Control) -> void:
@@ -399,6 +482,33 @@ func _build_inspector_panel(parent: Control) -> void:
 	_stats_col.add_theme_constant_override("separation", 3)
 	stats_inset.add_child(_stats_col)
 
+	_history_inset = PanelContainer.new()
+	_history_inset.name = "HistoryInset"
+	_history_inset.theme_type_variation = &"InsetPanel"
+	vbox.add_child(_history_inset)
+
+	var hist_vbox := VBoxContainer.new()
+	hist_vbox.add_theme_constant_override("separation", 3)
+	_history_inset.add_child(hist_vbox)
+
+	var hist_hdr := Label.new()
+	hist_hdr.text = "History"
+	hist_hdr.add_theme_font_size_override("font_size", 12)
+	hist_hdr.add_theme_color_override("font_color", Color(0.24, 0.17, 0.11))
+	hist_hdr.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0))
+	hist_vbox.add_child(hist_hdr)
+
+	_history_scroll = ScrollContainer.new()
+	_history_scroll.name = "HistoryScroll"
+	_history_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_history_scroll.custom_minimum_size = Vector2(220, 110)
+	hist_vbox.add_child(_history_scroll)
+
+	_history_col = VBoxContainer.new()
+	_history_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_history_col.add_theme_constant_override("separation", 2)
+	_history_scroll.add_child(_history_col)
+
 
 func _make_stat_chip(icon: Texture2D, initial_text: String, tint: Color) -> Dictionary:
 	var box := HBoxContainer.new()
@@ -451,8 +561,13 @@ func set_selected_entity(entity: Node) -> void:
 	_selected_entity = entity
 	var has_ent := entity != null and is_instance_valid(entity)
 	_inspector_panel.visible = has_ent
+	if is_instance_valid(_graph_view):
+		_graph_view.selected_npc = entity as NpcAgent
+		if _bonds_panel.visible:
+			_graph_view.queue_redraw()
 	if has_ent and _get_safe_viewport_size().x < 680.0:
 		_tech_panel.visible = false
+		_bonds_panel.visible = false
 		_help_panel.visible = false
 	_refresh_inspector()
 
@@ -468,6 +583,8 @@ func _process(delta: float) -> void:
 		_refresh_world_bar()
 		if _tech_panel.visible:
 			_refresh_tech_panel()
+		if _bonds_panel.visible and is_instance_valid(_graph_view):
+			_graph_view.queue_redraw()
 		if _inspector_panel.visible:
 			_refresh_inspector()
 
@@ -477,6 +594,7 @@ func _refresh_world_bar() -> void:
 		return
 	if _world.lighting != null:
 		_clock_btn.text = _world.lighting.get_time_string()
+		_clock_btn.tooltip_text = "Day %d • Click to advance +4h" % _world.lighting.day_count
 	_fire_label.text = ("%d%%" % int(round(_world.campfire_fuel))) if _world.is_building_completed("hearth") else "--"
 	_pop_label.text = "%d" % _world.npcs.size()
 	_food_label.text = "%d" % _world.food_stock
@@ -614,6 +732,27 @@ func _refresh_inspector() -> void:
 		else:
 			_stat_labels[i].visible = false
 
+	var hist: PackedStringArray = PackedStringArray(data.get("history", []))
+	_history_inset.visible = not hist.is_empty()
+	var h_sig := "\n".join(hist)
+	if h_sig != _history_signature:
+		_history_signature = h_sig
+		while _history_labels.size() < hist.size():
+			var hl := Label.new()
+			hl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			hl.custom_minimum_size = Vector2(180, 0)
+			hl.add_theme_font_size_override("font_size", 11)
+			hl.add_theme_color_override("font_color", Color(0.28, 0.20, 0.13))
+			hl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0))
+			_history_col.add_child(hl)
+			_history_labels.append(hl)
+		for i in _history_labels.size():
+			if i < hist.size():
+				_history_labels[i].visible = true
+				_history_labels[i].text = hist[i]
+			else:
+				_history_labels[i].visible = false
+
 
 func _reflow_layout() -> void:
 	var vp := _get_safe_viewport_size()
@@ -622,9 +761,14 @@ func _reflow_layout() -> void:
 	_top_spacer.visible = not narrow
 	_inspector_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if narrow else Control.SIZE_SHRINK_END
 	var max_w := minf(268.0, maxf(216.0, vp.x - 24.0))
-	for p in [_inspector_panel, _tech_panel, _help_panel]:
+	for p in [_inspector_panel, _tech_panel, _bonds_panel, _help_panel]:
 		if is_instance_valid(p):
 			p.custom_minimum_size = Vector2(max_w, 0.0)
+	if is_instance_valid(_graph_view):
+		_graph_view.custom_minimum_size = Vector2(204, 166) if narrow else Vector2(244, 206)
+		_graph_view.queue_redraw()
+	if is_instance_valid(_history_scroll):
+		_history_scroll.custom_minimum_size = Vector2(180, 74) if narrow else Vector2(220, 110)
 
 
 func _get_safe_viewport_size() -> Vector2:

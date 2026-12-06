@@ -58,6 +58,11 @@ func _ready() -> void:
 	hud.time_skip_requested.connect(func() -> void: world.lighting.advance_time_hours(4.0))
 	hud.follow_requested.connect(_on_follow_requested)
 	hud.close_inspector_requested.connect(func() -> void: interaction.select_entity(null))
+	hud.entity_selected_from_ui.connect(func(ent: Node) -> void: interaction.select_entity(ent as Node3D))
+	hud.entity_focus_requested.connect(func(ent: Node) -> void:
+		interaction.select_entity(ent as Node3D)
+		rts_camera.set_follow_target(ent as Node3D)
+	)
 
 
 func _spawn_colonists() -> void:
@@ -119,6 +124,8 @@ func _on_child_born_requested(parent_a: Node, parent_b: Node) -> void:
 	child.warmth = 85.0
 	child.social = 90.0
 	child.apply_age_scale()
+	child.history.clear()
+	child.record_history("Born to %s & %s" % [parent_a.npc_name, parent_b.npc_name], world)
 
 	# Organic kinship: child bonds strongly with parents and warmly with parents' close companions
 	child.modify_relationship(parent_a, 70.0)
