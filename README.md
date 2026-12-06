@@ -14,7 +14,7 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 - **Realistic Tree & Berry Ecology**: Trees (`TreeEntity`) grow from `Sprout` (`SEED`) -> `Sapling` -> `Mature` -> `Ancient` -> decaying `Stump` based on per-cell `soil_fertility` & `moisture`, naturally dispersing seeds onto valid fertile soil across the planet.
 - **Geological Digging & Mining (`MineNode`)**: Surface Stone quarries unlock with `Stone Knapping`, while `Deep Mining` unlocks Copper & Iron Ore excavation and deeper copper seam prospecting.
 - **Pure Observer Mode**: Players observe the living planet smoothly — zoom/orbit/roll around the globe, click any entity to inspect live stats, double-click/`F` to focus the camera, toggle read-only Tech overview, or adjust speed (`0x`, `1x`, `2x`, `+4h`). Villager dragging and player construction menus are disabled; **NPCs decide, stake, and construct all buildings autonomously** via GOAP (`StakeBuildingAction` -> `BuildStructureAction`).
-- **Dynamic 3D Orbiting Sun & 4096px Orthogonal Shadows**: An actual 3D glowing Sun on a `96.0m` tilted orbit drives simultaneous day, twilight, night, and crisp `4096x4096` shadows across the planet globe.
+- **Soft PCF13 Shadows & Planetary Bounce GI**: `4096x4096` `SHADOW_ORTHOGONAL` directional + positional `PCF13` soft shadows (`shadow_blur = 2.60`, `light_angular_distance = 1.6`), paired with custom WebGL2 shaders simulating hemispheric Sky Dome GI, 1-bounce sunlit terrain/grass color-bleed radiosity, and backlit foliage subsurface scattering across the `96.0m` orbital Sun.
 
 ## Controls
 

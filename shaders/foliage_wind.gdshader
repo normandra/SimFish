@@ -12,6 +12,7 @@ uniform float min_sway_height = 0.25;
 
 varying vec3 world_pos;
 varying vec3 sun_view_dir;
+varying vec3 planet_up_v;
 
 void vertex() {
 	vec3 world_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -21,6 +22,7 @@ void vertex() {
 	VERTEX.z += cos(phase * 0.83) * sway_strength * 0.7 * height_factor;
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	sun_view_dir = normalize((VIEW_MATRIX * vec4(sun_world_dir, 0.0)).xyz);
+	planet_up_v = normalize((VIEW_MATRIX * vec4(normalize(world_pos), 0.0)).xyz);
 }
 
 void fragment() {
@@ -38,20 +40,33 @@ void light() {
 		float is_sun = smoothstep(0.88, 0.98, dot(LIGHT, normalize(sun_view_dir)));
 		float planet_sun = dot(normalize(world_pos), normalize(sun_world_dir));
 		float horizon_mask = smoothstep(-0.14, 0.08, planet_sun);
-		float band = smoothstep(-0.08, 0.26, ndl) * ATTENUATION * horizon_mask;
-		float twilight = exp(-pow((planet_sun - 0.02) / 0.20, 2.0)) * smoothstep(-0.15, 0.25, ndl) * ATTENUATION;
-		vec3 sun_contrib = LIGHT_COLOR * (band + vec3(1.0, 0.44, 0.16) * twilight * 0.32);
+		float soft_att = smoothstep(0.04, 0.96, ATTENUATION);
+		float band = smoothstep(-0.28, 0.72, ndl) * soft_att * horizon_mask;
+		float twilight = exp(-pow((planet_sun - 0.02) / 0.20, 2.0));
+
+		// Sky Dome GI + Sunlit Grass Upward Bounce + Subsurface Leaf Translucency
+		vec3 p_up = normalize(planet_up_v);
+		float sky_fac = clamp(dot(NORMAL, p_up) * 0.55 + 0.45, 0.0, 1.0);
+		vec3 sky_gi = mix(vec3(0.40, 0.58, 0.92), vec3(0.56, 0.44, 0.74), twilight) * sky_fac * horizon_mask * 0.32;
+
+		float ground_fac = clamp(dot(NORMAL, -p_up) * 0.65 + 0.35, 0.0, 1.0);
+		vec3 ground_gi = mix(vec3(0.46, 0.68, 0.32), vec3(0.92, 0.50, 0.24), twilight) * ground_fac * horizon_mask * (0.28 + 0.14 * soft_att);
+
+		float sss = pow(max(dot(VIEW, -LIGHT), 0.0001), 3.0) * horizon_mask * (0.35 + 0.65 * soft_att);
+		vec3 sss_col = vec3(0.52, 0.68, 0.18) * LIGHT_COLOR * sss * 0.45;
+
+		vec3 sun_contrib = LIGHT_COLOR * (band + vec3(1.0, 0.44, 0.16) * twilight * smoothstep(-0.15, 0.25, ndl) * soft_att * 0.28) + sky_gi + ground_gi + sss_col;
 
 		float fill_band = smoothstep(-0.25, 0.70, ndl) * 0.65;
 		vec3 fill_contrib = LIGHT_COLOR * fill_band;
 
 		DIFFUSE_LIGHT += ALBEDO * mix(fill_contrib, sun_contrib, is_sun);
 
-		float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
-		float sun_mask = smoothstep(-0.1, 0.5, ndl) * ATTENUATION * horizon_mask * is_sun;
-		SPECULAR_LIGHT += vec3(0.86, 0.96, 0.65) * LIGHT_COLOR * fresnel * sun_mask * 0.20;
+		float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 0.999), 3.0);
+		float sun_mask = smoothstep(-0.1, 0.5, ndl) * soft_att * horizon_mask * is_sun;
+		SPECULAR_LIGHT += vec3(0.86, 0.96, 0.65) * LIGHT_COLOR * fresnel * sun_mask * 0.16;
 	} else {
-		float p_lit = max(ndl, 0.0) * ATTENUATION;
+		float p_lit = max(ndl * 0.76 + 0.24, 0.0) * ATTENUATION;
 		DIFFUSE_LIGHT += ALBEDO * LIGHT_COLOR * p_lit;
 	}
 }

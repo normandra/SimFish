@@ -109,7 +109,9 @@ func _test_goap_planner_chains() -> void:
 
 func _test_camera_solar_and_shadows() -> void:
 	var shadow_sz := int(ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/size"))
+	var shadow_qual := int(ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality"))
 	_assert(shadow_sz == 4096, "Expected directional_shadow/size == 4096, got %d" % shadow_sz)
+	_assert(shadow_qual >= 3, "Expected soft_shadow_filter_quality >= 3 (PCF13), got %d" % shadow_qual)
 
 	var main := MAIN_SCENE.instantiate()
 	root.add_child(main)
@@ -136,6 +138,7 @@ func _test_camera_solar_and_shadows() -> void:
 	if sun_light != null:
 		var light_to_sun := (sun_light.global_basis * Vector3.BACK).normalized()
 		_assert(light_to_sun.dot(sun_pos_0.normalized()) > 0.995, "SunKeyLight not aligned to 3D SunBody")
+		_assert(sun_light.shadow_blur >= 1.5, "Expected soft shadow_blur >= 1.5, got %.2f" % sun_light.shadow_blur)
 
 	for _i in 20:
 		await process_frame

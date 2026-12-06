@@ -4,16 +4,16 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
 uniform float vignette_strength = 0.22;
 
 void fragment() {
-	vec3 col = texture(screen_tex, SCREEN_UV).rgb;
+	vec3 col = max(texture(screen_tex, SCREEN_UV).rgb, vec3(0.0));
 
-	// Subtle cinematic split-toning: warm highlights, cool indigo shadows
+	// Subtle cinematic split-toning: cool sky-lit shadows, warm sunlit highlights
 	float luma = dot(col, vec3(0.299, 0.587, 0.114));
-	vec3 shadow_col = col * vec3(0.95, 0.97, 1.06);
+	vec3 shadow_col = col * vec3(0.95, 0.98, 1.06);
 	vec3 hi_col = col * vec3(1.03, 1.00, 0.95);
-	col = mix(shadow_col, hi_col, smoothstep(0.18, 0.78, luma));
+	col = mix(shadow_col, hi_col, smoothstep(0.16, 0.78, luma));
 
-	// Gentle S-curve contrast without crushing blacks
-	col = clamp(mix(col, col * col * (3.0 - 2.0 * col), 0.14), 0.0, 1.0);
+	// Soft S-curve preserving velvety shadow penumbra gradients
+	col = clamp(mix(col, col * col * (3.0 - 2.0 * col), 0.08), 0.0, 1.0);
 
 	// Soft framing vignette
 	vec2 centered = SCREEN_UV - vec2(0.5);

@@ -62,14 +62,14 @@ func _setup_environment() -> void:
 	_env.background_mode = Environment.BG_SKY
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	_env.ambient_light_color = Color(0.14, 0.20, 0.36)
-	_env.ambient_light_energy = 0.20
+	_env.ambient_light_color = Color(0.18, 0.25, 0.42)
+	_env.ambient_light_energy = 0.24
 
 	_env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	_env.tonemap_exposure = 0.92
+	_env.tonemap_exposure = 0.96
 	_env.glow_enabled = true
-	_env.glow_intensity = 0.42
-	_env.glow_bloom = 0.04
+	_env.glow_intensity = 0.46
+	_env.glow_bloom = 0.05
 	_env.glow_hdr_threshold = 1.25
 	_env.fog_enabled = false
 
@@ -83,29 +83,30 @@ func _setup_lights() -> void:
 	_sun_light = DirectionalLight3D.new()
 	_sun_light.name = "SunKeyLight"
 	_sun_light.light_color = Color(1.0, 0.94, 0.84)
-	_sun_light.light_energy = 1.38
+	_sun_light.light_energy = 1.26
+	_sun_light.light_angular_distance = 1.6
 	_sun_light.shadow_enabled = true
 	_sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	_sun_light.directional_shadow_max_distance = 38.0
 	_sun_light.directional_shadow_pancake_size = 22.0
 	_sun_light.directional_shadow_fade_start = 0.90
-	_sun_light.shadow_bias = 0.015
-	_sun_light.shadow_normal_bias = 0.35
-	_sun_light.shadow_blur = 0.65
+	_sun_light.shadow_bias = 0.022
+	_sun_light.shadow_normal_bias = 0.42
+	_sun_light.shadow_blur = 2.60
 	add_child(_sun_light)
 
 	_sky_fill_light = DirectionalLight3D.new()
 	_sky_fill_light.name = "StarlightFillLight"
 	_sky_fill_light.shadow_enabled = false
-	_sky_fill_light.light_color = Color(0.32, 0.48, 0.85)
+	_sky_fill_light.light_color = Color(0.36, 0.54, 0.90)
 	_sky_fill_light.light_energy = 0.22
 	add_child(_sky_fill_light)
 
 	_ground_bounce_light = DirectionalLight3D.new()
 	_ground_bounce_light.name = "TangentBounceLight"
 	_ground_bounce_light.shadow_enabled = false
-	_ground_bounce_light.light_color = Color(0.68, 0.58, 0.42)
-	_ground_bounce_light.light_energy = 0.12
+	_ground_bounce_light.light_color = Color(0.62, 0.72, 0.44)
+	_ground_bounce_light.light_energy = 0.16
 	add_child(_ground_bounce_light)
 
 
@@ -235,7 +236,7 @@ func bind_campfire(campfire_node: Node3D) -> void:
 	_campfire_light.shadow_enabled = true
 	_campfire_light.shadow_bias = 0.05
 	_campfire_light.shadow_normal_bias = 0.35
-	_campfire_light.shadow_blur = 1.80
+	_campfire_light.shadow_blur = 2.60
 	campfire_node.add_child(_campfire_light)
 	_campfire_particles = VfxFactory.create_campfire_bundle(campfire_node)
 
@@ -337,13 +338,13 @@ func _apply_lighting(_delta: float) -> void:
 	var safe_up := Vector3.UP if absf(sun_dir.y) < 0.95 else Vector3.FORWARD
 	_sun_light.look_at_from_position(sun_dir * 30.0, Vector3.ZERO, safe_up)
 	_sun_light.light_color = Color(1.0, 0.94, 0.84)
-	_sun_light.light_energy = 1.38
+	_sun_light.light_energy = 1.26
 
 	var fill_dir := -sun_dir
 	var fill_up := Vector3.UP if absf(fill_dir.y) < 0.95 else Vector3.FORWARD
 	_sky_fill_light.look_at_from_position(fill_dir * 30.0, Vector3.ZERO, fill_up)
 
-	var bounce_dir := (-sun_dir * 0.5 + Vector3(0.0, -0.86, 0.0)).normalized()
+	var bounce_dir := (sun_dir * 0.35 + Vector3(0.15, -0.78, 0.25)).normalized()
 	var bounce_up := Vector3.UP if absf(bounce_dir.y) < 0.95 else Vector3.FORWARD
 	_ground_bounce_light.look_at_from_position(bounce_dir * 30.0, Vector3.ZERO, bounce_up)
 
