@@ -1,13 +1,27 @@
 class_name PlanetTerrain
 extends StaticBody3D
-## Watertight 6-face Cube-Sphere Voxel Planet with Kenney voxel-pack atlas, baked AO, AStar3D, and Jolt trimesh collider.
+## Watertight 6-face Cube-Sphere Voxel Planet with Kenney voxel-pack atlas, baked AO, AStar3D, hydrology & dynamic biomes.
 
-const FACE_RES: int = 14
-const BASE_RADIUS: float = 15.0
-const STEP_H: float = 0.55
-const WATER_RADIUS: float = 14.65
+const FACE_RES: int = 20
+const BASE_RADIUS: float = 24.0
+const STEP_H: float = 0.58
+const WATER_RADIUS: float = 23.62
 const MIN_ELEV: int = -1 # seabed
 const MAX_ELEV: int = 2
+
+const MOIST_TEX_W: int = 64
+const MOIST_TEX_H: int = 32
+
+enum Biome { OCEAN, LUSH_WETLAND, TEMPERATE_GRASS, DRY_SAVANNA, ARID_DESERT, HIGHLAND_ALPINE }
+
+const BIOME_NAMES: Dictionary = {
+	Biome.OCEAN: "Ocean",
+	Biome.LUSH_WETLAND: "Lush Wetland",
+	Biome.TEMPERATE_GRASS: "Temperate Grass",
+	Biome.DRY_SAVANNA: "Dry Savanna",
+	Biome.ARID_DESERT: "Arid Desert",
+	Biome.HIGHLAND_ALPINE: "Alpine Highland",
+}
 
 const SPAWN_CLEARING_DIRS: Array[Vector3] = [
 	Vector3(0.0, 1.0, 0.0), # Clearing 0: North Cap
@@ -61,11 +75,16 @@ const FACE_BASES := [
 	{"n": Vector3(0, 0, -1), "u": Vector3(-1, 0, 0), "v": Vector3(0, -1, 0)},
 ]
 
-var _cells: Array[Dictionary] = [] # 6 * 14 * 14 = 1176 cells
+var _cells: Array[Dictionary] = [] # 6 * 20 * 20 = 2400 cells
 var _astar: AStar3D = AStar3D.new()
 var _mesh_instance: MeshInstance3D
 var _collider: CollisionShape3D
 var _water_mesh: MeshInstance3D
+
+var _moisture_img: Image
+var _moisture_tex: ImageTexture
+var _texel_cell_ids: PackedInt32Array = PackedInt32Array()
+var _moisture_dirty: bool = false
 
 var planet_material: ShaderMaterial
 var water_material: ShaderMaterial
@@ -77,6 +96,9 @@ func _ready() -> void:
 	collision_layer = 1
 	collision_mask = 0
 	_generate_planet_cells()
+	_cache_cell_neighbors()
+	_compute_hydrology_and_biomes()
+	_init_moisture_texture()
 	_build_nav_graph()
 	_build_mesh_and_collider()
 	_build_ocean_sphere()
@@ -132,29 +154,29 @@ func _generate_planet_cells() -> void:
 				var blocked := false
 
 				# North Cap Clearing & Surrounding Natural Biomes
-				if d_center.y > 0.76:
+				if d_center.y > 0.80:
 					var vx := d_center.x
 					var vz := d_center.z
 					var r_pole := Vector2(vx, vz).length()
 
 					# North-East Forest Ridge (+1 / +2 terraced hills)
-					if vz < -0.42 and vx > -0.35 and vx < 0.65:
-						elev = 2 if (vz < -0.60 and vx > 0.05) else 1
+					if vz < -0.34 and vx > -0.28 and vx < 0.52:
+						elev = 2 if (vz < -0.50 and vx > 0.04) else 1
 						tile = Tile.GRASS_TOP
 					# South-East Berry Orchard (+1 gentle terrace)
-					elif vx > 0.32 and vz > 0.26 and r_pole < 0.68:
+					elif vx > 0.24 and vz > 0.20 and r_pole < 0.56:
 						elev = 1
 						tile = Tile.GRASS_TOP
 					# Western Coastal Cove & Beach (-X, +Z shoulder)
-					elif vx < -0.52 and vz > 0.18:
+					elif vx < -0.38 and vz > 0.14:
 						elev = -1
 						tile = Tile.SAND
 						is_water = true
-					elif vx < -0.48 and vz > 0.08:
+					elif vx < -0.34 and vz > 0.06:
 						elev = 0
 						tile = Tile.SAND
 					# Western backdrop cliff behind clearing
-					elif vx < -0.56 and vz < -0.05:
+					elif vx < -0.42 and vz < -0.04:
 						elev = 1
 						tile = Tile.ROCK_MOSS
 					else:
@@ -162,35 +184,41 @@ func _generate_planet_cells() -> void:
 						tile = Tile.GRASS_TOP
 				else:
 					# Check secondary habitable clearings for distanced primitive pairs
-					var clearing_dot := maxf(
-						d_center.dot(SPAWN_CLEARING_DIRS[1].normalized()),
-						d_center.dot(SPAWN_CLEARING_DIRS[2].normalized())
-					)
-					if clearing_dot > 0.89:
+					var c1_dot := d_center.dot(SPAWN_CLEARING_DIRS[1].normalized())
+					var c2_dot := d_center.dot(SPAWN_CLEARING_DIRS[2].normalized())
+					var clearing_dot := maxf(c1_dot, c2_dot)
+					if clearing_dot > 0.92:
 						elev = 0
 						tile = Tile.GRASS_TOP
 						is_water = false
-					elif clearing_dot > 0.84:
-						var rim_hash := _hash_dir(d_center * 3.0)
-						elev = 1 if rim_hash > 0.68 else 0
-						tile = Tile.ROCK_MOSS if (elev == 1 and rim_hash > 0.82) else Tile.GRASS_TOP
-						is_water = false
-					else:
-						# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, & rocky ridges
-						var h_val := _fbm_sphere(d_center)
-						if h_val < 0.30:
+					elif clearing_dot > 0.87:
+						# Ensure each distant clearing also borders a small local cove/pond for early hydration
+						var cove_dot := d_center.dot(Vector3(0.95, 0.18, 0.25).normalized()) if c1_dot >= c2_dot else d_center.dot(Vector3(-0.88, 0.14, -0.45).normalized())
+						if cove_dot > 0.968:
 							elev = -1
 							tile = Tile.SAND
 							is_water = true
-						elif h_val < 0.39:
+						else:
+							var rim_hash := _hash_dir(d_center * 3.0)
+							elev = 1 if rim_hash > 0.68 else 0
+							tile = Tile.ROCK_MOSS if (elev == 1 and rim_hash > 0.82) else Tile.GRASS_TOP
+							is_water = false
+					else:
+						# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, dry plains & rocky ridges
+						var h_val := _fbm_sphere(d_center)
+						if h_val < 0.29:
+							elev = -1
+							tile = Tile.SAND
+							is_water = true
+						elif h_val < 0.37:
 							elev = 0
 							tile = Tile.SAND
 						elif h_val < 0.66:
 							elev = 0
 							tile = Tile.GRASS_TOP
-						elif h_val < 0.80:
+						elif h_val < 0.81:
 							elev = 1
-							tile = Tile.GRASS_TOP if _hash_dir(d_center) > 0.22 else Tile.ROCK_MOSS
+							tile = Tile.GRASS_TOP if _hash_dir(d_center) > 0.24 else Tile.ROCK_MOSS
 						else:
 							elev = 2
 							tile = Tile.ROCK_MOSS if _hash_dir(d_center * 2.0) > 0.35 else Tile.STONE
@@ -216,30 +244,203 @@ func _generate_planet_cells() -> void:
 				}
 
 
-func _find_cell_index(dir: Vector3) -> int:
-	var n := dir.normalized()
-	var best_idx := 0
+func _find_cell_in_face_window(n: Vector3, f: int, exclude_face: int = -1) -> Dictionary:
+	if f == exclude_face:
+		return {"id": -1, "dot": -2.0}
+	var fb: Dictionary = FACE_BASES[f]
+	var denom := maxf(0.22, n.dot(fb["n"]))
+	var fu := clampf(n.dot(fb["u"]) / denom, -1.0, 1.0)
+	var fv := clampf(n.dot(fb["v"]) / denom, -1.0, 1.0)
+	var iu0 := clampi(int(floor((fu + 1.0) * 0.5 * float(FACE_RES))), 0, FACE_RES - 1)
+	var iv0 := clampi(int(floor((fv + 1.0) * 0.5 * float(FACE_RES))), 0, FACE_RES - 1)
+	var best_id := -1
 	var best_dot := -2.0
-	for i in _cells.size():
-		var d: float = n.dot(_cells[i]["dir"])
-		if d > best_dot:
-			best_dot = d
-			best_idx = i
-	return best_idx
-
-
-func _find_neighbors_for_cell(cell_id: int) -> Array[int]:
-	var c: Dictionary = _cells[cell_id]
-	var d: Vector3 = c["dir"]
-	var res: Array[int] = []
-	# Neighboring cells on a FACE_RES=14 cube-sphere
-	for i in _cells.size():
-		if i == cell_id:
+	for dv in range(-2, 3):
+		var iv := iv0 + dv
+		if iv < 0 or iv >= FACE_RES:
 			continue
-		var dot_val: float = d.dot(_cells[i]["dir"])
-		if dot_val > 0.976: # catches orthogonal neighbors across cube seams too
-			res.append(i)
-	return res
+		for du in range(-2, 3):
+			var iu := iu0 + du
+			if iu < 0 or iu >= FACE_RES:
+				continue
+			var idx := _cell_idx(f, iu, iv)
+			var d: float = n.dot(_cells[idx]["dir"])
+			if d > best_dot:
+				best_dot = d
+				best_id = idx
+	return {"id": best_id, "dot": best_dot}
+
+
+func _find_cell_index(dir: Vector3, exclude_face: int = -1) -> int:
+	var n := dir.normalized()
+	var best_id := 0
+	var best_dot := -2.0
+	for f in 6:
+		if f == exclude_face:
+			continue
+		var fb: Dictionary = FACE_BASES[f]
+		if n.dot(fb["n"]) < 0.35:
+			continue
+		var hit := _find_cell_in_face_window(n, f, exclude_face)
+		if float(hit["dot"]) > best_dot:
+			best_dot = float(hit["dot"])
+			best_id = int(hit["id"])
+	return best_id
+
+
+func _cache_cell_neighbors() -> void:
+	for f in 6:
+		for iv in FACE_RES:
+			for iu in FACE_RES:
+				var cid := _cell_idx(f, iu, iv)
+				var corners: Array = _cells[cid]["corners"]
+				var orth: Array[int] = []
+				var edge_defs := [
+					{"a": corners[0], "b": corners[1], "du": 0, "dv": -1},
+					{"a": corners[1], "b": corners[2], "du": 1, "dv": 0},
+					{"a": corners[2], "b": corners[3], "du": 0, "dv": 1},
+					{"a": corners[3], "b": corners[0], "du": -1, "dv": 0},
+				]
+				for ed in edge_defs:
+					var nid := _neighbor_across_edge(f, iu, iv, int(ed["du"]), int(ed["dv"]), ed["a"], ed["b"])
+					if nid != -1 and not orth.has(nid):
+						orth.append(nid)
+				_cells[cid]["orth_neighbors"] = orth
+
+
+func _compute_hydrology_and_biomes() -> void:
+	var n_cells := _cells.size()
+	var water_dist: PackedInt32Array = PackedInt32Array()
+	water_dist.resize(n_cells)
+	water_dist.fill(99)
+
+	var queue: PackedInt32Array = PackedInt32Array()
+	for i in n_cells:
+		if bool(_cells[i]["is_water"]):
+			water_dist[i] = 0
+			queue.append(i)
+
+	var head := 0
+	while head < queue.size():
+		var cid := queue[head]
+		head += 1
+		var next_d := water_dist[cid] + 1
+		if next_d > 10:
+			continue
+		var orth: Array = _cells[cid].get("orth_neighbors", [])
+		for nid_v in orth:
+			var nid := int(nid_v)
+			if next_d < water_dist[nid]:
+				water_dist[nid] = next_d
+				queue.append(nid)
+
+	for i in n_cells:
+		var c: Dictionary = _cells[i]
+		var d: Vector3 = c["dir"]
+		var elev: int = c["elev"]
+		var tile: int = c["tile"]
+		var is_water: bool = bool(c["is_water"])
+		var wd := mini(10, water_dist[i])
+		var water_access := 1.0 if is_water else clampf(1.0 - float(wd) / 7.5, 0.05, 0.96)
+		var temp := clampf(1.0 - absf(d.y) * 0.56 - float(maxi(0, elev)) * 0.14, 0.14, 1.0)
+		var dry_noise := _fbm_sphere(d * 1.45 + Vector3(0.4, -0.3, 0.2))
+
+		var moisture := 0.55
+		if is_water:
+			moisture = 1.0
+		else:
+			moisture = clampf(water_access * 0.72 + (1.0 - temp) * 0.20 + dry_noise * 0.18 - temp * (1.0 - water_access) * 0.36, 0.06, 0.96)
+			# Protect the 3 starting primitive clearings so initial dawn pairs start in habitable green zones
+			var pole_dot := d.y
+			var c1_dot := d.dot(SPAWN_CLEARING_DIRS[1].normalized())
+			var c2_dot := d.dot(SPAWN_CLEARING_DIRS[2].normalized())
+			if pole_dot > 0.80 or c1_dot > 0.88 or c2_dot > 0.88:
+				moisture = maxf(moisture, 0.64)
+				water_access = maxf(water_access, 0.62)
+
+		c["water_dist"] = wd
+		c["water_access"] = water_access
+		c["temperature"] = temp
+		c["moisture"] = moisture
+		c["wetness"] = 0.0
+		_refresh_cell_derived(c)
+		# Visual sandy/rock coherence for arid inland desert & high peaks
+		if not is_water and int(c["biome"]) == Biome.ARID_DESERT and tile == Tile.GRASS_TOP:
+			c["tile"] = Tile.SAND
+
+
+func _classify_biome(c: Dictionary) -> int:
+	if bool(c["is_water"]):
+		return Biome.OCEAN
+	var elev: int = c["elev"]
+	var moist: float = float(c.get("moisture", 0.5))
+	var water_acc: float = float(c.get("water_access", 0.5))
+	var temp: float = float(c.get("temperature", 0.5))
+	if elev >= 2 or (elev >= 1 and temp < 0.38):
+		return Biome.HIGHLAND_ALPINE
+	if moist < 0.22:
+		return Biome.ARID_DESERT
+	if moist < 0.42:
+		return Biome.DRY_SAVANNA
+	if water_acc >= 0.72 and moist >= 0.68:
+		return Biome.LUSH_WETLAND
+	return Biome.TEMPERATE_GRASS
+
+
+func _refresh_cell_derived(c: Dictionary) -> void:
+	var biome := _classify_biome(c)
+	c["biome"] = biome
+	if bool(c["is_water"]):
+		c["fertility"] = 0.0
+		return
+	var moist: float = float(c.get("moisture", 0.5))
+	var water_acc: float = float(c.get("water_access", 0.5))
+	var tile: int = c["tile"]
+	var base_f := 0.42
+	if tile == Tile.GRASS_TOP:
+		base_f = 0.86 if int(c["elev"]) == 0 else 0.72
+	elif tile == Tile.SAND:
+		base_f = 0.24
+	elif tile == Tile.ROCK_MOSS:
+		base_f = 0.38
+	elif tile == Tile.STONE or tile == Tile.GRAVEL_STONE or tile == Tile.GRAVEL_DIRT:
+		base_f = 0.16
+	c["fertility"] = clampf(base_f * (0.45 + moist * 0.40 + water_acc * 0.22), 0.08, 1.0)
+
+
+func _init_moisture_texture() -> void:
+	_texel_cell_ids.resize(MOIST_TEX_W * MOIST_TEX_H)
+	for y in MOIST_TEX_H:
+		var v := (float(y) + 0.5) / float(MOIST_TEX_H)
+		var theta := (v - 0.5) * PI
+		var cos_t := cos(theta)
+		var sin_t := sin(theta)
+		for x in MOIST_TEX_W:
+			var u := (float(x) + 0.5) / float(MOIST_TEX_W)
+			var phi := (u - 0.5) * TAU
+			var dir := Vector3(cos_t * cos(phi), sin_t, cos_t * sin(phi)).normalized()
+			_texel_cell_ids[y * MOIST_TEX_W + x] = _find_cell_index(dir)
+
+	_moisture_img = Image.create(MOIST_TEX_W, MOIST_TEX_H, false, Image.FORMAT_RGBA8)
+	_moisture_dirty = true
+	flush_moisture_texture()
+	_moisture_tex = ImageTexture.create_from_image(_moisture_img)
+
+
+func flush_moisture_texture() -> void:
+	if not _moisture_dirty or _moisture_img == null or _texel_cell_ids.is_empty():
+		return
+	_moisture_dirty = false
+	for y in MOIST_TEX_H:
+		for x in MOIST_TEX_W:
+			var cid := _texel_cell_ids[y * MOIST_TEX_W + x]
+			var c: Dictionary = _cells[cid]
+			var m := clampf(float(c.get("moisture", 0.5)), 0.0, 1.0)
+			var w := clampf(float(c.get("wetness", 0.0)), 0.0, 1.0)
+			var t := clampf(float(c.get("temperature", 0.5)), 0.0, 1.0)
+			_moisture_img.set_pixel(x, y, Color(m, w, t, 1.0))
+	if _moisture_tex != null:
+		_moisture_tex.update(_moisture_img)
 
 
 func _build_nav_graph() -> void:
@@ -250,22 +451,28 @@ func _build_nav_graph() -> void:
 		var pos: Vector3 = c["dir"] * float(c["radius"])
 		_astar.add_point(c["id"], pos, 1.0)
 
-	# Connect neighbors across all 6 faces whenever height diff <= 1 step
+	# Connect 4 orthogonal edge neighbors & valid in-face diagonals in O(N) whenever |de| <= 1
 	for i in _cells.size():
 		if not _astar.has_point(i):
 			continue
 		var c_a: Dictionary = _cells[i]
-		var d_a: Vector3 = c_a["dir"]
 		var elev_a: int = c_a["elev"]
-		for j in range(i + 1, _cells.size()):
-			if not _astar.has_point(j):
-				continue
-			var c_b: Dictionary = _cells[j]
-			var dot_val: float = d_a.dot(c_b["dir"])
-			if dot_val > 0.976:
-				var de: int = absi(elev_a - int(c_b["elev"]))
-				if de <= 1:
+		var orth: Array = c_a.get("orth_neighbors", [])
+		for nid_v in orth:
+			var j := int(nid_v)
+			if j > i and _astar.has_point(j):
+				if absi(elev_a - int(_cells[j]["elev"])) <= 1:
 					_astar.connect_points(i, j, true)
+		var f: int = c_a["face"]
+		var iu: int = c_a["iu"]
+		var iv: int = c_a["iv"]
+		for diag in [[1, 1], [-1, 1]]:
+			var nu: int = iu + int(diag[0])
+			var nv: int = iv + int(diag[1])
+			if nu >= 0 and nu < FACE_RES and nv >= 0 and nv < FACE_RES:
+				var j2 := _cell_idx(f, nu, nv)
+				if j2 > i and _astar.has_point(j2) and absi(elev_a - int(_cells[j2]["elev"])) <= 1:
+					_astar.connect_points(i, j2, true)
 
 
 func find_path(from_world: Vector3, to_world: Vector3) -> PackedVector3Array:
@@ -373,10 +580,10 @@ func _build_mesh_and_collider() -> void:
 				var p3 := d3 * r_top
 
 				# Approximate corner AO based on nearby higher cells
-				var ao0 := _corner_ao(d0, elev)
-				var ao1 := _corner_ao(d1, elev)
-				var ao2 := _corner_ao(d2, elev)
-				var ao3 := _corner_ao(d3, elev)
+				var ao0 := _corner_ao(cid, d0, elev)
+				var ao1 := _corner_ao(cid, d1, elev)
+				var ao2 := _corner_ao(cid, d2, elev)
+				var ao3 := _corner_ao(cid, d3, elev)
 
 				_emit_oriented_quad(
 					st, p0, p1, p2, p3, c["dir"], _tile_uv_rect(tile),
@@ -437,6 +644,9 @@ func _build_mesh_and_collider() -> void:
 	planet_material = ShaderMaterial.new()
 	planet_material.shader = SHADER_PLANET_VOXEL
 	planet_material.set_shader_parameter("atlas_tex", _build_atlas_texture())
+	if _moisture_tex != null:
+		planet_material.set_shader_parameter("moisture_map", _moisture_tex)
+		planet_material.set_shader_parameter("use_moisture_map", true)
 	_mesh_instance.material_override = planet_material
 	add_child(_mesh_instance)
 
@@ -456,26 +666,30 @@ func _neighbor_across_edge(f: int, iu: int, iv: int, du: int, dv: int, ea: Vecto
 	var edge_mid := ((ea + eb) * 0.5).normalized()
 	var c_dir: Vector3 = _cells[_cell_idx(f, iu, iv)]["dir"]
 	var outward := (edge_mid - c_dir).normalized()
-	var probe := (edge_mid + outward * 0.08).normalized()
-	var best_id := -1
-	var best_dot := -2.0
-	for i in _cells.size():
-		if _cells[i]["face"] == f:
-			continue
-		var d: float = probe.dot(_cells[i]["dir"])
-		if d > best_dot:
-			best_dot = d
-			best_id = i
-	return best_id
+	var probe := (edge_mid + outward * 0.06).normalized()
+	return _find_cell_index(probe, f)
 
 
-func _corner_ao(corner_dir: Vector3, elev: int) -> float:
+func _corner_ao(cid: int, corner_dir: Vector3, elev: int) -> float:
 	var higher_cnt := 0
-	for c in _cells:
-		if int(c["elev"]) > elev and corner_dir.dot(c["dir"]) > 0.988:
+	var checked: Dictionary = {}
+	var queue: Array[int] = [cid]
+	for nid_v in _cells[cid].get("orth_neighbors", []):
+		queue.append(int(nid_v))
+	var idx_q := 0
+	while idx_q < queue.size() and higher_cnt < 3:
+		var cur := queue[idx_q]
+		idx_q += 1
+		if checked.has(cur):
+			continue
+		checked[cur] = true
+		var c: Dictionary = _cells[cur]
+		if int(c["elev"]) > elev and corner_dir.dot(c["dir"]) > 0.990:
 			higher_cnt += 1
-			if higher_cnt >= 3:
-				break
+		if idx_q <= 5:
+			for n2_v in c.get("orth_neighbors", []):
+				if not checked.has(int(n2_v)):
+					queue.append(int(n2_v))
 	if higher_cnt >= 3:
 		return 0.45
 	if higher_cnt == 2:
@@ -551,30 +765,42 @@ func get_cells() -> Array[Dictionary]:
 	return _cells
 
 
+func get_cell_index(dir: Vector3) -> int:
+	return _find_cell_index(dir)
+
+
+func get_biome_at_dir(dir: Vector3) -> int:
+	var idx := _find_cell_index(dir)
+	return int(_cells[idx].get("biome", Biome.TEMPERATE_GRASS))
+
+
+func get_biome_name(biome_id: int) -> String:
+	return str(BIOME_NAMES.get(biome_id, "Temperate Grass"))
+
+
+func modify_cell_moisture(cell_idx: int, moisture_delta: float, wetness_delta: float = 0.0) -> void:
+	if cell_idx < 0 or cell_idx >= _cells.size():
+		return
+	var c: Dictionary = _cells[cell_idx]
+	if bool(c["is_water"]):
+		return
+	var prev_m: float = float(c.get("moisture", 0.5))
+	var prev_w: float = float(c.get("wetness", 0.0))
+	var floor_m := clampf(float(c.get("water_access", 0.05)) * 0.48, 0.05, 0.88)
+	var new_m := clampf(prev_m + moisture_delta, floor_m, 1.0)
+	var new_w := clampf(prev_w + wetness_delta, 0.0, 1.0)
+	if absf(new_m - prev_m) > 0.002 or absf(new_w - prev_w) > 0.002:
+		c["moisture"] = new_m
+		c["wetness"] = new_w
+		_refresh_cell_derived(c)
+		_moisture_dirty = true
+
+
 func get_cell_info(dir: Vector3) -> Dictionary:
 	var idx := _find_cell_index(dir)
 	var c: Dictionary = _cells[idx]
-	var tile: int = c["tile"]
-	var fertility := 0.35
-	var moisture := 0.45
-	if bool(c["is_water"]):
-		fertility = 0.0
-		moisture = 1.0
-	elif tile == Tile.GRASS_TOP:
-		fertility = 0.86 if int(c["elev"]) == 0 else 0.74
-		moisture = 0.78 if int(c["elev"]) == 0 else 0.62
-	elif tile == Tile.SAND:
-		fertility = 0.28
-		moisture = 0.85
-	elif tile == Tile.ROCK_MOSS:
-		fertility = 0.40
-		moisture = 0.50
-	elif tile == Tile.STONE or tile == Tile.GRAVEL_STONE or tile == Tile.GRAVEL_DIRT:
-		fertility = 0.18
-		moisture = 0.30
 	var out := c.duplicate()
-	out["fertility"] = fertility
-	out["moisture"] = moisture
+	out["biome_name"] = get_biome_name(int(c.get("biome", Biome.TEMPERATE_GRASS)))
 	return out
 
 

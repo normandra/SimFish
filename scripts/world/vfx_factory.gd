@@ -128,7 +128,7 @@ static func create_fireflies(parent: Node3D) -> CPUParticles3D:
 	fireflies.randomness = 0.6
 	fireflies.local_coords = false
 	fireflies.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	fireflies.emission_sphere_radius = 16.2
+	fireflies.emission_sphere_radius = PlanetTerrain.BASE_RADIUS + 1.2
 	fireflies.direction = Vector3(0, 1, 0)
 	fireflies.spread = 180.0
 	fireflies.gravity = Vector3.ZERO

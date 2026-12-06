@@ -38,11 +38,12 @@ Knowledge spreads organically from human to human instead of globally:
 - **Copper** and **Iron** veins require `deep_mining`; depleting a surface Granite Outcrop once `deep_mining` is unlocked uncovers an **Uncovered Copper Seam** beneath it (`strata_depth += 1`).
 - Villagers run `MineResourceAction -> DeliverMineralAction` to supply `stone_stock` and `ore_stock` for construction.
 
-## Realistic Tree & Berry Lifecycle (`tree_entity.gd`, `bush_entity.gd`)
+## Extended Tree, Flora Hydration & Weather Lifecycle (`tree_entity.gd`, `bush_entity.gd`, `weather_system.gd`)
 
-- Every tree tracks `species` (`Oak`, `Pine`, `Wildwood`), `age_days`, `stage` (`SEED` Sprout -> `SAPLING` -> `MATURE` -> `ANCIENT` -> decaying `STUMP`), `soil_fertility`, `moisture`, `generation`, and `seeds_dropped`.
-- Mature & Ancient trees disperse natural `SEED` `TreeEntity` sprouts (`generation + 1`) onto nearby fertile, unblocked soil; felling a mature tree turns it into a decomposing `STUMP` and drops 1–2 seeds.
-- Berry bushes track discrete fruit counts (`0..4`), `age_days`, and continuous regrowth scaled by soil fertility.
+- Every tree tracks `species` (`Oak`, `Pine`, `Wildwood`), `age_days`, `stage` (`SEED` Sprout -> `SAPLING` -> `MATURE` -> `ANCIENT` -> decaying `STUMP`), `hydration` (`0..100`), `hydration_state` (`THRIVING` -> `PARCHED` -> `WITHERED` -> `DEAD_SNAG`), `biome_name`, `generation`, and `seeds_dropped`.
+- Drifting spherical storm fronts (`WeatherSystem`) rain onto terrain cells to raise live `moisture` & `wetness`, while direct sunlight gradually evaporates unprotected dry zones.
+- Drought transitions shift foliage colors toward parched amber/brown, slow or halt berry regrowth and seed dispersal (`0.35x` when `PARCHED`, `0.0x` when `WITHERED`), and log `"Parched by drought"` / `"Revived by rain"` / `"Dried up into dead snag"` in `InspectableEntity` History (`DEAD_SNAG` trees remain choppable for `1` dry wood log).
+- Seeds refuse germination in `Arid Desert` terrain (`Biome.ARID_DESERT` / `moisture < 0.25`), while berry bushes (`BushEntity`) similarly track `hydration`, `hydration_state`, and drought-paused fruiting.
 
 ## Emergent Relationships, Reproduction, Weapons & Scarcity Stealing
 

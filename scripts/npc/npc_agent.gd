@@ -614,8 +614,15 @@ func _tick_needs(sim_dt: float) -> void:
 			near_lit_fire = true
 			warmth = minf(100.0, warmth + 6.5 * sim_dt)
 
+	var rain_chill := 0.0
+	if _world != null and _world.has_method("get_weather_at"):
+		var w_info: Dictionary = _world.get_weather_at(global_position)
+		var rain_i: float = float(w_info.get("rain_intensity", 0.0))
+		if rain_i > 0.25 and not near_lit_fire:
+			rain_chill = 0.65 * rain_i
+
 	if not near_lit_fire:
-		warmth = maxf(0.0, warmth - 1.10 * night_mult * sim_dt)
+		warmth = maxf(0.0, warmth - (1.10 * night_mult + rain_chill) * sim_dt)
 
 	social = maxf(0.0, social - 0.85 * sim_dt)
 

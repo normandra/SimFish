@@ -2,8 +2,8 @@ class_name VillageLighting
 extends Node3D
 ## Dynamic planetary lighting driven by an actual 3D orbiting Sun, real terminator geometry, and 4096px orthogonal shadows.
 
-const ORBIT_RADIUS: float = 96.0
-const SUN_RADIUS: float = 6.5
+const ORBIT_RADIUS: float = 136.0
+const SUN_RADIUS: float = 8.5
 const ORBIT_PERIOD_SECONDS: float = 120.0
 const ORBIT_AXIS_U: Vector3 = Vector3(1.0, 0.0, 0.0)
 const ORBIT_AXIS_V: Vector3 = Vector3(0.0, 0.924909, 0.380188) # Vector3(0.0, 0.925, 0.38).normalized()
@@ -88,8 +88,8 @@ func _setup_lights() -> void:
 	_sun_light.light_angular_distance = 1.6
 	_sun_light.shadow_enabled = true
 	_sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	_sun_light.directional_shadow_max_distance = 38.0
-	_sun_light.directional_shadow_pancake_size = 22.0
+	_sun_light.directional_shadow_max_distance = 52.0
+	_sun_light.directional_shadow_pancake_size = 32.0
 	_sun_light.directional_shadow_fade_start = 0.90
 	_sun_light.shadow_bias = 0.022
 	_sun_light.shadow_normal_bias = 0.42
@@ -137,8 +137,8 @@ func _setup_solar_system() -> void:
 	var corona := MeshInstance3D.new()
 	corona.name = "SunCorona"
 	var corona_sphere := SphereMesh.new()
-	corona_sphere.radius = 12.2
-	corona_sphere.height = 24.4
+	corona_sphere.radius = 16.0
+	corona_sphere.height = 32.0
 	corona_sphere.radial_segments = 40
 	corona_sphere.rings = 20
 	corona.mesh = corona_sphere
@@ -186,8 +186,8 @@ func _setup_atmosphere_halo() -> void:
 	var halo := MeshInstance3D.new()
 	halo.name = "PlanetAtmosphereHalo"
 	var sphere := SphereMesh.new()
-	sphere.radius = 18.2
-	sphere.height = 36.4
+	sphere.radius = 27.6
+	sphere.height = 55.2
 	sphere.radial_segments = 64
 	sphere.rings = 32
 	halo.mesh = sphere
@@ -222,8 +222,8 @@ func register_cloud_material(_mat: ShaderMaterial) -> void:
 
 func set_camera_distance(cam_dist: float) -> void:
 	if is_instance_valid(_sun_light):
-		var zoom_t := clampf((cam_dist - 21.5) / 20.0, 0.0, 1.0)
-		_sun_light.directional_shadow_max_distance = clampf(cam_dist + lerpf(7.5, 16.5, zoom_t), 28.0, 96.0)
+		var zoom_t := clampf((cam_dist - 31.5) / 36.0, 0.0, 1.0)
+		_sun_light.directional_shadow_max_distance = clampf(cam_dist + lerpf(10.0, 24.0, zoom_t), 40.0, 142.0)
 
 
 func bind_campfire(campfire_node: Node3D) -> void:

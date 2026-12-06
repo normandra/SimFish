@@ -25,6 +25,7 @@ func _run_all() -> void:
 	await _test_live_planet_and_drag()
 	await _test_tribes_relationships_weapons_and_stealing()
 	await _test_local_knowledge_research_and_teaching()
+	await _test_planet_biomes_weather_and_flora_hydration()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -122,7 +123,7 @@ func _test_camera_solar_and_shadows() -> void:
 
 	var cam: RtsCamera = main.rts_camera
 	_assert(cam.global_position.distance_to(Vector3.ZERO) < 0.001, "RtsCamera must pivot on planet center")
-	for z in [RtsCamera.MIN_ZOOM, 33.5, RtsCamera.MAX_ZOOM]:
+	for z in [RtsCamera.MIN_ZOOM, 46.5, RtsCamera.MAX_ZOOM]:
 		cam.set_overview_zoom(z)
 		await process_frame
 		_assert(is_zero_approx(cam.camera.position.x) and is_zero_approx(cam.camera.position.y), "Camera offset non-zero at zoom %.1f" % z)
@@ -173,7 +174,7 @@ func _test_dawn_start_and_progression() -> void:
 	var lighting: VillageLighting = world.lighting
 
 	# Assert true ultra-minimalist Dawn Era start with 3 distanced primitive pairs (6 people total)
-	_assert(PlanetTerrain.BASE_RADIUS == 15.0 and PlanetTerrain.FACE_RES == 14, "Expected enlarged planet (R=15.0, FACE_RES=14)")
+	_assert(PlanetTerrain.BASE_RADIUS == 24.0 and PlanetTerrain.FACE_RES == 20, "Expected enlarged planet (R=24.0, FACE_RES=20)")
 	_assert(world.npcs.size() == 6, "Expected 6 primitive people (3 distanced pairs) at start, got %d" % world.npcs.size())
 	var pair_0_dist: float = world.npcs[0].global_position.distance_to(world.npcs[1].global_position)
 	var pair_0_2_dist: float = world.npcs[0].global_position.distance_to(world.npcs[2].global_position)
@@ -333,6 +334,78 @@ func _test_live_planet_and_drag() -> void:
 	main.queue_free()
 	await process_frame
 	print("[OK] Enlarged PlanetTerrain, cross-clearing A*, radial Jolt drag-drop, and 6-primitive start verified")
+
+
+func _test_planet_biomes_weather_and_flora_hydration() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var terrain: PlanetTerrain = world.planet_terrain
+	var weather: WeatherSystem = world.weather
+
+	# 1. Enlarged hydrology grid & distinct water-driven biomes
+	var cells := terrain.get_cells()
+	_assert(cells.size() == 2400, "Expected 6 * 20 * 20 = 2400 cells, got %d" % cells.size())
+	var seen_biomes: Dictionary = {}
+	var dry_idx := -1
+	for c in cells:
+		var b_id := int(c.get("biome", -1))
+		seen_biomes[b_id] = true
+		if dry_idx == -1 and (b_id == PlanetTerrain.Biome.ARID_DESERT or b_id == PlanetTerrain.Biome.DRY_SAVANNA) and not bool(c["is_water"]):
+			dry_idx = int(c["id"])
+	_assert(seen_biomes.has(PlanetTerrain.Biome.OCEAN) and seen_biomes.has(PlanetTerrain.Biome.TEMPERATE_GRASS), "Missing core Ocean/Temperate biomes")
+	_assert(seen_biomes.size() >= 4 and dry_idx != -1, "Expected >= 4 water-driven biomes including dry inland savanna/desert, got %s" % str(seen_biomes.keys()))
+
+	# 2. Dynamic WeatherSystem rain hydration & sunlit evaporation
+	var dry_dir: Vector3 = cells[dry_idx]["dir"]
+	var m_before: float = float(cells[dry_idx]["moisture"])
+	weather.force_storm_at(dry_dir, 0)
+	var w_storm := weather.get_weather_at(dry_dir * PlanetTerrain.BASE_RADIUS)
+	_assert(w_storm["kind"] == "Storm" and float(w_storm["rain_intensity"]) > 0.6, "Forced storm should report active Storm weather: %s" % str(w_storm))
+	weather._apply_hydrology_tick(2.5, terrain, dry_dir)
+	var m_rained: float = float(cells[dry_idx]["moisture"])
+	var w_rained: float = float(cells[dry_idx]["wetness"])
+	_assert(m_rained > m_before + 0.08 and w_rained > 0.25, "Storm rain failed to hydrate terrain cell (before=%.2f after=%.2f wet=%.2f)" % [m_before, m_rained, w_rained])
+
+	weather.force_storm_at(-dry_dir, 0)
+	weather._apply_hydrology_tick(6.0, terrain, dry_dir)
+	var m_evap: float = float(cells[dry_idx]["moisture"])
+	_assert(m_evap < m_rained, "Sunlight should gradually evaporate surface moisture when storm passes")
+
+	# 3. Extended Tree & Bush hydration lifecycle: Thriving -> Parched -> Withered -> Dead Snag + Rain Revival
+	var drought_tree := TreeEntity.new()
+	world._props_root.add_child(drought_tree)
+	var dry_pos := dry_dir * PlanetTerrain.BASE_RADIUS
+	drought_tree.global_position = dry_pos
+	drought_tree.setup_tree(999, "Oak", TreeEntity.Stage.MATURE, 0.5, 0.10, 1, world, 2.7)
+	cells[dry_idx]["moisture"] = 0.04
+	cells[dry_idx]["water_access"] = 0.04
+	weather.force_storm_at(-dry_dir, 0)
+	for _k in 24:
+		drought_tree.step_ecology(1.5, world, 1.0)
+	_assert(drought_tree.hydration_state == TreeEntity.HydrationState.DEAD_SNAG, "Oak on arid dry ground should transition to DEAD_SNAG, got %d (hyd=%.1f)" % [drought_tree.hydration_state, drought_tree.hydration])
+	_assert(drought_tree.is_harvestable(null) and drought_tree.get_wood_yield() == 1, "DEAD_SNAG must remain choppable for 1 dry log")
+	var dt_hist := "\n".join(drought_tree.get_history_entries(10))
+	_assert("Parched" in dt_hist and "Dried up" in dt_hist, "Tree history must log drought progression: %s" % dt_hist)
+
+	# Rain revival before death on a Parched Bush
+	var camp_bush: BushEntity = world.bushes[0]
+	camp_bush.hydration = 28.0
+	camp_bush.step_ecology(0.5, 1.0, world)
+	_assert(camp_bush.hydration_state == BushEntity.HydrationState.PARCHED, "Low-hydration bush should enter PARCHED")
+	weather.force_storm_at(camp_bush.global_position.normalized(), 0)
+	for _k2 in 12:
+		camp_bush.step_ecology(1.0, 1.0, world)
+	_assert(camp_bush.hydration_state == BushEntity.HydrationState.THRIVING, "Rain should revive PARCHED bush back to THRIVING (hyd=%.1f)" % camp_bush.hydration)
+	_assert("Revived by rain" in "\n".join(camp_bush.get_history_entries(10)), "Bush history should record rain revival")
+	_assert(not str(camp_bush.get_inspect_data()["subtitle"]).is_empty() and not str(drought_tree.get_inspect_data()["subtitle"]).is_empty(), "Flora inspect data missing biome/hydration subtitle")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Enlarged planet biomes, dynamic rain/evaporation weather, & flora drought/revival verified")
 
 
 func _test_tribes_relationships_weapons_and_stealing() -> void:

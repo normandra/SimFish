@@ -73,7 +73,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 		"req_tech": "stone_tools",
 		"wood": 2, "stone": 1, "ore": 0,
 		"max_count": 1,
-		"plots": [Vector3(0.24, 0.96, -0.12)],
+		"plots": [Vector3(0.17, 0.98, -0.09)],
 		"yaw": -40.0,
 		"desc": "Stores food, wood, stone & ore",
 	},
@@ -83,7 +83,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 		"req_tech": "stone_tools",
 		"wood": 2, "stone": 1, "ore": 0,
 		"max_count": 2,
-		"plots": [Vector3(-0.34, 0.92, -0.34), Vector3(-0.34, 0.92, 0.34)],
+		"plots": [Vector3(-0.23, 0.94, -0.23), Vector3(-0.23, 0.94, 0.23)],
 		"yaw": 90.0,
 		"desc": "Adds camp beds & attracts a villager",
 	},
@@ -93,7 +93,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 		"req_tech": "timber_framing",
 		"wood": 4, "stone": 2, "ore": 0,
 		"max_count": 2,
-		"plots": [Vector3(-0.41, 0.89, -0.20), Vector3(-0.41, 0.89, 0.20)],
+		"plots": [Vector3(-0.27, 0.95, -0.14), Vector3(-0.27, 0.95, 0.14)],
 		"yaw": 0.0,
 		"desc": "Warm dwelling, hearth windows & villager",
 	},
@@ -103,7 +103,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 		"req_tech": "hearth_baking",
 		"wood": 4, "stone": 2, "ore": 0,
 		"max_count": 1,
-		"plots": [Vector3(0.38, 0.91, -0.18)],
+		"plots": [Vector3(0.25, 0.96, -0.12)],
 		"yaw": 0.0,
 		"desc": "Bakes bread & expands food pantry",
 	},
@@ -113,7 +113,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 		"req_tech": "metallurgy",
 		"wood": 3, "stone": 3, "ore": 2,
 		"max_count": 1,
-		"plots": [Vector3(0.38, 0.91, 0.20)],
+		"plots": [Vector3(0.25, 0.96, 0.14)],
 		"yaw": 0.0,
 		"desc": "Smelts iron & speeds all tools",
 	},
@@ -121,6 +121,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 
 var planet_terrain: PlanetTerrain
 var lighting: VillageLighting
+var weather: WeatherSystem
 var tech_tree: TechTree = TechTree.new()
 var npcs: Array = []
 
@@ -167,6 +168,11 @@ func _ready() -> void:
 	lighting.name = "VillageLighting"
 	add_child(lighting)
 	lighting.bind_fireflies(_vfx_root)
+
+	weather = WeatherSystem.new()
+	weather.name = "WeatherSystem"
+	add_child(weather)
+	weather.setup_weather(planet_terrain)
 
 	tech_tree.tech_unlocked.connect(_on_tech_unlocked)
 
@@ -232,6 +238,18 @@ func _place_on_planet(node: Node3D, dir: Vector3, yaw_deg: float = 0.0) -> Vecto
 	return pt
 
 
+func get_weather_at(world_pos: Vector3) -> Dictionary:
+	if weather != null:
+		return weather.get_weather_at(world_pos)
+	return {"kind": "Clear", "rain_intensity": 0.0, "wind": 0.15}
+
+
+func get_biome_at(world_pos: Vector3) -> String:
+	if planet_terrain != null:
+		return planet_terrain.get_biome_name(planet_terrain.get_biome_at_dir(world_pos))
+	return "Temperate Grass"
+
+
 func step(delta: float, sim_scale: float) -> void:
 	lighting.time_scale = sim_scale
 	lighting.set_campfire_fuel(campfire_fuel)
@@ -241,6 +259,8 @@ func step(delta: float, sim_scale: float) -> void:
 		return
 
 	var sim_dt := delta * sim_scale
+	if weather != null:
+		weather.step(sim_dt, planet_terrain, lighting.get_sun_direction())
 	if is_instance_valid(_cloud_ring):
 		_cloud_ring.rotate_y(0.036 * sim_dt)
 
@@ -272,8 +292,8 @@ func _on_tech_unlocked(_tech_id: String, _tech_data: Dictionary) -> void:
 func _init_wild_clearing() -> void:
 	# Zero pre-built structures, zero tools, zero fire, zero electricity
 	campfire_pos = get_surface_point(Vector3.UP)
-	research_pos = get_surface_point(Vector3(0.02, 0.98, -0.16))
-	stockpile_pos = get_surface_point(Vector3(0.24, 0.96, -0.12))
+	research_pos = get_surface_point(Vector3(0.02, 0.99, -0.11))
+	stockpile_pos = get_surface_point(Vector3(0.17, 0.98, -0.09))
 	pantry_pos = stockpile_pos
 	forge_pos = stockpile_pos
 
@@ -756,24 +776,24 @@ func _spawn_tree(dir: Vector3, species: String, stage: int, generation: int, bas
 
 func _build_ecological_forest_and_berries() -> void:
 	var forest_defs := [
-		{"dir": Vector3(-0.20, 0.85, -0.52), "species": "Oak", "stage": TreeEntity.Stage.MATURE, "scale": 2.85},
-		{"dir": Vector3(0.12, 0.84, -0.54), "species": "Pine", "stage": TreeEntity.Stage.ANCIENT, "scale": 3.05},
-		{"dir": Vector3(0.40, 0.80, -0.46), "species": "Wildwood", "stage": TreeEntity.Stage.MATURE, "scale": 2.75},
-		{"dir": Vector3(0.56, 0.80, -0.22), "species": "Oak", "stage": TreeEntity.Stage.MATURE, "scale": 2.95},
-		{"dir": Vector3(0.58, 0.82, 0.04), "species": "Pine", "stage": TreeEntity.Stage.ANCIENT, "scale": 3.10},
-		{"dir": Vector3(-0.04, 0.82, -0.60), "species": "Pine", "stage": TreeEntity.Stage.SAPLING, "scale": 2.75},
-		{"dir": Vector3(0.28, 0.82, -0.56), "species": "Oak", "stage": TreeEntity.Stage.SAPLING, "scale": 2.80},
-		{"dir": Vector3(0.50, 0.78, -0.36), "species": "Wildwood", "stage": TreeEntity.Stage.SEED, "scale": 2.70},
+		{"dir": Vector3(-0.15, 0.91, -0.39), "species": "Oak", "stage": TreeEntity.Stage.MATURE, "scale": 2.85},
+		{"dir": Vector3(0.09, 0.90, -0.42), "species": "Pine", "stage": TreeEntity.Stage.ANCIENT, "scale": 3.05},
+		{"dir": Vector3(0.30, 0.88, -0.36), "species": "Wildwood", "stage": TreeEntity.Stage.MATURE, "scale": 2.75},
+		{"dir": Vector3(0.42, 0.89, -0.16), "species": "Oak", "stage": TreeEntity.Stage.MATURE, "scale": 2.95},
+		{"dir": Vector3(0.43, 0.90, 0.03), "species": "Pine", "stage": TreeEntity.Stage.ANCIENT, "scale": 3.10},
+		{"dir": Vector3(-0.03, 0.89, -0.45), "species": "Pine", "stage": TreeEntity.Stage.SAPLING, "scale": 2.75},
+		{"dir": Vector3(0.22, 0.89, -0.42), "species": "Oak", "stage": TreeEntity.Stage.SAPLING, "scale": 2.80},
+		{"dir": Vector3(0.38, 0.87, -0.28), "species": "Wildwood", "stage": TreeEntity.Stage.SEED, "scale": 2.70},
 	]
 	for fd in forest_defs:
 		_spawn_tree(fd["dir"], fd["species"], int(fd["stage"]), 1, float(fd["scale"]))
 
 	var bush_dirs := [
-		Vector3(0.42, 0.83, 0.37),
-		Vector3(0.54, 0.76, 0.38),
-		Vector3(0.32, 0.83, 0.47),
-		Vector3(0.18, 0.84, 0.50),
-		Vector3(0.42, 0.76, 0.52),
+		Vector3(0.30, 0.91, 0.27),
+		Vector3(0.38, 0.88, 0.28),
+		Vector3(0.23, 0.92, 0.34),
+		Vector3(0.14, 0.92, 0.36),
+		Vector3(0.31, 0.87, 0.38),
 	]
 	for idx in bush_dirs.size():
 		var b := BushEntity.new()
@@ -833,7 +853,9 @@ func _is_valid_seed_spot(world_pt: Vector3) -> bool:
 	var ci := planet_terrain.get_cell_info(d)
 	if bool(ci["is_water"]) or bool(ci["blocked"]):
 		return false
-	if float(ci["fertility"]) < 0.45:
+	if int(ci.get("biome", PlanetTerrain.Biome.TEMPERATE_GRASS)) == PlanetTerrain.Biome.ARID_DESERT:
+		return false
+	if float(ci["fertility"]) < 0.38 or float(ci.get("moisture", 0.5)) < 0.25:
 		return false
 	# Protect all 3 spawn clearings from wild tree encroachment
 	for c_dir in PlanetTerrain.SPAWN_CLEARING_DIRS:
@@ -869,8 +891,8 @@ func plant_seed_near_village() -> TreeEntity:
 		return null
 	for _attempt in 18:
 		var ang := randf_range(-PI * 0.85, PI * 0.25)
-		var r_rad := randf_range(0.46, 0.72)
-		var cand_dir := Vector3(cos(ang) * r_rad, 0.82, sin(ang) * r_rad).normalized()
+		var r_rad := randf_range(0.32, 0.50)
+		var cand_dir := Vector3(cos(ang) * r_rad, 0.88, sin(ang) * r_rad).normalized()
 		var surf_pt := get_surface_point(cand_dir)
 		if _is_valid_seed_spot(surf_pt):
 			var sp: String = ["Oak", "Pine", "Wildwood"][_next_tree_id % 3]
@@ -888,13 +910,13 @@ func remove_decayed_tree(t: TreeEntity) -> void:
 
 func _build_geological_mines() -> void:
 	var mine_specs := [
-		{"dir": Vector3(-0.56, 0.82, -0.14), "kind": MineNode.Kind.STONE, "name": "West Granite Outcrop", "depth": 1, "amt": 6},
-		{"dir": Vector3(-0.50, 0.84, 0.04), "kind": MineNode.Kind.STONE, "name": "Camp Limestone Vein", "depth": 1, "amt": 6},
-		{"dir": Vector3(-0.22, 0.84, -0.58), "kind": MineNode.Kind.STONE, "name": "North Ridge Granite", "depth": 2, "amt": 6},
-		{"dir": Vector3(-0.62, 0.72, -0.34), "kind": MineNode.Kind.COPPER, "name": "Western Copper Seam", "depth": 4, "amt": 5},
-		{"dir": Vector3(0.62, 0.72, -0.26), "kind": MineNode.Kind.COPPER, "name": "Eastern Copper Lode", "depth": 5, "amt": 5},
-		{"dir": Vector3(-0.44, 0.62, -0.66), "kind": MineNode.Kind.IRON, "name": "Deep Iron Vein", "depth": 8, "amt": 6},
-		{"dir": Vector3(0.42, 0.56, -0.71), "kind": MineNode.Kind.IRON, "name": "Highland Iron Seam", "depth": 9, "amt": 6},
+		{"dir": Vector3(-0.40, 0.91, -0.10), "kind": MineNode.Kind.STONE, "name": "West Granite Outcrop", "depth": 1, "amt": 6},
+		{"dir": Vector3(-0.36, 0.93, 0.03), "kind": MineNode.Kind.STONE, "name": "Camp Limestone Vein", "depth": 1, "amt": 6},
+		{"dir": Vector3(-0.16, 0.90, -0.41), "kind": MineNode.Kind.STONE, "name": "North Ridge Granite", "depth": 2, "amt": 6},
+		{"dir": Vector3(-0.46, 0.84, -0.26), "kind": MineNode.Kind.COPPER, "name": "Western Copper Seam", "depth": 4, "amt": 5},
+		{"dir": Vector3(0.46, 0.84, -0.20), "kind": MineNode.Kind.COPPER, "name": "Eastern Copper Lode", "depth": 5, "amt": 5},
+		{"dir": Vector3(-0.34, 0.74, -0.58), "kind": MineNode.Kind.IRON, "name": "Deep Iron Vein", "depth": 8, "amt": 6},
+		{"dir": Vector3(0.32, 0.70, -0.63), "kind": MineNode.Kind.IRON, "name": "Highland Iron Seam", "depth": 9, "amt": 6},
 	]
 	for idx in mine_specs.size():
 		var ms: Dictionary = mine_specs[idx]
@@ -928,14 +950,28 @@ func _build_geological_mines() -> void:
 func _build_far_planet_scenery() -> void:
 	var cells := planet_terrain.get_cells()
 	var placed := 0
-	for i in range(0, cells.size(), 21):
+	for i in range(0, cells.size(), 28):
 		var c: Dictionary = cells[i]
 		var d: Vector3 = c["dir"]
-		if c["is_water"] or c["blocked"] or d.y > 0.58:
+		if c["is_water"] or c["blocked"] or d.y > 0.78:
+			continue
+		if d.dot(PlanetTerrain.SPAWN_CLEARING_DIRS[1].normalized()) > 0.90 or d.dot(PlanetTerrain.SPAWN_CLEARING_DIRS[2].normalized()) > 0.90:
 			continue
 		var tile: int = c["tile"]
+		var biome: int = int(c.get("biome", PlanetTerrain.Biome.TEMPERATE_GRASS))
+		if biome == PlanetTerrain.Biome.ARID_DESERT:
+			if placed % 4 == 0:
+				var r_dry: Node3D = SCENE_ROCK_SA.instantiate()
+				_props_root.add_child(r_dry)
+				_place_on_planet(r_dry, d, float((i * 71) % 360))
+				r_dry.scale = r_dry.scale * 2.1
+				apply_stylized_materials(r_dry, Color(0.74, 0.62, 0.44))
+				placed += 1
+			continue
 		if tile == PlanetTerrain.Tile.GRASS_TOP:
-			var sp: String = "Pine" if (placed % 3 != 0) else "Oak"
+			var sp := "Pine"
+			if biome == PlanetTerrain.Biome.LUSH_WETLAND or biome == PlanetTerrain.Biome.TEMPERATE_GRASS:
+				sp = "Pine" if (placed % 3 == 0) else ("Oak" if placed % 2 == 0 else "Wildwood")
 			var stg := TreeEntity.Stage.ANCIENT if (placed % 4 == 0) else TreeEntity.Stage.MATURE
 			_spawn_tree(d, sp, stg, 1, 2.6 + float(placed % 3) * 0.30)
 			placed += 1
@@ -952,7 +988,7 @@ func _build_decorations() -> void:
 	# Wild nature only (zero pre-built lanterns, electricity, benches, hedges, or fences)
 	for idx in 6:
 		var angle := float(idx) * TAU / 6.0 + 0.4
-		var dir := Vector3(cos(angle) * 0.46, 0.88, sin(angle) * 0.46)
+		var dir := Vector3(cos(angle) * 0.34, 0.94, sin(angle) * 0.34)
 		if is_water_at_dir(dir):
 			continue
 		var sc: PackedScene = SCENE_FLOWER_Y if idx % 3 == 0 else (SCENE_FLOWER_R if idx % 3 == 1 else SCENE_MUSHROOM)
@@ -972,17 +1008,18 @@ func _build_orbiting_clouds() -> void:
 	cloud_mat.shader = SHADER_CLOUDS
 
 	var puff_mesh := SphereMesh.new()
-	puff_mesh.radius = 0.85
-	puff_mesh.height = 1.15
+	puff_mesh.radius = 1.05
+	puff_mesh.height = 1.35
 	puff_mesh.radial_segments = 12
 	puff_mesh.rings = 8
 
-	for i in 10:
-		var ang := float(i) * TAU / 10.0
-		var lat := sin(float(i) * 1.7) * 0.42
-		var dir := Vector3(cos(ang) * cos(lat), sin(lat) + 0.25, sin(ang) * cos(lat)).normalized()
+	var cloud_alt: float = PlanetTerrain.BASE_RADIUS + 4.8
+	for i in 12:
+		var ang := float(i) * TAU / 12.0
+		var lat := sin(float(i) * 1.7) * 0.45
+		var dir := Vector3(cos(ang) * cos(lat), sin(lat) + 0.18, sin(ang) * cos(lat)).normalized()
 		var cloud := Node3D.new()
-		cloud.position = dir * 19.4
+		cloud.position = dir * cloud_alt
 		cloud.basis = get_surface_basis(dir, float(i) * 0.9)
 		_cloud_ring.add_child(cloud)
 

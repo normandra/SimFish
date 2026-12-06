@@ -70,7 +70,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _raycast_inspectable(screen_pos: Vector2) -> Node3D:
 	var cam := rts_camera.camera
 	var from := cam.project_ray_origin(screen_pos)
-	var to := from + cam.project_ray_normal(screen_pos) * 145.0
+	var to := from + cam.project_ray_normal(screen_pos) * 230.0
 	var space := get_world_3d().direct_space_state
 
 	# Layer 2: Villagers (priority)

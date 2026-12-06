@@ -95,3 +95,7 @@ sun_world_dir={
 "type": "vec3",
 "value": Vector3(-0.77, 0.59, 0.24)
 }
+weather_wind={
+"type": "float",
+"value": 0.15
+}

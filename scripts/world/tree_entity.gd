@@ -1,8 +1,9 @@
 class_name TreeEntity
 extends InspectableEntity
-## Ecological tree entity with Seed -> Sapling -> Mature -> Ancient -> Stump lifecycle & natural seed dispersal.
+## Ecological tree entity with Seed -> Sapling -> Mature -> Ancient -> Stump lifecycle, hydration states & seed dispersal.
 
 enum Stage { SEED, SAPLING, MATURE, ANCIENT, STUMP }
+enum HydrationState { THRIVING, PARCHED, WITHERED, DEAD_SNAG }
 
 const SCENE_OAK := preload("res://assets/kenney/nature-kit/tree_oak.glb")
 const SCENE_PINE := preload("res://assets/kenney/nature-kit/tree_pineDefaultA.glb")
@@ -21,11 +22,15 @@ var generation: int = 1
 var seeds_dropped: int = 0
 var seed_timer: float = 20.0
 var stump_decay: float = 34.0
+var hydration: float = 84.0
+var hydration_state: int = HydrationState.THRIVING
+var biome_name: String = "Temperate Grass"
 var claimed_by: Node = null
 var base_scale: float = 2.6
 
 var _visual_root: Node3D
 var _visual_stage: int = -1
+var _visual_hyd_state: int = -1
 
 
 func setup_tree(
@@ -70,8 +75,15 @@ func setup_tree(
 	add_child(_visual_root)
 
 	setup_pick_collider(0.75, 2.8, 1.85)
+	if p_world != null and p_world.get("planet_terrain") != null:
+		var ci: Dictionary = p_world.planet_terrain.get_cell_info(global_position)
+		biome_name = str(ci.get("biome_name", "Temperate Grass"))
+		var init_m: float = float(ci.get("moisture", moisture))
+		var init_w: float = float(ci.get("water_access", 0.6))
+		hydration = clampf((init_m * 0.7 + init_w * 0.3) * 105.0, 20.0, 100.0)
 	_rebuild_visual(p_world)
 	_sync_scale()
+	_apply_hydration_visual()
 	if stage == Stage.SEED:
 		record_history("Sprouted from seed (Gen %d)" % generation, p_world)
 	else:
@@ -107,6 +119,64 @@ func _rebuild_visual(world: Node) -> void:
 		_visual_root.add_child(mesh_inst)
 		if world != null and world.has_method("apply_foliage_wind"):
 			world.apply_foliage_wind(mesh_inst, tree_id)
+	_visual_hyd_state = -1
+	_apply_hydration_visual()
+
+
+func _water_need_factor() -> float:
+	if species == "Pine":
+		return 0.46
+	if species == "Wildwood":
+		return 0.62
+	return 0.72
+
+
+func _apply_hydration_visual() -> void:
+	if _visual_hyd_state == hydration_state or not is_instance_valid(_visual_root):
+		return
+	_visual_hyd_state = hydration_state
+	if stage == Stage.STUMP:
+		return
+	var target_tint := Color(0.22, 0.48, 0.18)
+	var has_override := false
+	match hydration_state:
+		HydrationState.THRIVING:
+			var pal := [
+				Color(0.22, 0.48, 0.18),
+				Color(0.16, 0.40, 0.20),
+				Color(0.28, 0.52, 0.19),
+				Color(0.20, 0.44, 0.16),
+			]
+			target_tint = pal[tree_id % pal.size()]
+			has_override = true
+		HydrationState.PARCHED:
+			target_tint = Color(0.56, 0.48, 0.20)
+			has_override = true
+		HydrationState.WITHERED:
+			target_tint = Color(0.46, 0.30, 0.16)
+			has_override = true
+		HydrationState.DEAD_SNAG:
+			target_tint = Color(0.38, 0.34, 0.30)
+			has_override = true
+	if not has_override:
+		return
+	var stack: Array[Node] = [_visual_root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			var m_cnt := mi.mesh.get_surface_count() if mi.mesh != null else 0
+			for si in m_cnt:
+				var mat := mi.get_surface_override_material(si)
+				if mat is ShaderMaterial:
+					var sm := mat as ShaderMaterial
+					var col_v: Variant = sm.get_shader_parameter("albedo_color")
+					if col_v is Color:
+						var cur_c: Color = col_v as Color
+						if cur_c.g > cur_c.r * 0.90 or hydration_state == HydrationState.DEAD_SNAG:
+							sm.set_shader_parameter("albedo_color", target_tint)
+		for ch in n.get_children():
+			stack.push_back(ch)
 
 
 func _sync_scale() -> void:
@@ -128,14 +198,60 @@ func _sync_scale() -> void:
 
 
 func step_ecology(sim_dt: float, world: Node, growth_mult: float) -> void:
-	var rate := sim_dt * soil_fertility * growth_mult
+	if world != null and world.get("planet_terrain") != null:
+		var ci: Dictionary = world.planet_terrain.get_cell_info(global_position)
+		moisture = float(ci.get("moisture", moisture))
+		soil_fertility = float(ci.get("fertility", soil_fertility))
+		biome_name = str(ci.get("biome_name", biome_name))
+		var rain := 0.0
+		if world.has_method("get_weather_at"):
+			var w: Dictionary = world.get_weather_at(global_position)
+			rain = float(w.get("rain_intensity", 0.0))
+		var w_acc := float(ci.get("water_access", 0.5))
+		var supply := moisture * 0.72 + w_acc * 0.36 + rain * 0.65
+		var effective := maxf(0.0, supply - 0.12) / 0.88
+		var target_hyd := clampf(effective / _water_need_factor(), 0.0, 1.0) * 100.0
+		if hydration_state != HydrationState.DEAD_SNAG:
+			var move_spd := (8.5 if rain > 0.18 else 3.2) * sim_dt
+			hydration = move_toward(hydration, target_hyd, move_spd)
+
 	if stage == Stage.STUMP:
 		stump_decay -= sim_dt
 		if stump_decay <= 0.0 and world != null and world.has_method("remove_decayed_tree"):
 			world.remove_decayed_tree(self)
 		return
 
+	if hydration_state != HydrationState.DEAD_SNAG:
+		var prev_h := hydration_state
+		if hydration >= 45.0:
+			hydration_state = HydrationState.THRIVING
+			if prev_h == HydrationState.PARCHED or prev_h == HydrationState.WITHERED:
+				record_history("Revived by rain/moisture", world)
+		elif hydration >= 15.0:
+			hydration_state = HydrationState.PARCHED
+			if prev_h == HydrationState.THRIVING:
+				record_history("Parched by drought", world)
+		elif hydration >= 2.0:
+			hydration_state = HydrationState.WITHERED
+			if prev_h != HydrationState.WITHERED:
+				record_history("Withered in severe drought", world)
+		else:
+			hydration_state = HydrationState.DEAD_SNAG
+			record_history("Dried up into dead snag", world)
+		_apply_hydration_visual()
+
+	var hyd_mult := 1.0
+	if hydration_state == HydrationState.PARCHED:
+		hyd_mult = 0.35
+	elif hydration_state == HydrationState.WITHERED or hydration_state == HydrationState.DEAD_SNAG:
+		hyd_mult = 0.0
+
+	var rate := sim_dt * soil_fertility * growth_mult * hyd_mult
 	age_days += sim_dt * 0.5
+	if hyd_mult <= 0.0:
+		_sync_scale()
+		return
+
 	match stage:
 		Stage.SEED:
 			stage_progress += rate / 10.0
@@ -157,21 +273,23 @@ func step_ecology(sim_dt: float, world: Node, growth_mult: float) -> void:
 				stage = Stage.ANCIENT
 				stage_progress = 1.0
 				record_history("Became an Ancient %s" % species, world)
-			seed_timer -= rate
-			if seed_timer <= 0.0:
-				seed_timer = 26.0
-				if world != null and world.has_method("try_disperse_seed_from"):
-					if world.try_disperse_seed_from(self):
-						seeds_dropped += 1
-						record_history("Dispersed seed #%d" % seeds_dropped, world)
+			if hydration_state == HydrationState.THRIVING:
+				seed_timer -= rate
+				if seed_timer <= 0.0:
+					seed_timer = 26.0
+					if world != null and world.has_method("try_disperse_seed_from"):
+						if world.try_disperse_seed_from(self):
+							seeds_dropped += 1
+							record_history("Dispersed seed #%d" % seeds_dropped, world)
 		Stage.ANCIENT:
-			seed_timer -= rate
-			if seed_timer <= 0.0:
-				seed_timer = 18.0
-				if world != null and world.has_method("try_disperse_seed_from"):
-					if world.try_disperse_seed_from(self):
-						seeds_dropped += 1
-						record_history("Dispersed seed #%d" % seeds_dropped, world)
+			if hydration_state == HydrationState.THRIVING:
+				seed_timer -= rate
+				if seed_timer <= 0.0:
+					seed_timer = 18.0
+					if world != null and world.has_method("try_disperse_seed_from"):
+						if world.try_disperse_seed_from(self):
+							seeds_dropped += 1
+							record_history("Dispersed seed #%d" % seeds_dropped, world)
 
 	_sync_scale()
 
@@ -183,6 +301,8 @@ func is_harvestable(npc: Node) -> bool:
 
 
 func get_wood_yield() -> int:
+	if hydration_state == HydrationState.DEAD_SNAG:
+		return 1
 	return 3 if stage == Stage.ANCIENT else 2
 
 
@@ -222,6 +342,19 @@ func _stage_name() -> String:
 	return "Tree"
 
 
+func _hydration_name() -> String:
+	match hydration_state:
+		HydrationState.THRIVING:
+			return "Thriving"
+		HydrationState.PARCHED:
+			return "Parched"
+		HydrationState.WITHERED:
+			return "Withered"
+		HydrationState.DEAD_SNAG:
+			return "Dead Snag"
+	return "Thriving"
+
+
 func get_inspect_data() -> Dictionary:
 	var growth_pct := 100.0
 	var bar_label := "Growth"
@@ -234,25 +367,32 @@ func get_inspect_data() -> Dictionary:
 		growth_pct = clampf((1.0 - stump_decay / 34.0) * 100.0, 0.0, 100.0)
 
 	var status_txt := "Sprouting"
-	if stage == Stage.SAPLING:
+	if stage == Stage.STUMP:
+		status_txt = "Decomposes in %ds" % int(maxf(1.0, ceilf(stump_decay)))
+	elif hydration_state == HydrationState.DEAD_SNAG:
+		status_txt = "Dried out (dead wood snag)"
+	elif hydration_state == HydrationState.WITHERED:
+		status_txt = "Withered (needs rain)"
+	elif hydration_state == HydrationState.PARCHED:
+		status_txt = "Parched (growth slowed)"
+	elif stage == Stage.SAPLING:
 		status_txt = "Growing toward canopy"
 	elif stage == Stage.MATURE or stage == Stage.ANCIENT:
 		status_txt = "Next seed in %ds" % int(maxf(1.0, ceilf(seed_timer)))
-	elif stage == Stage.STUMP:
-		status_txt = "Decomposes in %ds" % int(maxf(1.0, ceilf(stump_decay)))
 
+	var hyd_color := "blue" if hydration_state == HydrationState.THRIVING else ("yellow" if hydration_state == HydrationState.PARCHED else "red")
 	return {
 		"kind": "tree",
 		"title": "%s (%s)" % [species, _stage_name()],
-		"subtitle": "Tree • Generation %d" % generation,
+		"subtitle": "%s • Gen %d • %s" % [biome_name, generation, _hydration_name()],
 		"icon_key": "wood",
 		"bars": [
 			{"label": bar_label, "value": growth_pct, "color": bar_color},
-			{"label": "Fertility", "value": soil_fertility * 100.0, "color": "blue"},
+			{"label": "Hydrat", "value": hydration, "color": hyd_color},
 		],
 		"stats": [
-			"Age: %.1f days" % age_days,
-			"Moisture: %d%%" % int(round(moisture * 100.0)),
+			"Age: %.1f days | Biome: %s" % [age_days, biome_name],
+			"Moisture: %d%% | Hydration: %d%%" % [int(round(moisture * 100.0)), int(round(hydration))],
 			"Wood Yield: %d logs" % (get_wood_yield() if (stage == Stage.MATURE or stage == Stage.ANCIENT) else 0),
 			"Seeds Dropped: %d" % seeds_dropped,
 			status_txt,

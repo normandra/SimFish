@@ -2,8 +2,8 @@ class_name RtsCamera
 extends Node3D
 ## Planet-centered spherical orbital camera: zoom around planet center, 360° globe orbit, roll, and follow villagers.
 
-const MIN_ZOOM: float = 21.5
-const MAX_ZOOM: float = 78.0
+const MIN_ZOOM: float = 31.5
+const MAX_ZOOM: float = 112.0
 
 var planet_radius: float = PlanetTerrain.BASE_RADIUS
 
@@ -12,8 +12,8 @@ var camera: Camera3D
 var _target_rot: Quaternion = Quaternion.IDENTITY
 var _curr_rot: Quaternion = Quaternion.IDENTITY
 
-var _target_zoom: float = 33.5
-var _curr_zoom: float = 33.5
+var _target_zoom: float = 46.5
+var _curr_zoom: float = 46.5
 
 var _is_orbiting: bool = false
 var _follow_target: Node3D = null
@@ -30,7 +30,7 @@ func _ready() -> void:
 	camera.name = "MainCamera"
 	camera.fov = 46.0
 	camera.near = 0.25
-	camera.far = 480.0
+	camera.far = 620.0
 	camera.current = true
 	add_child(camera)
 

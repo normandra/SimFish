@@ -4,6 +4,8 @@ render_mode blend_mix, depth_draw_opaque, cull_back;
 global uniform vec3 sun_world_dir;
 
 uniform sampler2D atlas_tex : source_color, filter_linear_mipmap;
+uniform sampler2D moisture_map : filter_linear, repeat_enable;
+uniform bool use_moisture_map = false;
 uniform vec3 rim_tint : source_color = vec3(0.95, 0.88, 0.70);
 
 varying vec3 world_pos;
@@ -36,10 +38,24 @@ void fragment() {
 	NORMAL = normalize(NORMAL + vec3(-gx * 1.45, -gy * 1.45, 0.0));
 
 	ALBEDO = base_col;
+	float wet_f = 0.0;
+	if (use_moisture_map) {
+		vec3 wn = normalize(world_pos);
+		vec2 m_uv = vec2(atan(wn.z, wn.x) / 6.2831853 + 0.5, asin(clamp(wn.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+		vec4 ms = texture(moisture_map, m_uv);
+		float dry_t = smoothstep(0.46, 0.12, ms.r);
+		float green_mask = smoothstep(0.02, 0.14, base_col.g - base_col.r * 0.88);
+		vec3 dry_savanna = vec3(0.76, 0.65, 0.38);
+		vec3 arid_dune = vec3(0.84, 0.73, 0.50);
+		vec3 arid_target = mix(dry_savanna, arid_dune, smoothstep(0.28, 0.08, ms.r));
+		ALBEDO = mix(ALBEDO, arid_target, dry_t * green_mask * 0.88);
+		wet_f = clamp(ms.g, 0.0, 1.0);
+		ALBEDO *= mix(1.0, 0.76, wet_f);
+	}
 	AO = mix(0.45, 1.0, COLOR.a);
 	AO_LIGHT_AFFECT = 0.65;
-	ROUGHNESS = 0.88;
-	SPECULAR = 0.28;
+	ROUGHNESS = mix(0.88, 0.38, wet_f);
+	SPECULAR = mix(0.28, 0.55, wet_f);
 	METALLIC = 0.0;
 }
 
