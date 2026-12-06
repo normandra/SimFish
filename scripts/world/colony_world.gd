@@ -584,6 +584,7 @@ func _build_orbiting_clouds() -> void:
 			m.mesh = puff_mesh
 			m.position = puff_off
 			m.scale = Vector3(1.15, 0.65, 0.95) if puff_off == Vector3.ZERO else Vector3(0.82, 0.55, 0.78)
+			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			m.material_override = cloud_mat
 			cloud.add_child(m)
 

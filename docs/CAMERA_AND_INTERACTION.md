@@ -1,18 +1,18 @@
 # Camera, Interaction & UI
 
-## Quaternion Globe RTS Camera (`scripts/camera/rts_camera.gd`)
+## Planet-Centered Quaternion Camera (`scripts/camera/rts_camera.gd`)
 
-Hierarchy: `RtsCamera (Node3D)` -> rotated via gimbal-lock-free quaternions (`_target_rot` / `_curr_rot`) -> `Camera3D`.
-- **Globe Pan / Glide**: `WASD`, Arrow keys, Middle-Mouse drag, or `Shift + Right-Mouse` drag rotate the camera's local forward/right axes as quaternion turns around the planet center, letting you glide continuously around all 360° of the globe pole-to-pole.
-- **Orbit & Tilt**: Right-Mouse drag or `Q`/`E` adjust yaw around the local planet normal and pitch between `MIN_PITCH_DEG = 16.0` and `MAX_PITCH_DEG = 76.0`.
-- **Zoom**: Mouse wheel or trackpad gestures smoothly interpolate distance between `MIN_ZOOM = 6.5` and `MAX_ZOOM = 28.0`, with `set_overview_zoom()` framing the full planet cleanly.
-- **Follow Mode**: Double-clicking a colonist or pressing `F` smoothly tracks the colonist's spherical orientation around the globe until unlocked by panning or `Esc`.
+Hierarchy: `RtsCamera (Node3D fixed at Vector3.ZERO, quaternion = _curr_rot)` -> `Camera3D (position = Vector3(0.0, 0.0, _curr_zoom), FOV 46)`.
+- **Planet-Centered Zoom**: Scrolling the mouse wheel or pinch/trackpad zooming scales `_target_zoom` smoothly between `MIN_ZOOM = 17.5` (`6m` above the North Cap village) and `MAX_ZOOM = 68.0` (wide solar-orbit overview). Because `RtsCamera` always pivots at `Vector3.ZERO` and `Camera3D` looks directly along `-Z`, zooming always centers strictly on the planet without framing drift.
+- **360° Globe Orbit**: `WASD`, Arrow keys, `Right-Drag`, or `Middle-Drag` rotate `_target_rot` around camera-local tangent axes centered on `Vector3.ZERO`, letting you orbit smoothly over every hemisphere and pole with zero gimbal lock.
+- **Roll**: `Q` / `E` roll the view smoothly around the camera view axis.
+- **Follow Mode**: Double-clicking a colonist or pressing `F` aligns the radial view axis onto that colonist's spherical direction via shortest-arc quaternion slerp until unlocked by orbiting or `Esc`.
 - **UI Respect**: Camera scroll/click inputs yield whenever `get_viewport().gui_get_hovered_control() != null`.
 
 ## Radial Jolt Raycast Selection & Drag-and-Drop (`scripts/world/npc_interaction.gd`)
 
-- **Hover & Selection**: Casts Jolt physics rays on collision layer `2` (`NpcAgent`) to highlight hovered colonists (teal ring oriented to the local surface tangent) and select clicked colonists (gold ring).
-- **Spherical Drag-and-Drop**: Moving more than `6px` with Left-Mouse held raycasts against the planet sphere/terrain, lifts the colonist `1.85m` radially outward along `up_dir`, tilts their model proportionally to drag velocity, projects a surface-tangent drop ring on the curved ground below, and displays a contextual drop hint (`Drop at Bedroll`, `Drop at Food Pantry`, `Drop at Campfire`, `Drop near <Name>`, etc.).
+- **Hover & Selection**: Casts Jolt physics rays (`120.0m` range) on collision layer `2` (`NpcAgent`) to highlight hovered colonists (teal ring oriented to the local surface tangent) and select clicked colonists (gold ring).
+- **Spherical Drag-and-Drop**: Moving more than `6px` with Left-Mouse held raycasts against the planet sphere/terrain, lifts the colonist `1.85m` radially outward along `up_dir`, tilts their model proportionally to drag velocity, projects a surface-tangent drop ring on the curved ground below, and displays a contextual drop hint (`Drop at Market Bakery`, `Drop at Village Forge`, `Drop at Village Hearth`, `Drop near <Name>`, etc.).
 - **Radial Landing & Reprioritization**: Releasing hands control back to inward radial planet gravity, triggering squash-and-stretch + radial landing dust VFX on surface contact (`is_on_floor()`), followed by an immediate contextual GOAP replan.
 
 ## Minimalist Kenney UI (`scripts/ui/`)

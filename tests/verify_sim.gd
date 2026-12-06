@@ -20,6 +20,7 @@ func _assert(cond: bool, msg: String) -> void:
 func _run_all() -> void:
 	_test_jolt_setting()
 	_test_goap_planner_chains()
+	await _test_camera_solar_and_shadows()
 	await _test_live_planet_and_drag()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
@@ -83,6 +84,51 @@ func _test_goap_planner_chains() -> void:
 
 	dummy_world.queue_free()
 	print("[OK] GOAP planner multi-step & profession chains verified")
+
+
+func _test_camera_solar_and_shadows() -> void:
+	var shadow_sz := int(ProjectSettings.get_setting("rendering/lights_and_shadows/directional_shadow/size"))
+	_assert(shadow_sz == 4096, "Expected directional_shadow/size == 4096, got %d" % shadow_sz)
+
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var cam: RtsCamera = main.rts_camera
+	_assert(cam.global_position.distance_to(Vector3.ZERO) < 0.001, "RtsCamera must pivot on planet center")
+	for z in [RtsCamera.MIN_ZOOM, 26.5, RtsCamera.MAX_ZOOM]:
+		cam.set_overview_zoom(z)
+		await process_frame
+		_assert(is_zero_approx(cam.camera.position.x) and is_zero_approx(cam.camera.position.y), "Camera offset non-zero at zoom %.1f" % z)
+		var fwd := (-cam.camera.global_basis.z).normalized()
+		var to_origin := (-cam.camera.global_position).normalized()
+		_assert(fwd.dot(to_origin) > 0.999, "Camera not aimed at planet center at zoom %.1f (dot=%.4f)" % [z, fwd.dot(to_origin)])
+
+	var lighting: VillageLighting = main.world.lighting
+	_assert(lighting.sun_body != null and is_instance_valid(lighting.sun_body), "Expected real 3D SunBody")
+	var sun_pos_0 := lighting.sun_body.global_position
+	_assert(absf(sun_pos_0.length() - VillageLighting.ORBIT_RADIUS) < 0.25, "SunBody radius mismatch: %.2f" % sun_pos_0.length())
+
+	var sun_light := lighting.get_node_or_null("SunKeyLight") as DirectionalLight3D
+	_assert(sun_light != null and sun_light.directional_shadow_mode == DirectionalLight3D.SHADOW_ORTHOGONAL, "Expected SHADOW_ORTHOGONAL SunKeyLight")
+	if sun_light != null:
+		var light_to_sun := (sun_light.global_basis * Vector3.BACK).normalized()
+		_assert(light_to_sun.dot(sun_pos_0.normalized()) > 0.995, "SunKeyLight not aligned to 3D SunBody (dot=%.4f)" % light_to_sun.dot(sun_pos_0.normalized()))
+
+	for _i in 20:
+		await process_frame
+	_assert(lighting.sun_body.global_position.distance_to(sun_pos_0) > 0.005, "SunBody/planet orbit did not advance")
+
+	_assert(not lighting.is_night(), "Expected village to start in sunlight")
+	lighting.advance_time_hours(10.0)
+	_assert(lighting.is_night(), "Expected village in planetary shadow +10h later")
+	lighting.advance_time_hours(14.0)
+	_assert(not lighting.is_night(), "Expected village back in sunlight after 24h orbit")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Planet-centered zoom, 3D orbital Sun, and 4096px orthogonal shadows verified")
 
 
 func _test_live_planet_and_drag() -> void:

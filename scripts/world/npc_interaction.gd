@@ -115,7 +115,7 @@ func _process(delta: float) -> void:
 func _raycast_npc(screen_pos: Vector2) -> NpcAgent:
 	var cam := rts_camera.camera
 	var from := cam.project_ray_origin(screen_pos)
-	var to := from + cam.project_ray_normal(screen_pos) * 90.0
+	var to := from + cam.project_ray_normal(screen_pos) * 120.0
 	var query := PhysicsRayQueryParameters3D.create(from, to, 2)
 	query.collide_with_areas = false
 	query.collide_with_bodies = true

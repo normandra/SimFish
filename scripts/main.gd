@@ -66,6 +66,7 @@ func _spawn_colonists() -> void:
 
 
 func _process(delta: float) -> void:
+	world.lighting.set_camera_distance(rts_camera.get_camera_distance())
 	world.step(delta, sim_speed)
 	for npc in world.npcs:
 		if is_instance_valid(npc):

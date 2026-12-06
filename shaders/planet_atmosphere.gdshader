@@ -1,12 +1,11 @@
 shader_type spatial;
 render_mode blend_add, cull_front, depth_draw_never, unshaded;
 
-uniform vec3 sun_dir = vec3(0.5, 0.6, 0.5);
-uniform vec3 day_rim_color : source_color = vec3(0.32, 0.68, 1.0);
-uniform vec3 sunset_rim_color : source_color = vec3(1.0, 0.48, 0.24);
-uniform vec3 night_rim_color : source_color = vec3(0.18, 0.32, 0.72);
-uniform float day_factor = 1.0;
-uniform float sunset_factor = 0.0;
+global uniform vec3 sun_world_dir;
+
+uniform vec3 day_rim_color : source_color = vec3(0.30, 0.68, 1.0);
+uniform vec3 sunset_rim_color : source_color = vec3(1.0, 0.46, 0.20);
+uniform vec3 night_rim_color : source_color = vec3(0.10, 0.18, 0.44);
 
 varying vec3 world_nrm;
 
@@ -21,11 +20,13 @@ void fragment() {
 	float inner_fade = 1.0 - smoothstep(0.56, 0.94, ndotv);
 	float halo = outer_wisp * inner_fade * 1.45;
 
-	float sun_wrap = smoothstep(-0.35, 0.75, dot(world_nrm, normalize(sun_dir)));
-	vec3 day_col = mix(day_rim_color * 0.55, day_rim_color, sun_wrap);
-	vec3 col = mix(night_rim_color, day_col, day_factor);
-	col = mix(col, sunset_rim_color, sunset_factor * (0.45 + 0.55 * sun_wrap));
+	float sun_dot = dot(world_nrm, normalize(sun_world_dir));
+	float day_w = smoothstep(-0.15, 0.45, sun_dot);
+	float sunset_w = exp(-pow((sun_dot - 0.02) / 0.24, 2.0));
+
+	vec3 col = mix(night_rim_color, day_rim_color, day_w);
+	col = mix(col, sunset_rim_color, clamp(sunset_w * 0.85, 0.0, 1.0));
 
 	ALBEDO = col;
-	ALPHA = clamp(halo * (0.28 + 0.32 * day_factor + 0.28 * sunset_factor), 0.0, 0.58);
+	ALPHA = clamp(halo * mix(0.14, 0.56, clamp(day_w + sunset_w * 0.9, 0.0, 1.0)), 0.0, 0.58);
 }
