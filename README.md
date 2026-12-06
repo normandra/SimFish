@@ -7,11 +7,12 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 
 ## Features
 
-- **Cube-Sphere Voxel Planet**: Seam-free 6-face voxel globe (`PlanetTerrain`) featuring a North Cap cobblestone Village Square, terraced mossy cliffs, sandy coastal coves, a spherical animated ocean shell, far-hemisphere wilderness, and orbiting low-poly clouds.
-- **Dynamic 3D Orbiting Sun & Planetary Terminator**: An actual 3D glowing Sun (`SunCore` + `SunCorona`) on a `85.0m` tilted orbital track illuminates half the globe at a time, producing simultaneous day, warm sunset/dawn terminator belts, deep indigo night, and real `4096x4096` orthogonal shadows fitted dynamically to zoom distance. Click the top-left clock button to advance the planet `+4h` along its orbit.
-- **Living Profession Village**: Villagers start actively working at their crafts on Frame 0 (`Lumberjack`, `Forager`, `Blacksmith`, `Baker`, `Hearth Keeper`) across two timber cottages, a Red Market/Bakery, a Green Village Forge, and a cobblestone Village Hearth, while autonomously balancing `Food`, `Rest`, `Warmth`, and `Social` via GOAP and `AStar3D` + radial jumping.
-- **Planet-Centered Spherical Camera**: Zoom smoothly around the planet center from close-up village detail (`17.5m`) out to full solar-orbit scale (`68.0m`), orbit 360° around the globe, roll, and follow any colonist.
-- **100% Kenney-Stylized Minimalist UI**: Custom RPG parchment/wood theme, stylized bars/buttons/icons, and a live Character Inspector showing GOAP Goals, current Action, and multi-step Plan chains.
+- **Universal Entity Inspection & Camera Focus**: Left-click **anything** — Villagers, Trees, Berry Bushes, Stone/Copper/Iron Mine Veins, or Buildings (under construction or operational) — to inspect live ecological/geological/construction data, and double-click or press `F` to focus the camera on it.
+- **Primitive-to-Iron-Age Tech Tree**: Colonists begin as a primitive campfire camp (`Primitive Era`) with bedrolls, a canvas lean-to, a camp cache, and a Research Stone, then research `Stone Knapping`, `Seedcraft`, `Timber Carpentry`, `Deep Mining`, `Hearth Baking`, and `Iron Smelting` to unlock `Stone Age`, `Timber Age`, and `Iron Age`.
+- **Realistic Tree & Berry Ecology**: Trees (`TreeEntity`) progress from `Sprout` (`SEED`) -> `Sapling` -> `Mature` -> `Ancient` -> decaying `Stump` based on per-cell `soil_fertility` & `moisture`, naturally dispersing seeds onto valid fertile soil across the planet (and replantable once `Seedcraft` is unlocked).
+- **Geological Digging & Mining (`MineNode`)**: Villagers excavate `Stone`, `Copper`, and `Iron` veins (discovering deeper copper seams when surface granite outcrops deplete after `Deep Mining` is researched) and haul resources back to stockpiles.
+- **Multi-Stage Village Construction**: Queue `Canvas Tent`, `Storage Yard`, `Timber Cottage`, `Market Bakery`, and `Village Forge` from the Build menu (or watch colonists unlock and build landmarks autonomously) as villagers deliver `Wood`, `Stone`, and `Ore` and hammer scaffolds to completion.
+- **Dynamic 3D Orbiting Sun & 4096px Orthogonal Shadows**: An actual 3D glowing Sun (`SunCore` + `SunCorona`) on a `85.0m` tilted orbit drives simultaneous day, twilight, night, and crisp `4096x4096` shadows across the planet globe.
 
 ## Controls
 
@@ -20,17 +21,17 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 | `Mouse Wheel` / Trackpad pinch | Zoom in / out centered on the planet (`17.5m` to `68.0m`) |
 | `WASD` / `Arrow Keys` / `Right-Drag` / `Middle-Drag` | Orbit camera 360° around the planet center |
 | `Q` / `E` | Roll camera smoothly around view axis |
-| `Left-Click` colonist | Select & open Character Inspector |
-| `Left-Drag` colonist | Pick up & drop anywhere on the planet surface (reprioritizes nearby station/friend) |
-| `Double-Click` colonist or `F` | Toggle camera follow |
+| `Left-Click` anything | Select & inspect Villager, Tree, Bush, Mine Vein, or Building |
+| `Double-Click` anything or `F` | Focus / follow selected entity with the camera |
+| `Left-Drag` villager | Pick up & drop anywhere on the planet surface (reprioritizes nearby work/station) |
 | `Space` | Pause / resume simulation |
-| `Esc` | Deselect colonist |
+| `Esc` | Deselect current entity |
 | Click top-left clock (`15:21`) | Advance planet along orbit by `+4h` |
 
 ## Running & Exporting Locally
 
 ```bash
-# Run automated headless verification (Jolt + Planet + Sun Orbit + Shadows + GOAP + Responsive UI)
+# Run automated headless verification
 "/Applications/Godot 2.app/Contents/MacOS/Godot" --headless --path . --script res://tests/verify_sim.gd
 
 # Export single-threaded HTML5 build (WebGL2)
@@ -43,7 +44,7 @@ python3 -m http.server 8765 --directory build/web
 ## System Documentation
 
 - [Architecture Overview](docs/ARCHITECTURE.md)
-- [GOAP AI & Colony Needs](docs/GOAP_AI.md)
+- [GOAP AI, Tech Tree & Ecology](docs/GOAP_AI.md)
 - [Lighting, Shaders & VFX](docs/LIGHTING_AND_VFX.md)
-- [Camera, Drag-Drop & UI](docs/CAMERA_AND_INTERACTION.md)
+- [Camera, Universal Inspection & UI](docs/CAMERA_AND_INTERACTION.md)
 - [Kenney Assets & HTML5 Build](docs/ASSETS_AND_BUILD.md)

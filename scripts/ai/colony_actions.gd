@@ -1,6 +1,6 @@
 class_name ColonyActions
 extends RefCounted
-## Concrete GOAP actions for survival, chores, professions, and socializing on the planet.
+## Concrete GOAP actions for survival, resource gathering, geological mining, research, and construction.
 
 
 static func create_all() -> Array[GoapAction]:
@@ -9,7 +9,13 @@ static func create_all() -> Array[GoapAction]:
 		ForageFoodAction.new(),
 		DeliverFoodAction.new(),
 		ChopWoodAction.new(),
+		DeliverWoodAction.new(),
 		StokeCampfireAction.new(),
+		MineResourceAction.new(),
+		DeliverMineralAction.new(),
+		ResearchTechAction.new(),
+		BuildStructureAction.new(),
+		PlantSeedAction.new(),
 		WarmUpAtFireAction.new(),
 		SleepAtBedAction.new(),
 		ChatWithNpcAction.new(),
@@ -25,9 +31,9 @@ class EatFromPantryAction extends GoapAction:
 
 	func _init() -> void:
 		id = "eat_pantry"
-		display_name = "Eat at Market"
+		display_name = "Eat Food"
 		cost = 1.0
-		interaction_range = 1.75
+		interaction_range = 1.85
 		preconditions = {"camp_has_food": true}
 		effects = {"is_hungry": false}
 
@@ -70,7 +76,7 @@ class ForageFoodAction extends GoapAction:
 		id = "forage_food"
 		display_name = "Forage Berries"
 		cost = 2.0
-		interaction_range = 1.60
+		interaction_range = 1.65
 		preconditions = {}
 		effects = {"has_food_item": true}
 
@@ -98,7 +104,7 @@ class ForageFoodAction extends GoapAction:
 			_vfx_cd = 0.9
 			var bp: Vector3 = world.get_bush_pos(_bush_id)
 			VfxFactory.spawn_burst(world.get_vfx_root(), bp + bp.normalized() * 0.55, "forage")
-		if _elapsed >= 3.0:
+		if _elapsed >= 3.0 / maxf(1.0, world.tech_tree.get_work_speed_mult() * 0.85):
 			world.complete_bush_forage(_bush_id, npc)
 			npc.set_carried_item("food")
 			_bush_id = -1
@@ -119,9 +125,9 @@ class DeliverFoodAction extends GoapAction:
 
 	func _init() -> void:
 		id = "deliver_food"
-		display_name = "Stock Market"
+		display_name = "Store Food"
 		cost = 1.0
-		interaction_range = 1.75
+		interaction_range = 1.85
 		preconditions = {"has_food_item": true}
 		effects = {"camp_has_food": true, "pantry_stocked": true, "has_food_item": false}
 
@@ -154,9 +160,9 @@ class ChopWoodAction extends GoapAction:
 
 	func _init() -> void:
 		id = "chop_wood"
-		display_name = "Chop Firewood"
+		display_name = "Chop Tree"
 		cost = 2.2
-		interaction_range = 1.75
+		interaction_range = 1.80
 		preconditions = {}
 		effects = {"has_wood": true}
 
@@ -184,7 +190,8 @@ class ChopWoodAction extends GoapAction:
 			_vfx_cd = 0.75
 			var tp: Vector3 = world.get_tree_pos(_tree_id)
 			VfxFactory.spawn_burst(world.get_vfx_root(), tp + tp.normalized() * 0.9, "chop")
-		if _elapsed >= 3.4:
+		var dur: float = 3.4 / float(world.tech_tree.get_work_speed_mult())
+		if _elapsed >= dur:
 			world.complete_tree_chop(_tree_id, npc)
 			npc.set_carried_item("wood")
 			_tree_id = -1
@@ -198,6 +205,39 @@ class ChopWoodAction extends GoapAction:
 
 	func get_active_anim() -> String:
 		return "attack-melee-right"
+
+
+class DeliverWoodAction extends GoapAction:
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "deliver_wood"
+		display_name = "Store Timber"
+		cost = 1.0
+		interaction_range = 1.85
+		preconditions = {"has_wood": true}
+		effects = {"wood_stocked": true, "has_wood": false}
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		var b: Basis = world.get_surface_basis(world.stockpile_pos)
+		return world.get_surface_point(world.stockpile_pos - b.x * 1.4)
+
+	func on_start(npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		return npc.carried_item == "wood"
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		if _elapsed >= 0.85:
+			npc.set_carried_item("")
+			world.add_wood(2)
+			var up: Vector3 = world.stockpile_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.stockpile_pos + up * 0.8, "chop")
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "pick-up"
 
 
 class StokeCampfireAction extends GoapAction:
@@ -231,6 +271,257 @@ class StokeCampfireAction extends GoapAction:
 
 	func get_active_anim() -> String:
 		return "pick-up"
+
+
+class MineResourceAction extends GoapAction:
+	var _mine_id: int = -1
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "mine_resource"
+		display_name = "Mine Rock / Ore"
+		cost = 2.0
+		interaction_range = 1.90
+		preconditions = {}
+		effects = {"has_mineral": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		return world != null and world.has_available_mine(npc)
+
+	func _preferred_kind(world: Node) -> String:
+		var site: BuildingEntity = world.get_active_construction_site()
+		if site != null and site.needs_material() == "ore" and world.tech_tree.is_unlocked("deep_mining"):
+			return "ore"
+		if world.tech_tree.is_unlocked("deep_mining") and world.ore_stock < 3:
+			return "ore"
+		return "stone"
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _mine_id == -1:
+			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(world))
+		if _mine_id == -1:
+			return npc.global_position
+		return world.get_mine_pos(_mine_id)
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.3
+		if _mine_id == -1:
+			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(world))
+		return _mine_id != -1
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.72
+			var mp: Vector3 = world.get_mine_pos(_mine_id)
+			VfxFactory.spawn_burst(world.get_vfx_root(), mp + mp.normalized() * 0.75, "stoke")
+		var hard: float = world.get_mine_hardness(_mine_id)
+		var dur: float = (2.6 + hard * 1.4) / float(world.tech_tree.get_work_speed_mult())
+		if _elapsed >= dur:
+			var kind: String = world.complete_mine_dig(_mine_id, npc)
+			npc.set_carried_item(kind)
+			_mine_id = -1
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(npc: Node, world: Node) -> void:
+		if _mine_id != -1:
+			world.release_mine(_mine_id, npc)
+			_mine_id = -1
+
+	func get_active_anim() -> String:
+		return "attack-melee-right"
+
+
+class DeliverMineralAction extends GoapAction:
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "deliver_mineral"
+		display_name = "Store Minerals"
+		cost = 1.0
+		interaction_range = 1.85
+		preconditions = {"has_mineral": true}
+		effects = {"mineral_stocked": true, "has_mineral": false}
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		var b: Basis = world.get_surface_basis(world.stockpile_pos)
+		return world.get_surface_point(world.stockpile_pos - b.x * 1.35)
+
+	func on_start(npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		return npc.carried_item == "stone" or npc.carried_item == "ore"
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		if _elapsed >= 0.85:
+			if npc.carried_item == "ore":
+				world.add_ore(2)
+			else:
+				world.add_stone(2)
+			npc.set_carried_item("")
+			var up: Vector3 = world.stockpile_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.stockpile_pos + up * 0.85, "stoke")
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "pick-up"
+
+
+class ResearchTechAction extends GoapAction:
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "research_tech"
+		display_name = "Research Tech"
+		cost = 1.6
+		interaction_range = 1.85
+		preconditions = {}
+		effects = {"researched_tech": true}
+
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		if world == null or world.tech_tree == null:
+			return false
+		var tid: String = world.tech_tree.active_tech_id
+		return not tid.is_empty() and world.tech_tree.can_research(tid)
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		var b: Basis = world.get_surface_basis(world.research_pos)
+		return world.get_surface_point(world.research_pos + b.z * 1.25)
+
+	func on_start(_npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.35
+		return not world.tech_tree.active_tech_id.is_empty()
+
+	func perform(_npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.95
+			var up: Vector3 = world.research_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.research_pos + up * 1.1, "social")
+		if _elapsed >= 3.2:
+			world.tech_tree.add_research_points(6.5)
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class BuildStructureAction extends GoapAction:
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "build_structure"
+		display_name = "Build Structure"
+		cost = 1.4
+		interaction_range = 2.05
+		preconditions = {}
+		effects = {"built_progress": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null:
+			return false
+		var site: BuildingEntity = world.get_active_construction_site()
+		if site == null:
+			return false
+		if site.has_all_materials():
+			return true
+		var need := site.needs_material()
+		return npc.carried_item == need or world.has_material(need, 1)
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		var site: BuildingEntity = world.get_active_construction_site()
+		if site == null:
+			return world.campfire_pos
+		var b: Basis = world.get_surface_basis(site.global_position)
+		return world.get_surface_point(site.global_position + b.x * 1.35)
+
+	func on_start(_npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.3
+		return world.get_active_construction_site() != null
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		var site: BuildingEntity = world.get_active_construction_site()
+		if site == null:
+			return Status.COMPLETED
+		while not site.has_all_materials():
+			var need := site.needs_material()
+			if npc.carried_item == need:
+				site.deliver_material(need)
+				npc.set_carried_item("")
+			elif world.consume_material(need, 1):
+				site.deliver_material(need)
+			else:
+				break
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.70
+			var up: Vector3 = site.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), site.global_position + up * 0.9, "chop")
+		if _elapsed >= 2.8:
+			if site.has_all_materials():
+				if site.add_work(36.0):
+					world.complete_building(site)
+			else:
+				site.add_work(12.0)
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "attack-melee-right"
+
+
+class PlantSeedAction extends GoapAction:
+	var _target: Vector3 = Vector3.ZERO
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "plant_seed"
+		display_name = "Plant Tree Seed"
+		cost = 2.0
+		interaction_range = 1.6
+		preconditions = {}
+		effects = {"planted_seed": true}
+
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		return world != null and world.tech_tree.is_unlocked("silviculture") and world.count_living_trees() < 12
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		if _target == Vector3.ZERO:
+			var ang := randf_range(-PI * 0.75, 0.2)
+			_target = world.get_surface_point(Vector3(cos(ang) * 0.56, 0.82, sin(ang) * 0.56))
+		return _target
+
+	func on_start(_npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		return true
+
+	func perform(_npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		if _elapsed >= 2.0:
+			var spawned: TreeEntity = world.plant_seed_near_village()
+			if spawned != null:
+				VfxFactory.spawn_burst(world.get_vfx_root(), spawned.global_position + spawned.global_position.normalized() * 0.4, "forage")
+			_target = Vector3.ZERO
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_target = Vector3.ZERO
+
+	func get_active_anim() -> String:
+		return "interact-right"
 
 
 class WarmUpAtFireAction extends GoapAction:
@@ -274,7 +565,7 @@ class SleepAtBedAction extends GoapAction:
 
 	func _init() -> void:
 		id = "sleep_bed"
-		display_name = "Rest at Cottage"
+		display_name = "Rest at Camp"
 		cost = 1.4
 		interaction_range = 1.35
 		preconditions = {}
@@ -300,7 +591,8 @@ class SleepAtBedAction extends GoapAction:
 	func perform(npc: Node, world: Node, delta: float) -> int:
 		_elapsed += delta
 		_vfx_cd -= delta
-		npc.energy = minf(100.0, npc.energy + 14.0 * delta)
+		var rate := 17.5 if world.is_building_completed("cottage") else 14.0
+		npc.energy = minf(100.0, npc.energy + rate * delta)
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 1.35
 			var up: Vector3 = npc.global_position.normalized()
@@ -399,12 +691,12 @@ class WorkAtForgeAction extends GoapAction:
 		id = "work_forge"
 		display_name = "Forge Tools"
 		cost = 1.4
-		interaction_range = 1.65
+		interaction_range = 1.75
 		preconditions = {}
 		effects = {"worked_forge": true}
 
 	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
-		return world != null
+		return world != null and world.is_building_completed("forge")
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		var b: Basis = world.get_surface_basis(world.forge_pos)
@@ -444,7 +736,7 @@ class BakeAtMarketAction extends GoapAction:
 		effects = {"worked_bakery": true}
 
 	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
-		return world != null
+		return world != null and world.is_building_completed("bakery")
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		var b: Basis = world.get_surface_basis(world.pantry_pos)

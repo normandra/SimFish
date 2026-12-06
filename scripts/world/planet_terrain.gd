@@ -165,10 +165,8 @@ func _generate_planet_cells() -> void:
 						elev = 0
 						tile = Tile.GRASS_TOP
 
-					# Block footprints of 2 Cottages, Market Bakery, and Village Forge
-					if vx > -0.52 and vx < -0.29 and ((vz > -0.30 and vz < -0.08) or (vz > 0.08 and vz < 0.30)):
-						blocked = true
-					if vx > 0.28 and vx < 0.48 and ((vz > -0.26 and vz < -0.07) or (vz > 0.09 and vz < 0.28)):
+					# Block only solid Cottage wall footprints so open plaza lanes stay navigable
+					if vx > -0.50 and vx < -0.32 and ((vz > -0.28 and vz < -0.10) or (vz > 0.10 and vz < 0.28)):
 						blocked = true
 				else:
 					# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, & rocky ridges
@@ -543,6 +541,41 @@ func is_water_at_dir(dir: Vector3) -> bool:
 
 func get_cells() -> Array[Dictionary]:
 	return _cells
+
+
+func get_cell_info(dir: Vector3) -> Dictionary:
+	var idx := _find_cell_index(dir)
+	var c: Dictionary = _cells[idx]
+	var tile: int = c["tile"]
+	var fertility := 0.35
+	var moisture := 0.45
+	if bool(c["is_water"]):
+		fertility = 0.0
+		moisture = 1.0
+	elif tile == Tile.GRASS_TOP:
+		fertility = 0.86 if int(c["elev"]) == 0 else 0.74
+		moisture = 0.78 if int(c["elev"]) == 0 else 0.62
+	elif tile == Tile.SAND:
+		fertility = 0.28
+		moisture = 0.85
+	elif tile == Tile.ROCK_MOSS:
+		fertility = 0.40
+		moisture = 0.50
+	elif tile == Tile.STONE or tile == Tile.GRAVEL_STONE or tile == Tile.GRAVEL_DIRT:
+		fertility = 0.18
+		moisture = 0.30
+	var out := c.duplicate()
+	out["fertility"] = fertility
+	out["moisture"] = moisture
+	return out
+
+
+func get_cells_matching(filter_fn: Callable) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for c in _cells:
+		if filter_fn.call(c):
+			out.append(c)
+	return out
 
 
 func get_surface_basis(dir: Vector3, yaw_rad: float = 0.0) -> Basis:

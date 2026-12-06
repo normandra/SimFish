@@ -1,6 +1,6 @@
 class_name ColonyWorld
 extends Node3D
-## Living medieval village perched on a small Cube-Sphere Voxel Planet with orbiting clouds and stylized shaders.
+## Living spherical planet world: primitive-to-Iron-Age construction, TechTree, ecological forests, and geological mines.
 
 signal colony_stats_changed
 
@@ -10,11 +10,16 @@ const SHADER_CLOUDS := preload("res://shaders/stylized_clouds.gdshader")
 
 const SCENE_CAMPFIRE := preload("res://assets/kenney/survival-kit/campfire-pit.glb")
 const SCENE_CAMPFIRE_STAND := preload("res://assets/kenney/survival-kit/campfire-stand.glb")
+const SCENE_WORKBENCH := preload("res://assets/kenney/survival-kit/workbench.glb")
 const SCENE_ANVIL := preload("res://assets/kenney/survival-kit/workbench-anvil.glb")
 const SCENE_CHEST := preload("res://assets/kenney/survival-kit/chest.glb")
 const SCENE_BARREL := preload("res://assets/kenney/survival-kit/barrel.glb")
 const SCENE_BEDROLL := preload("res://assets/kenney/survival-kit/bedroll.glb")
 const SCENE_LOG := preload("res://assets/kenney/survival-kit/tree-log-small.glb")
+const SCENE_RES_WOOD := preload("res://assets/kenney/survival-kit/resource-wood.glb")
+const SCENE_RES_STONE := preload("res://assets/kenney/survival-kit/resource-stone.glb")
+const SCENE_TENT_HALF := preload("res://assets/kenney/survival-kit/tent-canvas-half.glb")
+const SCENE_TENT := preload("res://assets/kenney/survival-kit/tent.glb")
 
 const SCENE_WALL_DOOR := preload("res://assets/kenney/fantasy-town-kit/wall-wood-door.glb")
 const SCENE_WALL_WIN := preload("res://assets/kenney/fantasy-town-kit/wall-wood-window-glass.glb")
@@ -32,9 +37,6 @@ const SCENE_LANTERN := preload("res://assets/kenney/fantasy-town-kit/lantern.glb
 const SCENE_TREE_OAK := preload("res://assets/kenney/nature-kit/tree_oak.glb")
 const SCENE_TREE_PINE := preload("res://assets/kenney/nature-kit/tree_pineDefaultA.glb")
 const SCENE_TREE_DET := preload("res://assets/kenney/nature-kit/tree_detailed.glb")
-const SCENE_STUMP := preload("res://assets/kenney/nature-kit/stump_roundDetailed.glb")
-const SCENE_BUSH := preload("res://assets/kenney/nature-kit/plant_bushDetailed.glb")
-const SCENE_BUSH_LARGE := preload("res://assets/kenney/nature-kit/plant_bushLarge.glb")
 const SCENE_ROCK_L := preload("res://assets/kenney/nature-kit/rock_largeA.glb")
 const SCENE_ROCK_SA := preload("res://assets/kenney/nature-kit/rock_smallA.glb")
 const SCENE_MUSHROOM := preload("res://assets/kenney/nature-kit/mushroom_redGroup.glb")
@@ -49,26 +51,92 @@ const FOOD_SCENES: Array[PackedScene] = [
 ]
 
 const MAX_FOOD_STOCK: int = 12
+const MAX_TREES: int = 48
+
+const BUILDING_DEFS: Array[Dictionary] = [
+	{
+		"type": "tent_shelter",
+		"name": "Canvas Tent",
+		"req_tech": "",
+		"wood": 2, "stone": 1, "ore": 0,
+		"max_count": 2,
+		"plots": [Vector3(-0.34, 0.92, -0.34), Vector3(-0.34, 0.92, 0.34)],
+		"yaw": 90.0,
+		"desc": "Sturdy primitive tent shelter",
+	},
+	{
+		"type": "stockpile",
+		"name": "Storage Yard",
+		"req_tech": "stone_tools",
+		"wood": 3, "stone": 2, "ore": 0,
+		"max_count": 1,
+		"plots": [Vector3(0.26, 0.94, 0.04)],
+		"yaw": -90.0,
+		"desc": "Organized wood, stone & ore depot",
+	},
+	{
+		"type": "cottage",
+		"name": "Timber Cottage",
+		"req_tech": "timber_framing",
+		"wood": 4, "stone": 2, "ore": 0,
+		"max_count": 2,
+		"plots": [Vector3(-0.41, 0.89, -0.20), Vector3(-0.41, 0.89, 0.20)],
+		"yaw": 0.0,
+		"desc": "Warm timber dwelling with glowing hearth",
+	},
+	{
+		"type": "bakery",
+		"name": "Market Bakery",
+		"req_tech": "hearth_baking",
+		"wood": 4, "stone": 2, "ore": 0,
+		"max_count": 1,
+		"plots": [Vector3(0.38, 0.91, -0.18)],
+		"yaw": 0.0,
+		"desc": "Bakes bread & expands food pantry",
+	},
+	{
+		"type": "forge",
+		"name": "Village Forge",
+		"req_tech": "metallurgy",
+		"wood": 3, "stone": 3, "ore": 2,
+		"max_count": 1,
+		"plots": [Vector3(0.38, 0.91, 0.20)],
+		"yaw": 0.0,
+		"desc": "Smelts iron & speeds all village tools",
+	},
+]
 
 var planet_terrain: PlanetTerrain
 var lighting: VillageLighting
+var tech_tree: TechTree = TechTree.new()
 var npcs: Array = []
 
 var campfire_pos: Vector3 = Vector3.ZERO
-var campfire_fuel: float = 44.0
+var campfire_fuel: float = 46.0
+var research_pos: Vector3 = Vector3.ZERO
+var stockpile_pos: Vector3 = Vector3.ZERO
 var pantry_pos: Vector3 = Vector3.ZERO
 var forge_pos: Vector3 = Vector3.ZERO
+
 var food_stock: int = 3
+var wood_stock: int = 3
+var stone_stock: int = 2
+var ore_stock: int = 0
 
 var bed_slots: Array[Dictionary] = []
-var tree_nodes: Array[Dictionary] = []
-var bush_nodes: Array[Dictionary] = []
+var trees: Array[TreeEntity] = []
+var bushes: Array[BushEntity] = []
+var mine_nodes: Array[MineNode] = []
+var buildings: Array[BuildingEntity] = []
 
 var _pantry_food_visuals: Array[Node3D] = []
 var _props_root: Node3D
 var _vfx_root: Node3D
 var _cloud_ring: Node3D
 var _fire_logs_visual: Array[Node3D] = []
+
+var _next_tree_id: int = 0
+var _auto_build_timer: float = 8.0
 
 
 func _ready() -> void:
@@ -88,10 +156,11 @@ func _ready() -> void:
 	add_child(lighting)
 	lighting.bind_fireflies(_vfx_root)
 
-	_build_village_square()
-	_build_market_and_forge()
-	_build_cottages()
-	_build_forest_and_berries()
+	tech_tree.tech_unlocked.connect(_on_tech_unlocked)
+
+	_build_primitive_camp()
+	_build_ecological_forest_and_berries()
+	_build_geological_mines()
 	_build_far_planet_scenery()
 	_build_decorations()
 	_build_orbiting_clouds()
@@ -153,54 +222,71 @@ func step(delta: float, sim_scale: float) -> void:
 		campfire_fuel = maxf(0.0, campfire_fuel - 0.50 * sim_dt)
 		_sync_campfire_logs()
 
-	for t in tree_nodes:
-		if not t["available"]:
-			t["cooldown"] -= sim_dt
-			if t["cooldown"] <= 0.0:
-				t["available"] = true
-				t["claimed_by"] = null
-				t["node"].visible = true
-				t["stump"].visible = false
-				t["node"].scale = Vector3.ONE * 0.25
-				var tw := create_tween()
-				tw.tween_property(t["node"], "scale", t["base_scale"], 0.65).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	var growth_mult := tech_tree.get_growth_mult()
+	var tree_snapshot := trees.duplicate()
+	for t in tree_snapshot:
+		if is_instance_valid(t):
+			t.step_ecology(sim_dt, self, growth_mult)
 
-	for b in bush_nodes:
-		if not b["available"]:
-			b["cooldown"] -= sim_dt
-			if b["cooldown"] <= 0.0:
-				b["available"] = true
-				b["claimed_by"] = null
-				for berry in b["berries"]:
-					berry.visible = true
+	for b in bushes:
+		if is_instance_valid(b):
+			b.step_ecology(sim_dt, growth_mult)
+
+	for bld in buildings:
+		if is_instance_valid(bld) and bld.state == BuildingEntity.State.COMPLETED:
+			bld.age_days += sim_dt * 0.5
+
+	_auto_build_timer -= sim_dt
+	if _auto_build_timer <= 0.0:
+		_auto_build_timer = 10.0
+		_maybe_auto_queue_landmark()
 
 
-func _build_village_square() -> void:
-	var fire_root := Node3D.new()
-	fire_root.name = "VillageHearth"
-	_props_root.add_child(fire_root)
-	campfire_pos = _place_on_planet(fire_root, Vector3(0.0, 1.0, 0.0), 0.0)
+func _on_tech_unlocked(_tech_id: String, _tech_data: Dictionary) -> void:
+	_maybe_auto_queue_landmark()
+	colony_stats_changed.emit()
+
+
+func _maybe_auto_queue_landmark() -> void:
+	if get_active_construction_site() != null:
+		return
+	for b_type in ["stockpile", "cottage", "bakery", "forge"]:
+		if can_queue_building(b_type):
+			queue_building(b_type)
+			return
+
+
+# --- Primitive Camp Start ---
+
+func _build_primitive_camp() -> void:
+	# 1. Central Village Hearth
+	var hearth := BuildingEntity.new()
+	hearth.name = "VillageHearth"
+	_props_root.add_child(hearth)
+	campfire_pos = _place_on_planet(hearth, Vector3(0.0, 1.0, 0.0), 0.0)
+	hearth.setup_building("hearth_0", "hearth", "Village Hearth", BuildingEntity.State.COMPLETED, 0, 0, 0, Vector3.UP, 0.0, self, 2.3)
 
 	var pit := SCENE_CAMPFIRE.instantiate()
 	pit.scale = Vector3.ONE * 2.8
-	fire_root.add_child(pit)
+	hearth.completed_root.add_child(pit)
 	apply_stylized_materials(pit)
 
 	var stand := SCENE_CAMPFIRE_STAND.instantiate()
 	stand.scale = Vector3.ONE * 2.5
 	stand.rotation_degrees.y = 35.0
-	fire_root.add_child(stand)
+	hearth.completed_root.add_child(stand)
 	apply_stylized_materials(stand)
 
-	_add_static_cylinder_collider(fire_root, 0.65, 0.8)
-	lighting.bind_campfire(fire_root)
+	_add_static_cylinder_collider(hearth, 0.65, 0.8)
+	lighting.bind_campfire(hearth)
+	buildings.append(hearth)
 
 	for i in 3:
 		var log_node := SCENE_LOG.instantiate()
 		log_node.scale = Vector3.ONE * 1.35
 		log_node.position = Vector3(-1.05 + i * 0.18, 0.12 + (i % 2) * 0.14, 0.85)
 		log_node.rotation_degrees = Vector3(0, 24.0 + i * 11.0, 0)
-		fire_root.add_child(log_node)
+		hearth.completed_root.add_child(log_node)
 		apply_stylized_materials(log_node)
 		_fire_logs_visual.append(log_node)
 
@@ -214,143 +300,227 @@ func _build_village_square() -> void:
 		bench.scale = bench.scale * 1.6
 		apply_stylized_materials(bench)
 
+	# 2. Primitive Research Stone (workbench + stone marker)
+	var r_site := BuildingEntity.new()
+	r_site.name = "ResearchStone"
+	_props_root.add_child(r_site)
+	var r_dir := Vector3(0.02, 0.96, -0.26).normalized()
+	research_pos = _place_on_planet(r_site, r_dir, 0.0)
+	r_site.setup_building("research_0", "research_stone", "Research Stone", BuildingEntity.State.COMPLETED, 0, 0, 0, r_dir, 0.0, self, 2.0)
 
-func _build_market_and_forge() -> void:
-	# Red Market / Bakery Stall
-	var market_root := Node3D.new()
-	market_root.name = "MarketBakery"
-	_props_root.add_child(market_root)
-	pantry_pos = _place_on_planet(market_root, Vector3(0.38, 0.91, -0.18), 0.0)
+	var wb := SCENE_WORKBENCH.instantiate()
+	wb.scale = Vector3.ONE * 2.0
+	r_site.completed_root.add_child(wb)
+	apply_stylized_materials(wb)
 
-	var stall_r := SCENE_STALL_RED.instantiate()
-	stall_r.scale = Vector3.ONE * 1.75
-	stall_r.rotation_degrees.y = -90.0
-	market_root.add_child(stall_r)
-	apply_stylized_materials(stall_r)
+	var st_r := SCENE_RES_STONE.instantiate()
+	st_r.position = Vector3(0.75, 0.0, 0.25)
+	st_r.scale = Vector3.ONE * 1.45
+	r_site.completed_root.add_child(st_r)
+	apply_stylized_materials(st_r, Color(0.55, 0.56, 0.62))
+	_add_static_box_collider(r_site, Vector3(1.4, 1.2, 1.2), Vector3(0.0, 0.6, 0.0))
+	buildings.append(r_site)
+
+	# 3. Camp Cache (initial food pantry & material stockpile until Bakery/Storage Yard are built)
+	var cache := BuildingEntity.new()
+	cache.name = "CampCache"
+	_props_root.add_child(cache)
+	var cache_dir := Vector3(0.24, 0.96, -0.12).normalized()
+	stockpile_pos = _place_on_planet(cache, cache_dir, -40.0)
+	pantry_pos = stockpile_pos
+	forge_pos = stockpile_pos
+	cache.setup_building("cache_0", "stockpile_base", "Camp Cache", BuildingEntity.State.COMPLETED, 0, 0, 0, cache_dir, -40.0, self, 2.0)
 
 	var chest := SCENE_CHEST.instantiate()
 	chest.scale = Vector3.ONE * 2.2
-	chest.position = Vector3(-0.35, 0.0, 1.05)
-	chest.rotation_degrees.y = -35.0
-	market_root.add_child(chest)
+	cache.completed_root.add_child(chest)
 	apply_stylized_materials(chest)
 
-	var barrel_m := SCENE_BARREL.instantiate()
-	barrel_m.scale = Vector3.ONE * 2.3
-	barrel_m.position = Vector3(0.45, 0.0, 1.05)
-	market_root.add_child(barrel_m)
-	apply_stylized_materials(barrel_m)
+	var wood_pile := SCENE_RES_WOOD.instantiate()
+	wood_pile.position = Vector3(0.70, 0.0, 0.25)
+	wood_pile.scale = Vector3.ONE * 1.4
+	cache.completed_root.add_child(wood_pile)
+	apply_stylized_materials(wood_pile)
 
-	_add_static_box_collider(market_root, Vector3(1.8, 1.4, 1.8), Vector3(0.0, 0.7, 0.0))
+	var barrel := SCENE_BARREL.instantiate()
+	barrel.position = Vector3(-0.65, 0.0, 0.20)
+	barrel.scale = Vector3.ONE * 2.1
+	cache.completed_root.add_child(barrel)
+	apply_stylized_materials(barrel)
 
-	var dish_offsets := [
-		Vector3(-0.32, 0.78, -0.25),
-		Vector3(0.05, 0.78, -0.22),
-		Vector3(-0.30, 0.78, 0.16),
-		Vector3(0.05, 0.78, 0.20),
-		Vector3(-0.12, 0.78, -0.02),
-		Vector3(-0.35, 0.42, 1.05),
-		Vector3(0.45, 0.76, 1.05),
-		Vector3(0.22, 0.78, -0.04),
-	]
-	for i in dish_offsets.size():
+	for i in 5:
 		var dish := FOOD_SCENES[i % FOOD_SCENES.size()].instantiate()
-		dish.scale = Vector3.ONE * 1.35
-		dish.position = dish_offsets[i]
-		market_root.add_child(dish)
+		dish.scale = Vector3.ONE * 1.25
+		dish.position = Vector3(-0.65 + float(i) * 0.16, 0.72 if i < 2 else 0.56, 0.20)
+		cache.completed_root.add_child(dish)
 		apply_stylized_materials(dish)
 		_pantry_food_visuals.append(dish)
 
-	# Green Smithy / Forge
-	var forge_root := Node3D.new()
-	forge_root.name = "VillageForge"
-	_props_root.add_child(forge_root)
-	forge_pos = _place_on_planet(forge_root, Vector3(0.38, 0.91, 0.20), 0.0)
+	_add_static_box_collider(cache, Vector3(1.5, 1.2, 1.3), Vector3(0.0, 0.6, 0.0))
+	buildings.append(cache)
 
-	var stall_g := SCENE_STALL_GREEN.instantiate()
-	stall_g.scale = Vector3.ONE * 1.75
-	stall_g.rotation_degrees.y = -90.0
-	forge_root.add_child(stall_g)
-	apply_stylized_materials(stall_g)
+	# 4. Initial Primitive Lean-To Tent on Plot 0 of tent_shelter
+	var tent0 := BuildingEntity.new()
+	tent0.name = "TentShelter_0"
+	_props_root.add_child(tent0)
+	var t_dir := Vector3(-0.34, 0.92, -0.34).normalized()
+	_place_on_planet(tent0, t_dir, 90.0)
+	tent0.setup_building("tent_0", "tent_shelter", "Canvas Tent", BuildingEntity.State.COMPLETED, 2, 1, 0, t_dir, 90.0, self, 2.2)
+	var tent_m := SCENE_TENT_HALF.instantiate()
+	tent_m.scale = Vector3.ONE * 2.35
+	tent0.completed_root.add_child(tent_m)
+	apply_stylized_materials(tent_m)
+	_add_static_box_collider(tent0, Vector3(1.5, 1.4, 1.5), Vector3(0.0, 0.7, 0.0))
+	buildings.append(tent0)
 
-	var anvil := SCENE_ANVIL.instantiate()
-	anvil.scale = Vector3.ONE * 2.7
-	anvil.position = Vector3(-1.15, 0.0, 0.0)
-	anvil.rotation_degrees.y = -90.0
-	forge_root.add_child(anvil)
-	apply_stylized_materials(anvil)
-
-	var barrel_f := SCENE_BARREL.instantiate()
-	barrel_f.scale = Vector3.ONE * 2.4
-	barrel_f.position = Vector3(0.15, 0.0, 1.1)
-	forge_root.add_child(barrel_f)
-	apply_stylized_materials(barrel_f)
-
-	var cart := SCENE_CART.instantiate()
-	cart.scale = Vector3.ONE * 1.35
-	cart.position = Vector3(0.25, 0.0, -1.35)
-	cart.rotation_degrees.y = 25.0
-	forge_root.add_child(cart)
-	apply_stylized_materials(cart)
-
-	var forge_light := OmniLight3D.new()
-	forge_light.position = Vector3(-0.7, 0.95, 0.0)
-	forge_light.light_color = Color(1.0, 0.54, 0.18)
-	forge_light.light_energy = 1.2
-	forge_light.omni_range = 5.5
-	forge_light.omni_attenuation = 1.4
-	forge_root.add_child(forge_light)
-	lighting.register_forge_light(forge_light)
-
-	_add_static_box_collider(forge_root, Vector3(1.8, 1.4, 1.8), Vector3(0.0, 0.7, 0.0))
-
-
-func _build_cottages() -> void:
-	for c_idx in 2:
-		var dir := Vector3(-0.41, 0.89, -0.20 if c_idx == 0 else 0.20)
-		_spawn_cottage("Cottage_%d" % c_idx, dir)
-
-	var porch_dirs := [
+	# 5. Camp Bedrolls
+	var bed_dirs := [
 		Vector3(-0.27, 0.94, -0.25),
 		Vector3(-0.27, 0.94, -0.14),
 		Vector3(-0.27, 0.94, 0.14),
 		Vector3(-0.27, 0.94, 0.25),
 	]
-	for idx in porch_dirs.size():
+	for idx in bed_dirs.size():
 		var slot_root := Node3D.new()
 		slot_root.name = "BedSlot_%d" % idx
 		_props_root.add_child(slot_root)
-		var pos := _place_on_planet(slot_root, porch_dirs[idx], 90.0)
-
+		var pos := _place_on_planet(slot_root, bed_dirs[idx], 90.0)
 		var bed := SCENE_BEDROLL.instantiate()
 		bed.scale = Vector3.ONE * 2.15
 		slot_root.add_child(bed)
 		apply_stylized_materials(bed)
-
-		bed_slots.append({
-			"id": idx,
-			"position": pos,
-			"claimed_by": null,
-		})
+		bed_slots.append({"id": idx, "position": pos, "claimed_by": null})
 
 
-func _spawn_cottage(c_name: String, dir: Vector3) -> void:
-	var root := Node3D.new()
-	root.name = c_name
-	_props_root.add_child(root)
-	_place_on_planet(root, dir, 0.0)
+# --- Building Catalog & Multi-Stage Construction ---
 
+func get_building_def(building_type: String) -> Dictionary:
+	for bd in BUILDING_DEFS:
+		if bd["type"] == building_type:
+			return bd
+	return {}
+
+
+func count_buildings_of_type(building_type: String) -> int:
+	var n := 0
+	for b in buildings:
+		if is_instance_valid(b) and b.building_type == building_type:
+			n += 1
+	return n
+
+
+func is_building_completed(building_type: String) -> bool:
+	for b in buildings:
+		if is_instance_valid(b) and b.building_type == building_type and b.state == BuildingEntity.State.COMPLETED:
+			return true
+	return false
+
+
+func get_active_construction_site() -> BuildingEntity:
+	for b in buildings:
+		if is_instance_valid(b) and b.state == BuildingEntity.State.UNDER_CONSTRUCTION:
+			return b
+	return null
+
+
+func can_queue_building(building_type: String) -> bool:
+	var bd := get_building_def(building_type)
+	if bd.is_empty():
+		return false
+	var req: String = bd["req_tech"]
+	if not req.is_empty() and not tech_tree.is_unlocked(req):
+		return false
+	return count_buildings_of_type(building_type) < int(bd["max_count"])
+
+
+func queue_building(building_type: String) -> BuildingEntity:
+	if not can_queue_building(building_type):
+		return null
+	var bd := get_building_def(building_type)
+	var existing_cnt := count_buildings_of_type(building_type)
+	var plots: Array = bd["plots"]
+	var plot_dir: Vector3 = (plots[existing_cnt % plots.size()] as Vector3).normalized()
+	var yaw := float(bd["yaw"])
+
+	var site := BuildingEntity.new()
+	site.name = "%s_%d" % [building_type.capitalize(), existing_cnt]
+	_props_root.add_child(site)
+	_place_on_planet(site, plot_dir, yaw)
+	site.setup_building(
+		"%s_%d" % [building_type, existing_cnt],
+		building_type,
+		bd["name"],
+		BuildingEntity.State.UNDER_CONSTRUCTION,
+		int(bd["wood"]),
+		int(bd["stone"]),
+		int(bd["ore"]),
+		plot_dir,
+		yaw,
+		self,
+		2.6
+	)
+	buildings.append(site)
+	colony_stats_changed.emit()
+	return site
+
+
+func complete_building(site: BuildingEntity) -> void:
+	if not is_instance_valid(site):
+		return
+	site.state = BuildingEntity.State.COMPLETED
+	site.build_progress = 100.0
+	site._sync_state_visuals()
+
+	match site.building_type:
+		"tent_shelter":
+			var tent_m := SCENE_TENT.instantiate()
+			tent_m.scale = Vector3.ONE * 2.35
+			site.completed_root.add_child(tent_m)
+			apply_stylized_materials(tent_m)
+			_add_static_box_collider(site, Vector3(1.6, 1.5, 1.6), Vector3(0.0, 0.75, 0.0))
+		"stockpile":
+			stockpile_pos = site.global_position
+			var wb := SCENE_CHEST.instantiate()
+			wb.scale = Vector3.ONE * 2.5
+			site.completed_root.add_child(wb)
+			apply_stylized_materials(wb)
+			var b1 := SCENE_BARREL.instantiate()
+			b1.position = Vector3(0.8, 0.0, 0.0)
+			b1.scale = Vector3.ONE * 2.3
+			site.completed_root.add_child(b1)
+			apply_stylized_materials(b1)
+			var cart := SCENE_CART.instantiate()
+			cart.position = Vector3(-0.8, 0.0, 0.35)
+			cart.scale = Vector3.ONE * 1.4
+			site.completed_root.add_child(cart)
+			apply_stylized_materials(cart)
+			_add_static_box_collider(site, Vector3(1.8, 1.3, 1.6), Vector3(0.0, 0.65, 0.0))
+		"cottage":
+			_populate_cottage_visuals(site)
+		"bakery":
+			_populate_bakery_visuals(site)
+		"forge":
+			_populate_forge_visuals(site)
+
+	site.completed_root.scale = Vector3.ONE * 0.25
+	var tw := create_tween()
+	tw.tween_property(site.completed_root, "scale", Vector3.ONE, 0.55).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	var up := site.global_position.normalized()
+	VfxFactory.spawn_burst(_vfx_root, site.global_position + up * 1.2, "social")
+	colony_stats_changed.emit()
+
+
+func _populate_cottage_visuals(site: BuildingEntity) -> void:
 	var s := 1.58
 	var house := Node3D.new()
 	house.scale = Vector3.ONE * s
-	root.add_child(house)
+	site.completed_root.add_child(house)
 
 	for z_off: float in [-0.5, 0.5]:
 		var is_north: bool = z_off < 0.0
 		var front_wall := (SCENE_WALL_DOOR if is_north else SCENE_WALL_WIN).instantiate()
 		front_wall.position = Vector3(0.0, 0.0, z_off)
 		house.add_child(front_wall)
-
 		var back_wall := SCENE_WALL_CROSS.instantiate()
 		back_wall.position = Vector3(0.0, 0.0, z_off)
 		back_wall.rotation_degrees.y = 180.0
@@ -376,7 +546,7 @@ func _spawn_cottage(c_name: String, dir: Vector3) -> void:
 	house.add_child(chimney)
 
 	apply_stylized_materials(house)
-	VfxFactory.create_chimney_smoke(root, Vector3(-0.35 * s, 2.25 * s, -0.45 * s))
+	VfxFactory.create_chimney_smoke(site.completed_root, Vector3(-0.35 * s, 2.25 * s, -0.45 * s))
 
 	var glow_mat := ShaderMaterial.new()
 	glow_mat.shader = SHADER_PROP
@@ -390,7 +560,7 @@ func _spawn_cottage(c_name: String, dir: Vector3) -> void:
 	win_core.mesh = box_m
 	win_core.position = Vector3(0.0, 0.52 * s, 0.0)
 	win_core.material_override = glow_mat
-	root.add_child(win_core)
+	site.completed_root.add_child(win_core)
 
 	var porch_light := OmniLight3D.new()
 	porch_light.position = Vector3(0.85 * s, 0.85 * s, 0.35 * s)
@@ -398,50 +568,130 @@ func _spawn_cottage(c_name: String, dir: Vector3) -> void:
 	porch_light.light_energy = 0.0
 	porch_light.omni_range = 4.8
 	porch_light.omni_attenuation = 1.4
-	root.add_child(porch_light)
+	site.completed_root.add_child(porch_light)
 
 	lighting.register_window_glow(glow_mat, porch_light)
-	_add_static_box_collider(root, Vector3(1.1 * s, 2.0 * s, 2.1 * s), Vector3(0.0, 1.0 * s, 0.0))
+	_add_static_box_collider(site, Vector3(1.1 * s, 2.0 * s, 2.1 * s), Vector3(0.0, 1.0 * s, 0.0))
 
 
-func _build_forest_and_berries() -> void:
-	var tree_defs := [
-		{"dir": Vector3(-0.20, 0.85, -0.52), "scene": SCENE_TREE_OAK, "scale": 2.9, "harvest": true},
-		{"dir": Vector3(0.12, 0.84, -0.54), "scene": SCENE_TREE_PINE, "scale": 3.1, "harvest": true},
-		{"dir": Vector3(0.40, 0.80, -0.46), "scene": SCENE_TREE_DET, "scale": 2.8, "harvest": true},
-		{"dir": Vector3(0.56, 0.80, -0.22), "scene": SCENE_TREE_OAK, "scale": 3.0, "harvest": true},
-		{"dir": Vector3(0.58, 0.82, 0.04), "scene": SCENE_TREE_PINE, "scale": 3.2, "harvest": true},
+func _populate_bakery_visuals(site: BuildingEntity) -> void:
+	pantry_pos = site.global_position
+	var stall_r := SCENE_STALL_RED.instantiate()
+	stall_r.scale = Vector3.ONE * 1.75
+	stall_r.rotation_degrees.y = -90.0
+	site.completed_root.add_child(stall_r)
+	apply_stylized_materials(stall_r)
+
+	var chest := SCENE_CHEST.instantiate()
+	chest.scale = Vector3.ONE * 2.2
+	chest.position = Vector3(-0.35, 0.0, 1.05)
+	chest.rotation_degrees.y = -35.0
+	site.completed_root.add_child(chest)
+	apply_stylized_materials(chest)
+
+	var barrel_m := SCENE_BARREL.instantiate()
+	barrel_m.scale = Vector3.ONE * 2.3
+	barrel_m.position = Vector3(0.45, 0.0, 1.05)
+	site.completed_root.add_child(barrel_m)
+	apply_stylized_materials(barrel_m)
+	_add_static_box_collider(site, Vector3(1.8, 1.4, 1.8), Vector3(0.0, 0.7, 0.0))
+
+	for dv in _pantry_food_visuals:
+		if is_instance_valid(dv):
+			dv.queue_free()
+	_pantry_food_visuals.clear()
+
+	var dish_offsets := [
+		Vector3(-0.32, 0.78, -0.25), Vector3(0.05, 0.78, -0.22),
+		Vector3(-0.30, 0.78, 0.16), Vector3(0.05, 0.78, 0.20),
+		Vector3(-0.12, 0.78, -0.02), Vector3(-0.35, 0.42, 1.05),
+		Vector3(0.45, 0.76, 1.05), Vector3(0.22, 0.78, -0.04),
 	]
-	for idx in tree_defs.size():
-		var td: Dictionary = tree_defs[idx]
-		var holder := Node3D.new()
-		holder.name = "Tree_%d" % idx
-		_props_root.add_child(holder)
-		var pos := _place_on_planet(holder, td["dir"], randf_range(0.0, 360.0))
+	for i in dish_offsets.size():
+		var dish := FOOD_SCENES[i % FOOD_SCENES.size()].instantiate()
+		dish.scale = Vector3.ONE * 1.35
+		dish.position = dish_offsets[i]
+		site.completed_root.add_child(dish)
+		apply_stylized_materials(dish)
+		_pantry_food_visuals.append(dish)
+	_sync_pantry_visuals()
 
-		var tree_inst: Node3D = td["scene"].instantiate()
-		var base_s := Vector3.ONE * float(td["scale"])
-		tree_inst.scale = base_s
-		holder.add_child(tree_inst)
-		_apply_foliage_wind(tree_inst, idx)
-		_add_static_cylinder_collider(holder, 0.42, 2.2)
 
-		var stump := SCENE_STUMP.instantiate()
-		stump.scale = Vector3.ONE * 2.2
-		stump.visible = false
-		holder.add_child(stump)
-		apply_stylized_materials(stump, Color(0.50, 0.34, 0.22))
+func _populate_forge_visuals(site: BuildingEntity) -> void:
+	forge_pos = site.global_position
+	var stall_g := SCENE_STALL_GREEN.instantiate()
+	stall_g.scale = Vector3.ONE * 1.75
+	stall_g.rotation_degrees.y = -90.0
+	site.completed_root.add_child(stall_g)
+	apply_stylized_materials(stall_g)
 
-		tree_nodes.append({
-			"id": idx,
-			"position": pos,
-			"node": tree_inst,
-			"stump": stump,
-			"base_scale": base_s,
-			"available": true,
-			"cooldown": 0.0,
-			"claimed_by": null,
-		})
+	var anvil := SCENE_ANVIL.instantiate()
+	anvil.scale = Vector3.ONE * 2.7
+	anvil.position = Vector3(-1.15, 0.0, 0.0)
+	anvil.rotation_degrees.y = -90.0
+	site.completed_root.add_child(anvil)
+	apply_stylized_materials(anvil)
+
+	var barrel_f := SCENE_BARREL.instantiate()
+	barrel_f.scale = Vector3.ONE * 2.4
+	barrel_f.position = Vector3(0.15, 0.0, 1.1)
+	site.completed_root.add_child(barrel_f)
+	apply_stylized_materials(barrel_f)
+
+	var cart := SCENE_CART.instantiate()
+	cart.scale = Vector3.ONE * 1.35
+	cart.position = Vector3(0.25, 0.0, -1.35)
+	cart.rotation_degrees.y = 25.0
+	site.completed_root.add_child(cart)
+	apply_stylized_materials(cart)
+
+	var forge_light := OmniLight3D.new()
+	forge_light.position = Vector3(-0.7, 0.95, 0.0)
+	forge_light.light_color = Color(1.0, 0.54, 0.18)
+	forge_light.light_energy = 1.2
+	forge_light.omni_range = 5.5
+	forge_light.omni_attenuation = 1.4
+	site.completed_root.add_child(forge_light)
+	lighting.register_forge_light(forge_light)
+	_add_static_box_collider(site, Vector3(1.8, 1.4, 1.8), Vector3(0.0, 0.7, 0.0))
+
+
+# --- Ecological Forest & Seed Dispersal ---
+
+func _spawn_tree(dir: Vector3, species: String, stage: int, generation: int, base_scale: float = 2.7) -> TreeEntity:
+	var t := TreeEntity.new()
+	t.name = "Tree_%s_%d" % [species, _next_tree_id]
+	_props_root.add_child(t)
+	_place_on_planet(t, dir, randf_range(0.0, 360.0))
+	var cell_info := planet_terrain.get_cell_info(dir)
+	t.setup_tree(
+		_next_tree_id,
+		species,
+		stage,
+		float(cell_info["fertility"]),
+		float(cell_info["moisture"]),
+		generation,
+		self,
+		base_scale
+	)
+	_next_tree_id += 1
+	trees.append(t)
+	return t
+
+
+func _build_ecological_forest_and_berries() -> void:
+	var forest_defs := [
+		{"dir": Vector3(-0.20, 0.85, -0.52), "species": "Oak", "stage": TreeEntity.Stage.MATURE, "scale": 2.85},
+		{"dir": Vector3(0.12, 0.84, -0.54), "species": "Pine", "stage": TreeEntity.Stage.ANCIENT, "scale": 3.05},
+		{"dir": Vector3(0.40, 0.80, -0.46), "species": "Wildwood", "stage": TreeEntity.Stage.MATURE, "scale": 2.75},
+		{"dir": Vector3(0.56, 0.80, -0.22), "species": "Oak", "stage": TreeEntity.Stage.MATURE, "scale": 2.95},
+		{"dir": Vector3(0.58, 0.82, 0.04), "species": "Pine", "stage": TreeEntity.Stage.ANCIENT, "scale": 3.10},
+		{"dir": Vector3(-0.04, 0.82, -0.60), "species": "Pine", "stage": TreeEntity.Stage.SAPLING, "scale": 2.75},
+		{"dir": Vector3(0.28, 0.82, -0.56), "species": "Oak", "stage": TreeEntity.Stage.SAPLING, "scale": 2.80},
+		{"dir": Vector3(0.50, 0.78, -0.36), "species": "Wildwood", "stage": TreeEntity.Stage.SEED, "scale": 2.70},
+	]
+	for fd in forest_defs:
+		_spawn_tree(fd["dir"], fd["species"], int(fd["stage"]), 1, float(fd["scale"]))
 
 	var bush_dirs := [
 		Vector3(0.42, 0.83, 0.37),
@@ -451,57 +701,113 @@ func _build_forest_and_berries() -> void:
 		Vector3(0.42, 0.76, 0.52),
 	]
 	for idx in bush_dirs.size():
-		var holder := Node3D.new()
-		holder.name = "BerryBush_%d" % idx
-		_props_root.add_child(holder)
-		var bpos := _place_on_planet(holder, bush_dirs[idx], idx * 57.0)
+		var b := BushEntity.new()
+		b.name = "BerryBush_%d" % idx
+		_props_root.add_child(b)
+		_place_on_planet(b, bush_dirs[idx], idx * 57.0)
+		var ci := planet_terrain.get_cell_info(bush_dirs[idx])
+		b.setup_bush(idx, 3 + (idx % 2), float(ci["fertility"]), self)
+		bushes.append(b)
 
-		var bush: Node3D = (SCENE_BUSH if idx % 2 == 0 else SCENE_BUSH_LARGE).instantiate()
-		bush.scale = Vector3.ONE * 2.15
-		holder.add_child(bush)
-		_apply_foliage_wind(bush, idx + 20)
-		_add_static_cylinder_collider(holder, 0.55, 0.9)
 
-		var berries: Array[Node3D] = []
-		for bi in 3:
-			var angle := (TAU / 3.0) * bi + idx * 0.4
-			var berry := FOOD_SCENES[1].instantiate()
-			berry.scale = Vector3.ONE * 0.65
-			berry.position = Vector3(cos(angle) * 0.42, 0.44 + (bi % 2) * 0.14, sin(angle) * 0.42)
-			holder.add_child(berry)
-			apply_stylized_materials(berry)
-			berries.append(berry)
+func count_living_trees() -> int:
+	var n := 0
+	for t in trees:
+		if is_instance_valid(t) and t.stage != TreeEntity.Stage.STUMP:
+			n += 1
+	return n
 
-		bush_nodes.append({
-			"id": idx,
-			"position": bpos,
-			"node": holder,
-			"berries": berries,
-			"available": true,
-			"cooldown": 0.0,
-			"claimed_by": null,
-		})
+
+func _is_valid_seed_spot(world_pt: Vector3) -> bool:
+	var d := world_pt.normalized()
+	var ci := planet_terrain.get_cell_info(d)
+	if bool(ci["is_water"]) or bool(ci["blocked"]):
+		return false
+	if float(ci["fertility"]) < 0.45:
+		return false
+	# Protect North Cap village plaza & build plots from wild tree encroachment
+	if world_pt.distance_to(Vector3.UP * 11.5) < 4.8:
+		return false
+	for t in trees:
+		if is_instance_valid(t) and t.global_position.distance_to(world_pt) < 2.0:
+			return false
+	for bld in buildings:
+		if is_instance_valid(bld) and bld.global_position.distance_to(world_pt) < 2.4:
+			return false
+	return true
+
+
+func try_disperse_seed_from(parent_tree: TreeEntity) -> bool:
+	if count_living_trees() >= MAX_TREES or not is_instance_valid(parent_tree):
+		return false
+	var p_pos := parent_tree.global_position
+	var b := get_surface_basis(p_pos.normalized())
+	for _attempt in 12:
+		var ang := randf_range(0.0, TAU)
+		var dist := randf_range(2.4, 5.5)
+		var cand_dir := (p_pos + (b.x * cos(ang) + b.z * sin(ang)) * dist).normalized()
+		var surf_pt := get_surface_point(cand_dir)
+		if _is_valid_seed_spot(surf_pt):
+			_spawn_tree(cand_dir, parent_tree.species, TreeEntity.Stage.SEED, parent_tree.generation + 1, parent_tree.base_scale)
+			return true
+	return false
+
+
+func plant_seed_near_village() -> TreeEntity:
+	if count_living_trees() >= MAX_TREES:
+		return null
+	for _attempt in 18:
+		var ang := randf_range(-PI * 0.85, PI * 0.25)
+		var r_rad := randf_range(0.46, 0.72)
+		var cand_dir := Vector3(cos(ang) * r_rad, 0.82, sin(ang) * r_rad).normalized()
+		var surf_pt := get_surface_point(cand_dir)
+		if _is_valid_seed_spot(surf_pt):
+			var sp: String = ["Oak", "Pine", "Wildwood"][_next_tree_id % 3]
+			return _spawn_tree(cand_dir, sp, TreeEntity.Stage.SEED, 1, 2.75)
+	return null
+
+
+func remove_decayed_tree(t: TreeEntity) -> void:
+	trees.erase(t)
+	if is_instance_valid(t):
+		t.queue_free()
+
+
+# --- Geological Mines ---
+
+func _build_geological_mines() -> void:
+	var mine_specs := [
+		{"dir": Vector3(-0.56, 0.82, -0.14), "kind": MineNode.Kind.STONE, "name": "West Granite Outcrop", "depth": 1, "amt": 6},
+		{"dir": Vector3(-0.50, 0.84, 0.04), "kind": MineNode.Kind.STONE, "name": "Camp Limestone Vein", "depth": 1, "amt": 6},
+		{"dir": Vector3(-0.22, 0.84, -0.58), "kind": MineNode.Kind.STONE, "name": "North Ridge Granite", "depth": 2, "amt": 6},
+		{"dir": Vector3(-0.62, 0.72, -0.34), "kind": MineNode.Kind.COPPER, "name": "Western Copper Seam", "depth": 4, "amt": 5},
+		{"dir": Vector3(0.62, 0.72, -0.26), "kind": MineNode.Kind.COPPER, "name": "Eastern Copper Lode", "depth": 5, "amt": 5},
+		{"dir": Vector3(-0.44, 0.62, -0.66), "kind": MineNode.Kind.IRON, "name": "Deep Iron Vein", "depth": 8, "amt": 6},
+		{"dir": Vector3(0.42, 0.56, -0.71), "kind": MineNode.Kind.IRON, "name": "Highland Iron Seam", "depth": 9, "amt": 6},
+	]
+	for idx in mine_specs.size():
+		var ms: Dictionary = mine_specs[idx]
+		var mn := MineNode.new()
+		mn.name = "MineNode_%d" % idx
+		_props_root.add_child(mn)
+		_place_on_planet(mn, ms["dir"], float(idx * 43))
+		mn.setup_mine(idx, int(ms["kind"]), ms["name"], int(ms["depth"]), int(ms["amt"]), self)
+		mine_nodes.append(mn)
 
 
 func _build_far_planet_scenery() -> void:
-	# Populate the rest of the small planet with scenic pines, oaks, boulders, and flowers
 	var cells := planet_terrain.get_cells()
 	var placed := 0
-	for i in range(0, cells.size(), 11):
+	for i in range(0, cells.size(), 21):
 		var c: Dictionary = cells[i]
 		var d: Vector3 = c["dir"]
-		if c["is_water"] or c["blocked"] or d.y > 0.62:
+		if c["is_water"] or c["blocked"] or d.y > 0.58:
 			continue
 		var tile: int = c["tile"]
 		if tile == PlanetTerrain.Tile.GRASS_TOP:
-			var holder := Node3D.new()
-			_props_root.add_child(holder)
-			_place_on_planet(holder, d, float((i * 47) % 360))
-			var sc: PackedScene = SCENE_TREE_PINE if (placed % 3 != 0) else SCENE_TREE_OAK
-			var t: Node3D = sc.instantiate()
-			t.scale = Vector3.ONE * (2.6 + float(placed % 3) * 0.35)
-			holder.add_child(t)
-			_apply_foliage_wind(t, placed + 5)
+			var sp: String = "Pine" if (placed % 3 != 0) else "Oak"
+			var stg := TreeEntity.Stage.ANCIENT if (placed % 4 == 0) else TreeEntity.Stage.MATURE
+			_spawn_tree(d, sp, stg, 1, 2.6 + float(placed % 3) * 0.30)
 			placed += 1
 		elif tile == PlanetTerrain.Tile.ROCK_MOSS or tile == PlanetTerrain.Tile.STONE:
 			var r: Node3D = (SCENE_ROCK_L if placed % 2 == 0 else SCENE_ROCK_SA).instantiate()
@@ -562,7 +868,6 @@ func _build_orbiting_clouds() -> void:
 
 	var cloud_mat := ShaderMaterial.new()
 	cloud_mat.shader = SHADER_CLOUDS
-	lighting.register_cloud_material(cloud_mat)
 
 	var puff_mesh := SphereMesh.new()
 	puff_mesh.radius = 0.85
@@ -589,7 +894,7 @@ func _build_orbiting_clouds() -> void:
 			cloud.add_child(m)
 
 
-func _apply_foliage_wind(root: Node3D, variant_idx: int) -> void:
+func apply_foliage_wind(root: Node3D, variant_idx: int) -> void:
 	var leaf_palette := [
 		Color(0.22, 0.48, 0.18),
 		Color(0.16, 0.40, 0.20),
@@ -685,6 +990,10 @@ func get_vfx_root() -> Node3D:
 	return _vfx_root
 
 
+func get_props_root() -> Node3D:
+	return _props_root
+
+
 func add_food(amount: int) -> void:
 	food_stock = mini(MAX_FOOD_STOCK, food_stock + amount)
 	_sync_pantry_visuals()
@@ -700,6 +1009,46 @@ func consume_food(amount: int = 1) -> bool:
 	return true
 
 
+func add_wood(amount: int) -> void:
+	wood_stock += amount
+	colony_stats_changed.emit()
+
+
+func add_stone(amount: int) -> void:
+	stone_stock += amount
+	colony_stats_changed.emit()
+
+
+func add_ore(amount: int) -> void:
+	ore_stock += amount
+	colony_stats_changed.emit()
+
+
+func has_material(kind: String, amount: int = 1) -> bool:
+	match kind:
+		"wood":
+			return wood_stock >= amount
+		"stone":
+			return stone_stock >= amount
+		"ore":
+			return ore_stock >= amount
+	return false
+
+
+func consume_material(kind: String, amount: int = 1) -> bool:
+	if not has_material(kind, amount):
+		return false
+	match kind:
+		"wood":
+			wood_stock -= amount
+		"stone":
+			stone_stock -= amount
+		"ore":
+			ore_stock -= amount
+	colony_stats_changed.emit()
+	return true
+
+
 func add_campfire_fuel(amount: float) -> void:
 	campfire_fuel = clampf(campfire_fuel + amount, 0.0, 100.0)
 	_sync_campfire_logs()
@@ -709,13 +1058,15 @@ func add_campfire_fuel(amount: float) -> void:
 func _sync_pantry_visuals() -> void:
 	var shown := mini(_pantry_food_visuals.size(), food_stock)
 	for i in _pantry_food_visuals.size():
-		_pantry_food_visuals[i].visible = i < shown
+		if is_instance_valid(_pantry_food_visuals[i]):
+			_pantry_food_visuals[i].visible = i < shown
 
 
 func _sync_campfire_logs() -> void:
 	var count := 3 if campfire_fuel > 60.0 else (2 if campfire_fuel > 30.0 else (1 if campfire_fuel > 5.0 else 0))
 	for i in _fire_logs_visual.size():
-		_fire_logs_visual[i].visible = i < count
+		if is_instance_valid(_fire_logs_visual[i]):
+			_fire_logs_visual[i].visible = i < count
 
 
 func claim_free_bed(npc: Node) -> int:
@@ -733,106 +1084,6 @@ func release_bed(bed_id: int, npc: Node) -> void:
 		bed_slots[bed_id]["claimed_by"] = null
 
 
-func claim_nearest_tree(from_pos: Vector3, npc: Node) -> int:
-	var best_id := -1
-	var best_dist := INF
-	for t in tree_nodes:
-		if t["available"] and (t["claimed_by"] == null or not is_instance_valid(t["claimed_by"]) or t["claimed_by"] == npc):
-			var d := from_pos.distance_squared_to(t["position"])
-			if d < best_dist:
-				best_dist = d
-				best_id = t["id"]
-	if best_id != -1:
-		for t in tree_nodes:
-			if t["id"] == best_id:
-				t["claimed_by"] = npc
-	return best_id
-
-
-func complete_tree_chop(tree_id: int, npc: Node) -> void:
-	for t in tree_nodes:
-		if t["id"] == tree_id:
-			t["available"] = false
-			t["cooldown"] = 24.0
-			t["claimed_by"] = null
-			t["node"].visible = false
-			t["stump"].visible = true
-			var up: Vector3 = t["position"].normalized()
-			VfxFactory.spawn_burst(_vfx_root, t["position"] + up * 0.8, "chop")
-			PhysicsProps.spawn_dropped_log(_props_root, t["position"])
-			return
-
-
-func release_tree(tree_id: int, npc: Node) -> void:
-	for t in tree_nodes:
-		if t["id"] == tree_id and t["claimed_by"] == npc:
-			t["claimed_by"] = null
-
-
-func get_tree_pos(tree_id: int) -> Vector3:
-	for t in tree_nodes:
-		if t["id"] == tree_id:
-			return t["position"]
-	return Vector3.ZERO
-
-
-func has_available_tree(npc: Node) -> bool:
-	for t in tree_nodes:
-		if t["available"] and (t["claimed_by"] == null or not is_instance_valid(t["claimed_by"]) or t["claimed_by"] == npc):
-			return true
-	return false
-
-
-func claim_nearest_bush(from_pos: Vector3, npc: Node) -> int:
-	var best_id := -1
-	var best_dist := INF
-	for b in bush_nodes:
-		if b["available"] and (b["claimed_by"] == null or not is_instance_valid(b["claimed_by"]) or b["claimed_by"] == npc):
-			var d := from_pos.distance_squared_to(b["position"])
-			if d < best_dist:
-				best_dist = d
-				best_id = b["id"]
-	if best_id != -1:
-		for b in bush_nodes:
-			if b["id"] == best_id:
-				b["claimed_by"] = npc
-	return best_id
-
-
-func complete_bush_forage(bush_id: int, npc: Node) -> void:
-	for b in bush_nodes:
-		if b["id"] == bush_id:
-			b["available"] = false
-			b["cooldown"] = 20.0
-			b["claimed_by"] = null
-			for berry in b["berries"]:
-				berry.visible = false
-			var up: Vector3 = b["position"].normalized()
-			VfxFactory.spawn_burst(_vfx_root, b["position"] + up * 0.5, "forage")
-			PhysicsProps.spawn_dropped_food(_props_root, b["position"])
-			return
-
-
-func release_bush(bush_id: int, npc: Node) -> void:
-	for b in bush_nodes:
-		if b["id"] == bush_id and b["claimed_by"] == npc:
-			b["claimed_by"] = null
-
-
-func get_bush_pos(bush_id: int) -> Vector3:
-	for b in bush_nodes:
-		if b["id"] == bush_id:
-			return b["position"]
-	return Vector3.ZERO
-
-
-func has_available_bush(npc: Node) -> bool:
-	for b in bush_nodes:
-		if b["available"] and (b["claimed_by"] == null or not is_instance_valid(b["claimed_by"]) or b["claimed_by"] == npc):
-			return true
-	return false
-
-
 func has_free_bed(npc: Node) -> bool:
 	for slot in bed_slots:
 		if slot["claimed_by"] == null or not is_instance_valid(slot["claimed_by"]) or slot["claimed_by"] == npc:
@@ -840,21 +1091,191 @@ func has_free_bed(npc: Node) -> bool:
 	return false
 
 
+# --- Tree Reservations ---
+
+func _find_tree(tree_id: int) -> TreeEntity:
+	for t in trees:
+		if is_instance_valid(t) and t.tree_id == tree_id:
+			return t
+	return null
+
+
+func claim_nearest_tree(from_pos: Vector3, npc: Node) -> int:
+	var best: TreeEntity = null
+	var best_dist := INF
+	for t in trees:
+		if is_instance_valid(t) and t.is_harvestable(npc):
+			var d := from_pos.distance_squared_to(t.global_position)
+			if d < best_dist:
+				best_dist = d
+				best = t
+	if best != null:
+		best.claimed_by = npc
+		return best.tree_id
+	return -1
+
+
+func complete_tree_chop(tree_id: int, _npc: Node) -> int:
+	var t := _find_tree(tree_id)
+	if t == null:
+		return 1
+	var up := t.global_position.normalized()
+	VfxFactory.spawn_burst(_vfx_root, t.global_position + up * 0.8, "chop")
+	PhysicsProps.spawn_dropped_log(_props_root, t.global_position)
+	return t.fell_tree(self)
+
+
+func release_tree(tree_id: int, npc: Node) -> void:
+	var t := _find_tree(tree_id)
+	if t != null and t.claimed_by == npc:
+		t.claimed_by = null
+
+
+func get_tree_pos(tree_id: int) -> Vector3:
+	var t := _find_tree(tree_id)
+	return t.global_position if t != null else Vector3.ZERO
+
+
+func has_available_tree(npc: Node) -> bool:
+	for t in trees:
+		if is_instance_valid(t) and t.is_harvestable(npc):
+			return true
+	return false
+
+
+# --- Berry Bush Reservations ---
+
+func _find_bush(bush_id: int) -> BushEntity:
+	for b in bushes:
+		if is_instance_valid(b) and b.bush_id == bush_id:
+			return b
+	return null
+
+
+func claim_nearest_bush(from_pos: Vector3, npc: Node) -> int:
+	var best: BushEntity = null
+	var best_dist := INF
+	for b in bushes:
+		if is_instance_valid(b) and b.is_harvestable(npc):
+			var d := from_pos.distance_squared_to(b.global_position)
+			if d < best_dist:
+				best_dist = d
+				best = b
+	if best != null:
+		best.claimed_by = npc
+		return best.bush_id
+	return -1
+
+
+func complete_bush_forage(bush_id: int, _npc: Node) -> int:
+	var b := _find_bush(bush_id)
+	if b == null:
+		return 1
+	var up := b.global_position.normalized()
+	VfxFactory.spawn_burst(_vfx_root, b.global_position + up * 0.5, "forage")
+	PhysicsProps.spawn_dropped_food(_props_root, b.global_position)
+	return b.harvest_berry()
+
+
+func release_bush(bush_id: int, npc: Node) -> void:
+	var b := _find_bush(bush_id)
+	if b != null and b.claimed_by == npc:
+		b.claimed_by = null
+
+
+func get_bush_pos(bush_id: int) -> Vector3:
+	var b := _find_bush(bush_id)
+	return b.global_position if b != null else Vector3.ZERO
+
+
+func has_available_bush(npc: Node) -> bool:
+	for b in bushes:
+		if is_instance_valid(b) and b.is_harvestable(npc):
+			return true
+	return false
+
+
+# --- Mine Vein Reservations ---
+
+func _find_mine(mine_id: int) -> MineNode:
+	for mn in mine_nodes:
+		if is_instance_valid(mn) and mn.mine_id == mine_id:
+			return mn
+	return null
+
+
+func claim_nearest_mine(from_pos: Vector3, npc: Node, prefer_kind: String = "") -> int:
+	var best: MineNode = null
+	var best_score := INF
+	for mn in mine_nodes:
+		if is_instance_valid(mn) and mn.is_minable_by(npc, tech_tree):
+			var d := from_pos.distance_squared_to(mn.global_position)
+			if not prefer_kind.is_empty() and mn.get_item_kind() == prefer_kind:
+				d *= 0.25
+			if d < best_score:
+				best_score = d
+				best = mn
+	if best != null:
+		best.claimed_by = npc
+		return best.mine_id
+	return -1
+
+
+func complete_mine_dig(mine_id: int, _npc: Node) -> String:
+	var mn := _find_mine(mine_id)
+	if mn == null:
+		return "stone"
+	return mn.extract_one(self)
+
+
+func release_mine(mine_id: int, npc: Node) -> void:
+	var mn := _find_mine(mine_id)
+	if mn != null and mn.claimed_by == npc:
+		mn.claimed_by = null
+
+
+func get_mine_pos(mine_id: int) -> Vector3:
+	var mn := _find_mine(mine_id)
+	return mn.global_position if mn != null else Vector3.ZERO
+
+
+func get_mine_hardness(mine_id: int) -> float:
+	var mn := _find_mine(mine_id)
+	return mn.hardness if mn != null else 0.5
+
+
+func has_available_mine(npc: Node) -> bool:
+	for mn in mine_nodes:
+		if is_instance_valid(mn) and mn.is_minable_by(npc, tech_tree):
+			return true
+	return false
+
+
 func describe_drop_context(pos: Vector3, dragged_npc: Node) -> Dictionary:
-	if pos.distance_to(pantry_pos) <= 2.7:
+	var site := get_active_construction_site()
+	if site != null and pos.distance_to(site.global_position) <= 2.6:
+		return {"label": "Drop at %s Site (Build)" % site.display_name, "target": "build"}
+	if pos.distance_to(research_pos) <= 2.4:
+		return {"label": "Drop at Research Stone", "target": "research"}
+	if is_building_completed("bakery") and pos.distance_to(pantry_pos) <= 2.7:
 		return {"label": "Drop at Market Bakery", "target": "pantry"}
-	if pos.distance_to(forge_pos) <= 2.7:
+	if is_building_completed("forge") and pos.distance_to(forge_pos) <= 2.7:
 		return {"label": "Drop at Village Forge", "target": "forge"}
 	if pos.distance_to(campfire_pos) <= 2.7:
 		return {"label": "Drop at Village Hearth", "target": "campfire"}
+	if pos.distance_to(stockpile_pos) <= 2.5:
+		return {"label": "Drop at Stockpile", "target": "pantry"}
+	for mn in mine_nodes:
+		if is_instance_valid(mn) and mn.remaining > 0 and pos.distance_to(mn.global_position) <= 2.5:
+			return {"label": "Drop at %s (Mine)" % mn.formation_name, "target": "mine"}
 	for slot in bed_slots:
 		if pos.distance_to(slot["position"]) <= 2.3:
-			return {"label": "Drop at Cottage Porch", "target": "bed"}
-	for t in tree_nodes:
-		if t["available"] and pos.distance_to(t["position"]) <= 2.6:
-			return {"label": "Drop at Tree (Chop)", "target": "tree"}
-	for b in bush_nodes:
-		if b["available"] and pos.distance_to(b["position"]) <= 2.4:
+			return {"label": "Drop at Camp Bedroll", "target": "bed"}
+	for t in trees:
+		if is_instance_valid(t) and t.is_harvestable(null) and pos.distance_to(t.global_position) <= 2.6:
+			return {"label": "Drop at %s (Chop)" % t.species, "target": "tree"}
+	for b in bushes:
+		if is_instance_valid(b) and b.is_harvestable(null) and pos.distance_to(b.global_position) <= 2.4:
 			return {"label": "Drop at Berry Bush", "target": "bush"}
 	for other in npcs:
 		if other != dragged_npc and is_instance_valid(other) and pos.distance_to(other.global_position) <= 2.4:

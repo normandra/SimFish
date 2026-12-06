@@ -1,12 +1,12 @@
 extends Node3D
-## Root controller for SimFish: wires diorama world, colonists, orbital camera, Jolt drag-drop, and HUD.
+## Root controller for SimFish: wires spherical planet world, primitive-to-Iron-Age villagers, globe camera, universal inspection, and HUD.
 
 const COLONIST_SPECS := [
-	{"name": "Urist", "profession": "Lumberjack", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "dir": Vector3(-0.18, 0.90, -0.44)},
-	{"name": "Mina", "profession": "Forager", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "dir": Vector3(0.42, 0.85, 0.34)},
-	{"name": "Bram", "profession": "Blacksmith", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "dir": Vector3(0.28, 0.94, 0.20)},
-	{"name": "Sera", "profession": "Baker", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "dir": Vector3(0.28, 0.94, -0.18)},
-	{"name": "Dorn", "profession": "Hearth Keeper", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "dir": Vector3(0.04, 0.99, 0.13)},
+	{"name": "Urist", "profession": "Woodcutter", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "dir": Vector3(-0.18, 0.90, -0.44)},
+	{"name": "Mina", "profession": "Gatherer", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "dir": Vector3(0.36, 0.86, 0.34)},
+	{"name": "Bram", "profession": "Miner", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "dir": Vector3(-0.34, 0.91, -0.10)},
+	{"name": "Sera", "profession": "Tinkerer", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "dir": Vector3(0.04, 0.96, -0.22)},
+	{"name": "Dorn", "profession": "Firekeeper", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "dir": Vector3(0.06, 0.99, 0.14)},
 ]
 
 var world: ColonyWorld
@@ -39,12 +39,14 @@ func _ready() -> void:
 	hud.setup(world)
 	add_child(hud)
 
-	interaction.selection_changed.connect(_on_npc_selected)
+	interaction.selection_changed.connect(_on_entity_selected)
 	interaction.drag_hint_changed.connect(_on_drag_hint_changed)
 	hud.speed_selected.connect(_on_speed_selected)
 	hud.time_skip_requested.connect(func() -> void: world.lighting.advance_time_hours(4.0))
 	hud.follow_requested.connect(_on_follow_requested)
-	hud.close_inspector_requested.connect(func() -> void: interaction.select_npc(null))
+	hud.close_inspector_requested.connect(func() -> void: interaction.select_entity(null))
+	hud.tech_selected.connect(_on_tech_selected)
+	hud.build_requested.connect(_on_build_requested)
 
 
 func _spawn_colonists() -> void:
@@ -84,11 +86,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("cam_focus_selected"):
 		_on_follow_requested()
 	elif event.is_action_pressed("ui_deselect"):
-		interaction.select_npc(null)
+		interaction.select_entity(null)
 
 
-func _on_npc_selected(npc: Node) -> void:
-	hud.set_selected_npc(npc as NpcAgent)
+func _on_entity_selected(entity: Node) -> void:
+	hud.set_selected_entity(entity)
 
 
 func _on_drag_hint_changed(is_visible: bool, hint_text: String) -> void:
@@ -102,8 +104,20 @@ func _on_speed_selected(scale_value: float) -> void:
 
 
 func _on_follow_requested() -> void:
-	if interaction.selected_npc != null and is_instance_valid(interaction.selected_npc):
+	if interaction.selected_entity != null and is_instance_valid(interaction.selected_entity):
 		if rts_camera.is_following():
 			rts_camera.clear_follow_target()
 		else:
-			rts_camera.set_follow_target(interaction.selected_npc)
+			rts_camera.set_follow_target(interaction.selected_entity)
+
+
+func _on_tech_selected(tech_id: String) -> void:
+	if world != null and world.tech_tree != null:
+		world.tech_tree.set_active_tech(tech_id)
+
+
+func _on_build_requested(building_type: String) -> void:
+	if world != null:
+		var site := world.queue_building(building_type)
+		if site != null:
+			interaction.select_entity(site)

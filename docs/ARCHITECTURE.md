@@ -5,42 +5,35 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
 ## Directory Layout
 
 - `scenes/main.tscn` — Root scene attaching `scripts/main.gd`.
-- `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), camera shadow-distance updates, and colonist spawning on the planet's North Cap village.
+- `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), universal inspection/focus, tech/build commands, and spawning 5 primitive starter villagers.
+- `scripts/sim/`
+  - `tech_tree.gd` (`TechTree`) — Tracks the 6-tech progression (`stone_tools`, `silviculture`, `timber_framing`, `deep_mining`, `hearth_baking`, `metallurgy`), era progression, active research progress, work-speed multipliers, and tree growth multipliers.
 - `scripts/world/`
-  - `planet_terrain.gd` — Generates the seamless 6-face Cube-Sphere voxel planet (`FACE_RES = 12`, `BASE_RADIUS = 11.5`, `STEP_H = 0.55`, `WATER_RADIUS = 11.18`), global `AStar3D` cross-face navigation graph (`find_path`), 4-neighbor baked Voxel AO (`COLOR.a`), spherical animated ocean mesh (`cast_shadow = OFF`), right-handed `get_surface_basis`, and Jolt `create_trimesh_shape()` collider.
-  - `village_lighting.gd` — Simulates the planet's tilted orbit (`ORBIT_RADIUS = 85.0`) around a real 3D Sun (`SunBody` + `SunCorona` + `OrbitTrack`), updates global uniform `sun_world_dir`, aligns the `4096x4096` `SHADOW_ORTHOGONAL` `SunKeyLight`, drives practical village lights from true `VILLAGE_UP.dot(sun_dir)` terminator geometry, and attaches `post_grade.gdshader`.
-  - `colony_world.gd` — Builds the modular `fantasy-town-kit` cottages, Red Market Bakery, Green Village Forge, Village Hearth, harvestable trees & berry bushes, far-hemisphere planet scenery, 8 non-shadow-casting `OrbitingClouds`, and applies custom stylized shaders (`apply_stylized_materials`).
-  - `vfx_factory.gd` — Creates radial-up `CPUParticles3D` bursts, `local_coords = true` chimney/hearth smoke, spherical `NightFireflies`, and ground contact shadows (`attach_contact_shadow`).
-  - `physics_props.gd` — Spawns Jolt `RadialBody` (`RigidBody3D` with `gravity_scale = 0.0` and custom radial planet gravity toward the planet center) logs and food bundles.
-  - `npc_interaction.gd` — Performs Jolt 3D raycasts for hover, click selection, double-click follow, and radial drag-and-drop across the curved planet surface.
+  - `planet_terrain.gd` — Watertight 6-face Cube-Sphere voxel planet (`FACE_RES = 12`, `BASE_RADIUS = 11.5`, `STEP_H = 0.55`, `WATER_RADIUS = 11.18`), global `AStar3D` cross-face navigation (`find_path`), per-cell soil `fertility`/`moisture` queries (`get_cell_info`), baked Voxel AO (`COLOR.a`), spherical animated ocean mesh (`cast_shadow = OFF`), and Jolt `create_trimesh_shape()` collider.
+  - `inspectable_entity.gd` (`InspectableEntity`) — Base `Node3D` providing physics layer `16` raycast colliders (`inspect_owner` metadata), ground selection/hover shader rings, and `get_inspect_data()` inspector schemas.
+  - `tree_entity.gd` (`TreeEntity`) — Full ecological lifecycle (`SEED` -> `SAPLING` -> `MATURE` -> `ANCIENT` -> `STUMP` decay) with per-cell fertility/moisture growth and natural seed dispersal.
+  - `bush_entity.gd` (`BushEntity`) — Ecological berry shrubs with discrete fruit count and soil-fertility regrowth.
+  - `mine_node.gd` (`MineNode`) — Excavatable `STONE`, `COPPER`, and `IRON` veins (`strata_depth`, `hardness`, `remaining`, deeper `COPPER` seam prospecting on granite exhaustion).
+  - `building_entity.gd` (`BuildingEntity`) — Multi-stage buildings with scaffold/signpost phase (`UNDER_CONSTRUCTION`), material delivery (`wood`, `stone`, `ore`), hammer work progress, and completed visual roots.
+  - `village_lighting.gd` — Floating-origin tilted orbit (`ORBIT_RADIUS = 85.0`) around a real 3D Sun (`SunBody` + `SunCorona` + `OrbitTrack`), `sun_world_dir` global uniform, `4096x4096` `SHADOW_ORTHOGONAL` `SunKeyLight`, geometric terminator practicals, and `post_grade.gdshader`.
+  - `colony_world.gd` — Initializes the primitive camp (`Village Hearth`, `Research Stone`, `Camp Cache`, `Canvas Tent`, `Bedrolls`), geological mines, living trees/bushes, `BUILDING_DEFS` construction pipeline, resource stockpiles (`food_stock`, `wood_stock`, `stone_stock`, `ore_stock`), and orbiting clouds.
+  - `vfx_factory.gd` — Radial `CPUParticles3D` bursts, hearth/chimney smoke, spherical `NightFireflies`, and contact shadows.
+  - `physics_props.gd` — Jolt `RadialBody` (`RigidBody3D` with `gravity_scale = 0.0` + inward planet gravity) dropped logs, food, stone, and ore chunks.
+  - `npc_interaction.gd` — Prioritized Jolt raycast selection across Layer `2` (`NpcAgent`) and Layer `16` (`InspectableEntity`), double-click camera focus, and villager drag-and-drop.
 - `scripts/ai/`
-  - `goap_goal.gd` — Goal data model (`id`, `display_name`, `desired_state`, `priority`).
-  - `goap_action.gd` — Base action lifecycle (`on_start`, `perform`, `on_abort`).
-  - `goap_planner.gd` — Lowest-cost forward Dijkstra planner over symbolic world state dictionaries.
-  - `colony_actions.gd` — Survival, chore, and profession actions adapted to radial/tangent planet movement.
-- `scripts/npc/npc_agent.gd` — Jolt `CharacterBody3D` colonist applying radial gravity along `-up_dir`, tangent surface locomotion, radial ledge jumping, needs decay, GOAP planning, Kenney animations, carried props, and drag/drop physics.
-- `scripts/camera/rts_camera.gd` — Planet-centered quaternion orbital camera (`_target_rot` / `_curr_rot`, pivot at `Vector3.ZERO`) that zooms radially toward the planet center and orbits smoothly pole-to-pole without gimbal lock.
+  - `goap_goal.gd`, `goap_action.gd`, `goap_planner.gd`, `colony_actions.gd` — Forward Dijkstra GOAP planner and 17 survival, gathering, mining, research, seed-planting, building, and advanced craft actions.
+- `scripts/npc/npc_agent.gd` — Jolt `CharacterBody3D` colonist applying radial gravity, tangent surface locomotion, radial ledge jumping, needs decay, GOAP planning, carried `wood`/`food`/`stone`/`ore`, and `get_inspect_data()`.
+- `scripts/camera/rts_camera.gd` — Planet-centered quaternion orbital camera (`Vector3.ZERO` pivot, zoom `17.5..68.0`).
 - `scripts/ui/`
-  - `kenney_theme_builder.gd` — Generates a 100% Kenney-textured Godot `Theme`.
-  - `colony_hud.gd` — Minimalist responsive HUD and Character Inspector (`CanvasLayer` `layer = 2`).
-- `shaders/` — Custom WebGL2-safe GLSL shaders using `global uniform vec3 sun_world_dir`:
-  - `stylized_sky.gdshader` (`shader_type sky`)
-  - `sun_surface.gdshader`, `sun_corona.gdshader`, `orbit_track.gdshader`
-  - `planet_atmosphere.gdshader`
-  - `planet_water.gdshader`
-  - `planet_voxel.gdshader`
-  - `stylized_prop.gdshader`
-  - `foliage_wind.gdshader`
-  - `stylized_clouds.gdshader`
-  - `post_grade.gdshader` (`shader_type canvas_item`)
-  - `selection_ring.gdshader`
-- `tests/verify_sim.gd` — Headless verification gate covering Jolt Physics, planet-centered zoom, 3D orbiting Sun, `4096px` orthogonal shadows, `PlanetTerrain` navigation & radial drag-drop, multi-step GOAP & profession chains, all 6 survival/chore goals end-to-end, and responsive UI invariants.
+  - `kenney_theme_builder.gd`, `colony_hud.gd` — 100% Kenney RPG UI (`CanvasLayer` `layer = 2`), 2-row compact StatusPanel, Tech Tree drawer, Build drawer, and Universal Inspector.
+- `tests/verify_sim.gd` — Automated headless verification suite.
 
 ## Physics Layers
 
 | Layer | Purpose |
 | :--- | :--- |
 | `1` | Cube-Sphere `PlanetTerrain` trimesh ground (`StaticBody3D`) |
-| `2` | Colonist `CharacterBody3D` hulls (targeted by mouse raycasts) |
-| `4` | Campfire, market bakery, trees, and bushes (`StaticBody3D`) |
-| `8` | Temporary Jolt `RadialBody` (`RigidBody3D`) dropped logs & food props |
+| `2` | Colonist `CharacterBody3D` hulls (targeted first by click raycasts) |
+| `4` | Obstacle colliders on hearth, trees, buildings (`StaticBody3D`) |
+| `8` | Temporary Jolt `RadialBody` (`RigidBody3D`) dropped wood, food, stone & ore chunks |
+| `16` | Universal inspection hitboxes (`InspectableEntity`: Trees, Bushes, Mine Veins, Buildings) |

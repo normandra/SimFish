@@ -5,13 +5,14 @@ extends CharacterBody3D
 const SHADER_RING := preload("res://shaders/selection_ring.gdshader")
 const PROP_LOG := preload("res://assets/kenney/survival-kit/tree-log-small.glb")
 const PROP_FOOD := preload("res://assets/kenney/food-kit/apple.glb")
+const PROP_STONE := preload("res://assets/kenney/survival-kit/resource-stone.glb")
 
 const MOVE_SPEED: float = 2.65
 const GRAVITY: float = 22.0
 
 var npc_name: String = "Urist"
-var trait_name: String = "Blacksmith"
-var profession: String = "Blacksmith"
+var trait_name: String = "Tinkerer"
+var profession: String = "Tinkerer"
 var model_scene: PackedScene
 
 # Survival & social needs (0..100)
@@ -19,7 +20,7 @@ var hunger: float = 78.0
 var energy: float = 82.0
 var warmth: float = 80.0
 var social: float = 76.0
-var carried_item: String = "" # "", "wood", "food"
+var carried_item: String = "" # "", "wood", "food", "stone", "ore"
 
 # GOAP runtime state
 var current_goal_name: String = "Idle"
@@ -205,6 +206,40 @@ func set_carried_item(item_kind: String) -> void:
 		if _world != null and _world.has_method("apply_stylized_materials"):
 			_world.apply_stylized_materials(food_mesh)
 		_carried_node.add_child(food_mesh)
+	elif item_kind == "stone" or item_kind == "ore":
+		var st_mesh := PROP_STONE.instantiate()
+		st_mesh.scale = Vector3.ONE * 0.85
+		if _world != null and _world.has_method("apply_stylized_materials"):
+			var tint := Color(0.58, 0.56, 0.52) if item_kind == "stone" else Color(0.76, 0.45, 0.28)
+			_world.apply_stylized_materials(st_mesh, tint)
+		_carried_node.add_child(st_mesh)
+
+
+func get_inspect_data() -> Dictionary:
+	var carry_txt := "None"
+	match carried_item:
+		"wood": carry_txt = "Firewood / Timber"
+		"food": carry_txt = "Berries"
+		"stone": carry_txt = "Stone Block"
+		"ore": carry_txt = "Metal Ore"
+	return {
+		"kind": "npc",
+		"title": npc_name,
+		"subtitle": profession,
+		"icon_key": "colonist",
+		"bars": [
+			{"label": "Food", "value": hunger, "color": "green"},
+			{"label": "Rest", "value": energy, "color": "blue"},
+			{"label": "Warm", "value": warmth, "color": "yellow"},
+			{"label": "Chat", "value": social, "color": "red"},
+		],
+		"stats": [
+			"Goal: %s" % current_goal_name,
+			"Doing: %s" % current_action_name,
+			"Plan: %s" % ("-" if planned_action_names.is_empty() else " -> ".join(planned_action_names)),
+			"Carrying: %s" % carry_txt,
+		],
+	}
 
 
 func is_sleeping() -> bool:
@@ -295,6 +330,12 @@ func end_drag(world: Node) -> void:
 			_context_boost_goal = "stoke_fire"
 		"bush":
 			_context_boost_goal = "stock_food"
+		"mine":
+			_context_boost_goal = "mine"
+		"research":
+			_context_boost_goal = "research"
+		"build":
+			_context_boost_goal = "build"
 		"social":
 			_context_boost_goal = "socialize"
 		_:
@@ -533,8 +574,14 @@ func _build_world_state() -> Dictionary:
 		"pantry_stocked": _world != null and _world.food_stock >= 4,
 		"camp_fire_low": _world != null and _world.campfire_fuel < 45.0,
 		"fire_stocked": _world != null and _world.campfire_fuel >= 52.0,
+		"wood_stocked": _world != null and _world.wood_stock >= 4,
+		"mineral_stocked": _world != null and _world.stone_stock >= 4,
 		"has_wood": carried_item == "wood",
 		"has_food_item": carried_item == "food",
+		"has_mineral": carried_item == "stone" or carried_item == "ore",
+		"researched_tech": false,
+		"built_progress": false,
+		"planted_seed": false,
 		"worked_forge": false,
 		"worked_bakery": false,
 		"patrolled": false,
@@ -575,7 +622,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			stock_prio += 35.0
 		if _context_boost_goal == "stock_food":
 			stock_prio += 55.0
-		goals.append(GoapGoal.new("stock_food", "Stock Market", {"pantry_stocked": true}, maxf(18.0, stock_prio)))
+		goals.append(GoapGoal.new("stock_food", "Stock Food", {"pantry_stocked": true}, maxf(18.0, stock_prio)))
 
 	if _world != null and (_world.campfire_fuel < 52.0 or carried_item == "wood" or _context_boost_goal == "stoke_fire"):
 		var fire_prio: float = (55.0 - float(_world.campfire_fuel)) * 0.85
@@ -586,28 +633,58 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 		goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, maxf(16.0, fire_prio)))
 
 	if carried_item == "wood":
-		goals.append(GoapGoal.new("deliver_wood", "Stoke Hearth", {"has_wood": false}, 42.0))
+		goals.append(GoapGoal.new("deliver_wood_carry", "Store Timber", {"has_wood": false}, 42.0))
 	if carried_item == "food":
-		goals.append(GoapGoal.new("deliver_food_carry", "Stock Market", {"has_food_item": false}, 42.0))
+		goals.append(GoapGoal.new("deliver_food_carry", "Store Food", {"has_food_item": false}, 42.0))
+	if carried_item == "stone" or carried_item == "ore":
+		goals.append(GoapGoal.new("deliver_mineral_carry", "Store Minerals", {"has_mineral": false}, 42.0))
+
+	# Construction pipeline
+	var site: BuildingEntity = _world.get_active_construction_site() if _world != null else null
+	if site != null:
+		var b_prio := 46.0 + (45.0 if _context_boost_goal == "build" else 0.0)
+		var need := site.needs_material()
+		if site.has_all_materials() or _world.has_material(need, 1) or carried_item == need:
+			goals.append(GoapGoal.new("build_site", "Build %s" % site.display_name, {"built_progress": true}, b_prio))
+		elif need == "wood":
+			goals.append(GoapGoal.new("gather_wood_build", "Gather Timber", {"wood_stocked": true}, b_prio + 2.0))
+		else:
+			goals.append(GoapGoal.new("mine_build_mat", "Mine Stone / Ore", {"mineral_stocked": true}, b_prio + 2.0))
 
 	match profession:
-		"Blacksmith":
-			var fp := 36.0 + (45.0 if _context_boost_goal == "forge_tools" else 0.0)
-			goals.append(GoapGoal.new("forge_tools", "Smithing (Forge)", {"worked_forge": true}, fp))
-		"Baker":
-			var bp := 36.0 + (45.0 if _context_boost_goal == "bake_bread" else 0.0)
-			goals.append(GoapGoal.new("bake_bread", "Baking (Market)", {"worked_bakery": true}, bp))
-		"Lumberjack":
-			goals.append(GoapGoal.new("stoke_fire", "Logging (Forest)", {"fire_stocked": true}, 36.0))
-			goals.append(GoapGoal.new("chop_wood", "Chop Timber", {"has_wood": true}, 28.0))
-		"Forager":
+		"Woodcutter", "Lumberjack":
+			goals.append(GoapGoal.new("gather_wood", "Logging (Forest)", {"wood_stocked": true}, 37.0))
+			if _world != null and _world.tech_tree.is_unlocked("silviculture") and _world.count_living_trees() < 12:
+				goals.append(GoapGoal.new("plant_tree", "Replant Forest", {"planted_seed": true}, 38.5))
+			goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, 33.0))
+		"Gatherer", "Forager":
+			if _world != null and _world.is_building_completed("bakery"):
+				var bp := 38.0 + (45.0 if _context_boost_goal == "bake_bread" else 0.0)
+				goals.append(GoapGoal.new("bake_bread", "Baking (Market)", {"worked_bakery": true}, bp))
 			goals.append(GoapGoal.new("stock_food", "Foraging (Orchard)", {"pantry_stocked": true}, 36.0))
-			goals.append(GoapGoal.new("forage_berries", "Gather Berries", {"has_food_item": true}, 28.0))
-		"Hearth Keeper":
-			goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, 34.0))
-			goals.append(GoapGoal.new("socialize", "Greet Villagers", {"is_lonely": false}, 30.0))
+		"Miner":
+			var mp := 39.0 + (45.0 if _context_boost_goal == "mine" else 0.0)
+			goals.append(GoapGoal.new("mine_vein", "Excavate Stone/Ore", {"mineral_stocked": true}, mp))
+		"Tinkerer", "Blacksmith":
+			if _world != null and _world.is_building_completed("forge"):
+				var fp := 40.0 + (45.0 if _context_boost_goal == "forge_tools" else 0.0)
+				goals.append(GoapGoal.new("forge_tools", "Smithing (Forge)", {"worked_forge": true}, fp))
+			goals.append(GoapGoal.new("research_tech", "Study Technology", {"researched_tech": true}, 38.0))
+		"Baker":
+			if _world != null and _world.is_building_completed("bakery"):
+				goals.append(GoapGoal.new("bake_bread", "Baking (Market)", {"worked_bakery": true}, 39.0))
+			goals.append(GoapGoal.new("stock_food", "Foraging (Orchard)", {"pantry_stocked": true}, 35.0))
+		"Firekeeper", "Hearth Keeper":
+			goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, 35.0))
+			goals.append(GoapGoal.new("research_tech", "Ponder Craft", {"researched_tech": true}, 33.0))
 
-	if _context_boost_goal == "forge_tools":
+	if _world != null and not _world.tech_tree.active_tech_id.is_empty():
+		var rp := 24.0 + (60.0 if _context_boost_goal == "research" else 0.0)
+		goals.append(GoapGoal.new("research_tech", "Research Tech", {"researched_tech": true}, rp))
+
+	if _context_boost_goal == "mine":
+		goals.append(GoapGoal.new("mine_vein", "Mine Resource", {"mineral_stocked": true}, 84.0))
+	elif _context_boost_goal == "forge_tools":
 		goals.append(GoapGoal.new("forge_tools", "Forge Tools", {"worked_forge": true}, 82.0))
 	elif _context_boost_goal == "bake_bread":
 		goals.append(GoapGoal.new("bake_bread", "Bake Bread", {"worked_bakery": true}, 82.0))
