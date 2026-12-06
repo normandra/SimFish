@@ -19,6 +19,7 @@ static func create_all() -> Array[GoapAction]:
 		DeliverMineralAction.new(),
 		CraftWeaponAction.new(),
 		ResearchTechAction.new(),
+		StakeBuildingAction.new(),
 		BuildStructureAction.new(),
 		PlantSeedAction.new(),
 		WarmUpAtFireAction.new(),
@@ -493,6 +494,64 @@ class ResearchTechAction extends GoapAction:
 			world.tech_tree.add_research_points(6.5)
 			return Status.COMPLETED
 		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class StakeBuildingAction extends GoapAction:
+	var _building_type: String = ""
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "stake_building"
+		display_name = "Stake Build Site"
+		cost = 1.5
+		interaction_range = 2.0
+		preconditions = {}
+		effects = {"staked_building": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.is_child:
+			return false
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+		if anchor.distance_to(world.campfire_pos) > 12.0:
+			return false
+		return not str(world.pick_next_npc_building_type()).is_empty()
+
+	func get_target_position(_npc: Node, world: Node) -> Vector3:
+		if _building_type.is_empty():
+			_building_type = world.pick_next_npc_building_type()
+		if _building_type.is_empty():
+			return world.campfire_pos
+		return world.get_next_plot_pos(_building_type)
+
+	func on_start(_npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.25
+		_building_type = world.pick_next_npc_building_type()
+		return not _building_type.is_empty()
+
+	func perform(_npc: Node, world: Node, delta: float) -> int:
+		if _building_type.is_empty() or world.get_active_construction_site() != null:
+			_building_type = ""
+			return Status.FAILED
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.70
+			var pt: Vector3 = world.get_next_plot_pos(_building_type)
+			VfxFactory.spawn_burst(world.get_vfx_root(), pt + pt.normalized() * 0.75, "chop")
+		if _elapsed >= 1.8:
+			if world.get_active_construction_site() == null and world.can_queue_building(_building_type):
+				world.queue_building(_building_type)
+			_building_type = ""
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_building_type = ""
 
 	func get_active_anim() -> String:
 		return "interact-right"

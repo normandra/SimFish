@@ -54,13 +54,10 @@ func _ready() -> void:
 	add_child(hud)
 
 	interaction.selection_changed.connect(_on_entity_selected)
-	interaction.drag_hint_changed.connect(_on_drag_hint_changed)
 	hud.speed_selected.connect(_on_speed_selected)
 	hud.time_skip_requested.connect(func() -> void: world.lighting.advance_time_hours(4.0))
 	hud.follow_requested.connect(_on_follow_requested)
 	hud.close_inspector_requested.connect(func() -> void: interaction.select_entity(null))
-	hud.tech_selected.connect(_on_tech_selected)
-	hud.build_requested.connect(_on_build_requested)
 
 
 func _spawn_colonists() -> void:
@@ -166,10 +163,6 @@ func _on_entity_selected(entity: Node) -> void:
 	hud.set_selected_entity(entity)
 
 
-func _on_drag_hint_changed(is_visible: bool, hint_text: String) -> void:
-	hud.set_drag_hint(is_visible, hint_text)
-
-
 func _on_speed_selected(scale_value: float) -> void:
 	sim_speed = scale_value
 	if scale_value > 0.0:
@@ -182,15 +175,3 @@ func _on_follow_requested() -> void:
 			rts_camera.clear_follow_target()
 		else:
 			rts_camera.set_follow_target(interaction.selected_entity)
-
-
-func _on_tech_selected(tech_id: String) -> void:
-	if world != null and world.tech_tree != null:
-		world.tech_tree.set_active_tech(tech_id)
-
-
-func _on_build_requested(building_type: String) -> void:
-	if world != null:
-		var site := world.queue_building(building_type)
-		if site != null:
-			interaction.select_entity(site)

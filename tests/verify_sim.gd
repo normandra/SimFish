@@ -210,13 +210,33 @@ func _test_dawn_start_and_progression() -> void:
 	_assert(yield_amt >= 2 and sample_tree.stage == TreeEntity.Stage.STUMP, "Felling tree should leave STUMP")
 	_assert(world.trees.size() > tree_cnt_before, "Felling mature tree should disperse natural SEED entity")
 
-	# Invent Fire -> Build Campfire Hearth (and verify non-self-shadowing hearth stand/pit)
+	# Verify Observer-Only UI & Input (no Build button/panel, read-only Tech panel, no drag state)
+	_assert(main.hud.find_child("BuildToggleBtn", true, false) == null and main.hud.find_child("BuildPanel", true, false) == null, "Observer mode must not expose Build UI")
+	var tech_panel: Node = main.hud.find_child("TechPanel", true, false)
+	_assert(tech_panel != null, "Expected read-only TechPanel")
+	if tech_panel != null:
+		var btn_cnt := 0
+		var q_stk: Array[Node] = [tech_panel]
+		while not q_stk.is_empty():
+			var node_c: Node = q_stk.pop_back()
+			if node_c is Button:
+				btn_cnt += 1
+			for ch in node_c.get_children():
+				q_stk.push_back(ch)
+		_assert(btn_cnt == 1, "TechPanel must be read-only (only Close button allowed, got %d buttons)" % btn_cnt)
+	_assert(not ("_is_dragging" in main.interaction), "Observer NpcInteraction must not support villager dragging")
+
+	# Invent Fire -> NPC autonomously stakes Campfire Hearth (no hidden auto-queue!) -> verify hearth shadows
 	world.tech_tree.add_research_points(15.0)
 	_assert(world.tech_tree.is_unlocked("fire_making"), "Discover Fire failed to unlock via RP")
+	_assert(world.get_active_construction_site() == null, "Unlocking tech must NOT auto-queue construction without an NPC action")
+	var plan_stake := GoapPlanner.plan(world.npcs[0], world, world.npcs[0]._build_world_state(), GoapGoal.new("pb", "Plan Construction", {"staked_building": true}, 45.0), ColonyActions.create_all())
+	_assert(plan_stake.size() == 1 and plan_stake[0].id == "stake_building", "Expected NPC GOAP to plan stake_building")
+	var stake_act := ColonyActions.StakeBuildingAction.new()
+	_assert(stake_act.on_start(world.npcs[0], world), "North Cap adult NPC should start StakeBuildingAction")
+	stake_act.perform(world.npcs[0], world, 2.0)
 	var hearth_site: BuildingEntity = world.get_active_construction_site()
-	if hearth_site == null or hearth_site.building_type != "hearth":
-		hearth_site = world.queue_building("hearth")
-	_assert(hearth_site != null, "Expected Campfire Hearth construction site")
+	_assert(hearth_site != null and hearth_site.building_type == "hearth", "Expected NPC-staked Campfire Hearth construction site")
 	while not hearth_site.has_all_materials():
 		hearth_site.deliver_material(hearth_site.needs_material())
 	hearth_site.add_work(105.0)
@@ -426,11 +446,6 @@ func _test_all_goap_goals_on_planet() -> void:
 		world.complete_building(ss)
 	elif world.can_queue_building("stockpile"):
 		world.complete_building(world.queue_building("stockpile"))
-	world._auto_build_timer = 99.0
-	var active_site := world.get_active_construction_site()
-	if active_site != null:
-		world.buildings.erase(active_site)
-		active_site.queue_free()
 	world.food_stock = 0
 	world.campfire_fuel = 26.0
 	p0.personal_food = 0; p1.personal_food = 0
@@ -487,7 +502,6 @@ func _test_responsive_ui_viewports() -> void:
 		await process_frame
 
 		hud.set_selected_entity(dummy_world.trees[0])
-		hud.set_drag_hint(true, "Drop at West Granite Outcrop")
 		await process_frame
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
@@ -496,13 +510,13 @@ func _test_responsive_ui_viewports() -> void:
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
-		hud.set_drawer_open("build")
+		hud.set_drawer_open("help")
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
 		svp.queue_free()
 		await process_frame
-	print("[OK] Responsive UI bounds (Dawn Tech, Build, & Inspector) audited across 1280x720, 465x828, and 360x640")
+	print("[OK] Observer UI bounds (Read-only Tech, Help, & Inspector) audited across 1280x720, 465x828, and 360x640")
 
 
 func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:

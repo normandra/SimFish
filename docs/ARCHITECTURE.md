@@ -5,7 +5,7 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
 ## Directory Layout
 
 - `scenes/main.tscn` — Root scene attaching `scripts/main.gd`.
-- `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), universal inspection/focus, tech/build commands, spawning 3 distanced primitive pairs (`Oog & Ada`, `Korg & Nara`, `Tuka & Luma`) across 3 habitable clearings, plus handling organic child births (`_on_child_born_requested`) and shelter recruitment.
+- `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), universal inspection/focus, spawning 3 distanced primitive pairs (`Oog & Ada`, `Korg & Nara`, `Tuka & Luma`) across 3 habitable clearings, plus handling organic child births (`_on_child_born_requested`) and shelter recruitment.
 - `scripts/sim/`
   - `tech_tree.gd` (`TechTree`) — Tracks the 7-tech progression (`fire_making`, `stone_tools`, `silviculture`, `timber_framing`, `deep_mining`, `hearth_baking`, `metallurgy`) starting in `"Dawn Era"` with `0.70x` bare-hands work speed.
 - `scripts/world/`
@@ -16,16 +16,16 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
   - `mine_node.gd` (`MineNode`) — Excavatable `STONE` (`stone_tools` required), `COPPER`, and `IRON` (`deep_mining` required) veins with deeper `COPPER` seam prospecting on granite exhaustion.
   - `building_entity.gd` (`BuildingEntity`) — Multi-stage buildings with scaffold/signpost phase (`UNDER_CONSTRUCTION`), material delivery (`wood`, `stone`, `ore`), hammer work progress, and completed visual roots.
   - `village_lighting.gd` — Floating-origin tilted orbit (`ORBIT_RADIUS = 96.0`) around a real 3D Sun (`SunBody` + `SunCorona` + `OrbitTrack`), `sun_world_dir` global uniform, `4096x4096` `SHADOW_ORTHOGONAL` `SunKeyLight`, geometric terminator practicals, `18.2m` atmosphere halo, and `post_grade.gdshader`.
-  - `colony_world.gd` — Initializes the untouched Dawn clearings (`food/wood/stone/ore = 0`, `campfire_fuel = 0`, zero prebuilt structures/bedrolls/lanterns), local clearing forests/berries/stone outcrops, geological mines, `6`-building `BUILDING_DEFS` progression pipeline, `child_born_requested` / `villager_spawn_requested` signals, and `MAX_POPULATION = 14`.
+  - `colony_world.gd` — Initializes the untouched Dawn clearings (`food/wood/stone/ore = 0`, `campfire_fuel = 0`, zero prebuilt structures/bedrolls/lanterns), local clearing forests/berries/stone outcrops, geological mines, `6`-building `BUILDING_DEFS` catalog (queued exclusively by NPCs via `pick_next_npc_building_type`), `child_born_requested` / `villager_spawn_requested` signals, and `MAX_POPULATION = 14`.
   - `vfx_factory.gd` — Radial `CPUParticles3D` bursts, hearth/chimney smoke, spherical `NightFireflies`, and contact shadows.
   - `physics_props.gd` — Jolt `RadialBody` (`RigidBody3D` with `gravity_scale = 0.0` + inward planet gravity) dropped logs, food, stone, and ore chunks.
-  - `npc_interaction.gd` — Prioritized Jolt raycast selection across Layer `2` (`NpcAgent`) and Layer `16` (`InspectableEntity`), double-click camera focus, and villager drag-and-drop.
+  - `npc_interaction.gd` — Pure Observer Jolt raycast selection across Layer `2` (`NpcAgent`) and Layer `16` (`InspectableEntity`), hover highlight, and double-click camera focus (zero villager dragging or player world manipulation).
 - `scripts/ai/`
-  - `goap_goal.gd`, `goap_action.gd`, `goap_planner.gd`, `colony_actions.gd` — Forward Dijkstra GOAP planner and 25 actions covering Dawn-Era bare-hands survival (`EatWildBerriesAction`, `EatPocketFoodAction`, `SleepOnGroundAction`, `HuddleForWarmthAction`), emergent social/group actions (`CraftWeaponAction`, `ReproduceAction`, `ShareFoodAction`, `StealResourceAction`), and upgraded Fire/Stone/Timber/Iron work.
+  - `goap_goal.gd`, `goap_action.gd`, `goap_planner.gd`, `colony_actions.gd` — Forward Dijkstra GOAP planner and 26 actions covering Dawn-Era bare-hands survival (`EatWildBerriesAction`, `EatPocketFoodAction`, `SleepOnGroundAction`, `HuddleForWarmthAction`), emergent social/group actions (`CraftWeaponAction`, `ReproduceAction`, `ShareFoodAction`, `StealResourceAction`), autonomous construction staking (`StakeBuildingAction`), and upgraded Fire/Stone/Timber/Iron work.
 - `scripts/npc/npc_agent.gd` — Jolt `CharacterBody3D` colonist applying radial gravity, tangent surface locomotion, radial ledge jumping, needs decay, GOAP planning, organic `relationships` (`-100..+100`) with zero hardcoded tribe IDs, child/adult growth lifecycle, weapon equipping (`wood_club`, `stone_axe`, `iron_axe`), `personal_food` pockets, carried props, and `get_inspect_data()`.
 - `scripts/camera/rts_camera.gd` — Planet-centered quaternion orbital camera (`Vector3.ZERO` pivot, zoom `21.5..78.0`).
 - `scripts/ui/`
-  - `kenney_theme_builder.gd`, `colony_hud.gd` — 100% Kenney RPG UI (`CanvasLayer` `layer = 2`), 2-row compact StatusPanel, 7-tech Tech Tree drawer, 6-building Build drawer, and Universal Inspector.
+  - `kenney_theme_builder.gd`, `colony_hud.gd` — 100% Kenney RPG Observer UI (`CanvasLayer` `layer = 2`), 2-row compact `StatusPanel`, read-only 7-tech `TechPanel` drawer, `HelpPanel`, and Universal `InspectorPanel`.
 - `tests/verify_sim.gd` — Automated headless verification suite.
 
 ## Physics Layers

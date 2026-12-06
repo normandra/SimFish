@@ -746,6 +746,7 @@ func _build_world_state() -> Dictionary:
 		"reproduced": false,
 		"shared_food": false,
 		"researched_tech": false,
+		"staked_building": false,
 		"built_progress": false,
 		"planted_seed": false,
 		"worked_forge": false,
@@ -826,7 +827,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 					goals.append(GoapGoal.new("reproduce", "Start Family", {"reproduced": true}, 41.0))
 					break
 
-	# Construction pipeline
+	# Construction pipeline (100% NPC-initiated & built)
 	var site: BuildingEntity = _world.get_active_construction_site() if _world != null else null
 	if site != null and (_context_boost_goal == "build" or home_pos.distance_to(site.global_position) <= 12.0):
 		var b_prio := 46.0 + (45.0 if _context_boost_goal == "build" else 0.0)
@@ -837,6 +838,8 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			goals.append(GoapGoal.new("gather_wood_build", "Gather Timber", {"wood_stocked": true}, b_prio + 2.0))
 		else:
 			goals.append(GoapGoal.new("mine_build_mat", "Mine Stone / Ore", {"mineral_stocked": true}, b_prio + 2.0))
+	elif site == null and not is_child and is_local_to_camp and _world != null and not _world.pick_next_npc_building_type().is_empty():
+		goals.append(GoapGoal.new("plan_building", "Plan Construction", {"staked_building": true}, 45.0))
 
 	match profession:
 		"Primitive":

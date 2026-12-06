@@ -149,7 +149,6 @@ var _cloud_ring: Node3D
 var _fire_logs_visual: Array[Node3D] = []
 
 var _next_tree_id: int = 0
-var _auto_build_timer: float = 8.0
 
 
 func _ready() -> void:
@@ -257,24 +256,9 @@ func step(delta: float, sim_scale: float) -> void:
 		if is_instance_valid(bld) and bld.state == BuildingEntity.State.COMPLETED:
 			bld.age_days += sim_dt * 0.5
 
-	_auto_build_timer -= sim_dt
-	if _auto_build_timer <= 0.0:
-		_auto_build_timer = 10.0
-		_maybe_auto_queue_landmark()
-
 
 func _on_tech_unlocked(_tech_id: String, _tech_data: Dictionary) -> void:
-	_maybe_auto_queue_landmark()
 	colony_stats_changed.emit()
-
-
-func _maybe_auto_queue_landmark() -> void:
-	if get_active_construction_site() != null:
-		return
-	for b_type in ["hearth", "stockpile", "tent_shelter", "cottage", "bakery", "forge"]:
-		if can_queue_building(b_type):
-			queue_building(b_type)
-			return
 
 
 # --- Untouched Dawn Era Clearing ---
@@ -351,6 +335,25 @@ func can_queue_building(building_type: String) -> bool:
 	if not req.is_empty() and not tech_tree.is_unlocked(req):
 		return false
 	return count_buildings_of_type(building_type) < int(bd["max_count"])
+
+
+func pick_next_npc_building_type() -> String:
+	if get_active_construction_site() != null:
+		return ""
+	for b_type in ["hearth", "stockpile", "tent_shelter", "cottage", "bakery", "forge"]:
+		if can_queue_building(b_type):
+			return b_type
+	return ""
+
+
+func get_next_plot_pos(building_type: String) -> Vector3:
+	var bd := get_building_def(building_type)
+	if bd.is_empty():
+		return campfire_pos
+	var existing_cnt := count_buildings_of_type(building_type)
+	var plots: Array = bd["plots"]
+	var plot_dir: Vector3 = (plots[existing_cnt % plots.size()] as Vector3).normalized()
+	return get_surface_point(plot_dir)
 
 
 func queue_building(building_type: String) -> BuildingEntity:

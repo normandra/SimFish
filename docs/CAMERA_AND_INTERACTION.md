@@ -8,17 +8,17 @@ Hierarchy: `RtsCamera (Node3D fixed at Vector3.ZERO, quaternion = _curr_rot)` ->
 - **Universal Focus / Follow (`F` or Double-Click)**: Focuses smoothly on **any** selected entity (`NpcAgent`, `TreeEntity`, `BushEntity`, `MineNode`, or `BuildingEntity`) via shortest-arc quaternion slerp until unlocked by orbiting or `Esc`.
 - **UI Respect**: Camera scroll/click inputs yield whenever `get_viewport().gui_get_hovered_control() != null`.
 
-## Universal Raycast Selection & Villager Drag-Drop (`scripts/world/npc_interaction.gd`)
+## Pure Observer Selection & Focus (`scripts/world/npc_interaction.gd`)
 
-- **Prioritized Dual-Layer Raycast**: Casts Layer `2` (`NpcAgent`, `120.0m` range) first, then Layer `16` (`InspectableEntity` pick colliders carrying `inspect_owner` metadata).
-- **Selection & Hover Rings**: Highlights hovered entities (teal) and selected entities (gold) using tangent-aligned `selection_ring.gdshader` quads.
-- **Villager Drag-and-Drop**: Left-dragging a `NpcAgent` past `6px` lifts them radially (`+1.85m`), projects a surface drop ring, displays drop context (`Mine`, `Research Stone`, `Construction Site`, `Tree`, `Berry Bush`, `Hearth`, `Bedroll`, or `Villager`), and triggers radial Jolt landing + contextual GOAP replan.
+- **Observer-Only Model**: Players cannot place buildings, steer tech priorities, or drag villagers around; the simulation runs purely autonomously.
+- **Prioritized Dual-Layer Raycast**: Casts Layer `2` (`NpcAgent`, `145.0m` range) first, then Layer `16` (`InspectableEntity` pick colliders carrying `inspect_owner` metadata).
+- **Selection & Hover Rings**: Highlights hovered entities (teal) and selected entities (gold) using tangent-aligned `selection_ring.gdshader` quads; double-click or press `F` to follow/focus.
 
-## Minimalist Kenney UI (`scripts/ui/colony_hud.gd`)
+## Minimalist Kenney Observer HUD (`scripts/ui/colony_hud.gd`)
 
 - Styled 100% with Kenney assets (`ui-pack-rpg-expansion`, `game-icons`, `board-game-icons`, and `Kenney Future Narrow.ttf`) on `CanvasLayer` `layer = 2`.
 - **2-Row Compact `StatusPanel`**:
   - Row 1: Orbit Clock (`+4h`), Hearth Fuel % (`--` until Hearth built), Food stock, Speed (`Pause`, `1x`, `2x`), Help `?`.
-  - Row 2: `Pop` counter, `Wood`, `Stone`, `Ore` counters + **Tech** (7 technologies) & **Build** (6 structures) drawer toggles.
-- **Collapsible Drawers (`TechPanel`, `BuildPanel`, `HelpPanel`)**: Compact `24px` buttons (`<= 268px` wide) cleanly mutual-exclusive with Inspector on narrow (`< 680px`) mobile screens down to `360x640`.
+  - Row 2: `Pop`, `Wood`, `Stone`, `Ore` counters + read-only **Tech** drawer toggle.
+- **Collapsible Drawers (`TechPanel`, `HelpPanel`)**: Read-only 7-tech progress rows (`Done`, `%`, `Locked`) and Observer Controls card (`<= 268px` wide), cleanly mutual-exclusive with Inspector on narrow (`< 680px`) mobile screens down to `360x640`.
 - **Universal `InspectorPanel` (Top-Right)**: Dynamically renders entity icons, progress bars (`Needs`, `Tree Growth & Fertility`, `Mine Reserves & Hardness`, `Build Progress`), and live stat readouts (`Age`, `Seeds`, `Strata Depth`, `Materials`, or Villager `Goal/Doing/Weapon/Pockets/Bonds`), alongside Focus (`F`) and Close (`Esc`) buttons.

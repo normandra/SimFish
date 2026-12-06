@@ -13,7 +13,7 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 - **Universal Entity Inspection & Camera Focus**: Left-click **anything** — Villagers (viewing Weapon, Power, Pockets, & Bonds), Trees, Berry Bushes, Stone/Copper/Iron Mine Veins, Construction Sites, or Completed Buildings — to inspect live data, and double-click or press `F` to focus the camera on it.
 - **Realistic Tree & Berry Ecology**: Trees (`TreeEntity`) grow from `Sprout` (`SEED`) -> `Sapling` -> `Mature` -> `Ancient` -> decaying `Stump` based on per-cell `soil_fertility` & `moisture`, naturally dispersing seeds onto valid fertile soil across the planet.
 - **Geological Digging & Mining (`MineNode`)**: Surface Stone quarries unlock with `Stone Knapping`, while `Deep Mining` unlocks Copper & Iron Ore excavation and deeper copper seam prospecting.
-- **Multi-Stage Construction**: Queue `Campfire Hearth`, `Camp Stockpile`, `Primitive Shelter`, `Timber Cottage`, `Market Bakery`, and `Village Forge` from the Build menu (or let villagers unlock and stake milestones automatically).
+- **Pure Observer Mode**: Players observe the living planet smoothly — zoom/orbit/roll around the globe, click any entity to inspect live stats, double-click/`F` to focus the camera, toggle read-only Tech overview, or adjust speed (`0x`, `1x`, `2x`, `+4h`). Villager dragging and player construction menus are disabled; **NPCs decide, stake, and construct all buildings autonomously** via GOAP (`StakeBuildingAction` -> `BuildStructureAction`).
 - **Dynamic 3D Orbiting Sun & 4096px Orthogonal Shadows**: An actual 3D glowing Sun on a `96.0m` tilted orbit drives simultaneous day, twilight, night, and crisp `4096x4096` shadows across the planet globe.
 
 ## Controls
@@ -25,7 +25,6 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 | `Q` / `E` | Roll camera smoothly around view axis |
 | `Left-Click` anything | Select & inspect Villager, Tree, Bush, Mine Vein, or Building |
 | `Double-Click` anything or `F` | Focus / follow selected entity with the camera |
-| `Left-Drag` villager | Pick up & drop anywhere on the planet surface (reprioritizes nearby work/station) |
 | `Space` | Pause / resume simulation |
 | `Esc` | Deselect current entity |
 | Click top-left clock (`15:21`) | Advance planet along orbit by `+4h` |

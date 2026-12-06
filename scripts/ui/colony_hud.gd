@@ -1,13 +1,11 @@
 class_name ColonyHud
 extends CanvasLayer
-## Minimalist, responsive, 100% Kenney-stylized HUD with Universal Entity Inspector, Tech Tree, and Build Menu.
+## Minimalist, responsive, 100% Kenney-stylized Observer HUD with Universal Entity Inspector & read-only Tech overview.
 
 signal speed_selected(scale_value: float)
 signal time_skip_requested
 signal follow_requested
 signal close_inspector_requested
-signal tech_selected(tech_id: String)
-signal build_requested(building_type: String)
 
 const ICON_PAUSE := preload("res://assets/kenney/icons/pause.png")
 const ICON_PLAY := preload("res://assets/kenney/icons/right.png")
@@ -39,10 +37,7 @@ var _top_spacer: Control
 var _status_panel: PanelContainer
 var _help_panel: PanelContainer
 var _tech_panel: PanelContainer
-var _build_panel: PanelContainer
 var _inspector_panel: PanelContainer
-var _drag_hint_panel: PanelContainer
-var _drag_hint_label: Label
 
 var _clock_btn: Button
 var _fire_label: Label
@@ -52,14 +47,12 @@ var _wood_label: Label
 var _stone_label: Label
 var _ore_label: Label
 var _tech_btn: Button
-var _build_btn: Button
 var _speed_buttons: Dictionary = {} # float -> Button
 var _help_button: Button
 
 var _era_label: Label
 var _active_tech_bar: ProgressBar
-var _tech_buttons: Dictionary = {} # tech_id -> Button
-var _build_buttons: Dictionary = {} # building_type -> Button
+var _tech_rows: Dictionary = {} # tech_id -> {"icon": TextureRect, "label": Label}
 
 var _inspect_icon: TextureRect
 var _inspect_title_label: Label
@@ -111,7 +104,6 @@ func _ready() -> void:
 
 	_build_status_panel(left_col)
 	_build_tech_panel(left_col)
-	_build_build_panel(left_col)
 	_build_help_panel(left_col)
 
 	_top_spacer = Control.new()
@@ -127,8 +119,6 @@ func _ready() -> void:
 	center_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	center_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_vbox.add_child(center_spacer)
-
-	_build_drag_hint(root_vbox)
 
 	get_viewport().size_changed.connect(_reflow_layout)
 	_reflow_layout()
@@ -223,46 +213,29 @@ func _build_status_panel(parent: Control) -> void:
 	_tech_btn.icon = ICON_BOOK
 	_tech_btn.expand_icon = true
 	_tech_btn.add_theme_constant_override("icon_max_width", 14)
-	_tech_btn.custom_minimum_size = Vector2(58, 26)
+	_tech_btn.custom_minimum_size = Vector2(64, 26)
 	_tech_btn.focus_mode = Control.FOCUS_NONE
 	_tech_btn.add_theme_font_size_override("font_size", 12)
 	_tech_btn.pressed.connect(func() -> void: _toggle_left_drawer("tech"))
 	row2.add_child(_tech_btn)
 
-	_build_btn = Button.new()
-	_build_btn.name = "BuildToggleBtn"
-	_build_btn.text = "Build"
-	_build_btn.icon = ICON_WRENCH
-	_build_btn.expand_icon = true
-	_build_btn.add_theme_constant_override("icon_max_width", 14)
-	_build_btn.custom_minimum_size = Vector2(60, 26)
-	_build_btn.focus_mode = Control.FOCUS_NONE
-	_build_btn.add_theme_font_size_override("font_size", 12)
-	_build_btn.pressed.connect(func() -> void: _toggle_left_drawer("build"))
-	row2.add_child(_build_btn)
-
 
 func _toggle_left_drawer(kind: String) -> void:
 	var show_tech := (kind == "tech") and not _tech_panel.visible
-	var show_build := (kind == "build") and not _build_panel.visible
 	var show_help := (kind == "help") and not _help_panel.visible
 	_tech_panel.visible = show_tech
-	_build_panel.visible = show_build
 	_help_panel.visible = show_help
-	if (show_tech or show_build or show_help) and _get_safe_viewport_size().x < 680.0:
+	if (show_tech or show_help) and _get_safe_viewport_size().x < 680.0:
 		_inspector_panel.visible = false
 	_refresh_tech_panel()
-	_refresh_build_panel()
 
 
 func set_drawer_open(kind: String) -> void:
 	_tech_panel.visible = (kind == "tech")
-	_build_panel.visible = (kind == "build")
 	_help_panel.visible = (kind == "help")
 	if not kind.is_empty() and _get_safe_viewport_size().x < 680.0:
 		_inspector_panel.visible = false
 	_refresh_tech_panel()
-	_refresh_build_panel()
 
 
 func _build_tech_panel(parent: Control) -> void:
@@ -300,69 +273,39 @@ func _build_tech_panel(parent: Control) -> void:
 	_active_tech_bar.add_theme_stylebox_override("fill", KenneyThemeBuilder.make_bar_fill("blue"))
 	vbox.add_child(_active_tech_bar)
 
+	var tech_inset := PanelContainer.new()
+	tech_inset.name = "TechRowsInset"
+	tech_inset.theme_type_variation = &"InsetPanel"
+	vbox.add_child(tech_inset)
+
+	var rows_vbox := VBoxContainer.new()
+	rows_vbox.add_theme_constant_override("separation", 3)
+	tech_inset.add_child(rows_vbox)
+
 	for td in TechTree.TECH_DEFS:
 		var tid: String = td["id"]
-		var btn := Button.new()
-		btn.name = "TechBtn_%s" % tid
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.expand_icon = true
-		btn.add_theme_constant_override("icon_max_width", 14)
-		btn.custom_minimum_size = Vector2(200, 24)
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.add_theme_font_size_override("font_size", 11)
-		btn.tooltip_text = td["desc"]
-		btn.pressed.connect(func() -> void:
-			tech_selected.emit(tid)
-			_refresh_tech_panel()
-		)
-		vbox.add_child(btn)
-		_tech_buttons[tid] = btn
+		var row := HBoxContainer.new()
+		row.name = "TechRow_%s" % tid
+		row.custom_minimum_size = Vector2(190, 20)
+		row.add_theme_constant_override("separation", 6)
 
+		var ico := TextureRect.new()
+		ico.texture = ICON_BOOK
+		ico.custom_minimum_size = Vector2(14, 14)
+		ico.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ico.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ico.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(ico)
 
-func _build_build_panel(parent: Control) -> void:
-	_build_panel = PanelContainer.new()
-	_build_panel.name = "BuildPanel"
-	_build_panel.visible = false
-	_build_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_build_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	parent.add_child(_build_panel)
+		var lbl := Label.new()
+		lbl.text = td["name"]
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 11)
+		lbl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0))
+		row.add_child(lbl)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 3)
-	_build_panel.add_child(vbox)
-
-	var hdr := HBoxContainer.new()
-	vbox.add_child(hdr)
-
-	var title := Label.new()
-	title.text = "Construct Village"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 14)
-	title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.48))
-	hdr.add_child(title)
-
-	var close_b := _make_icon_button(ICON_CLOSE, "Close", 24)
-	close_b.pressed.connect(func() -> void: _build_panel.visible = false)
-	hdr.add_child(close_b)
-
-	for bd in ColonyWorld.BUILDING_DEFS:
-		var b_type: String = bd["type"]
-		var btn := Button.new()
-		btn.name = "BuildBtn_%s" % b_type
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.icon = ICON_HOUSE
-		btn.expand_icon = true
-		btn.add_theme_constant_override("icon_max_width", 14)
-		btn.custom_minimum_size = Vector2(200, 24)
-		btn.focus_mode = Control.FOCUS_NONE
-		btn.add_theme_font_size_override("font_size", 11)
-		btn.tooltip_text = bd["desc"]
-		btn.pressed.connect(func() -> void:
-			build_requested.emit(b_type)
-			_refresh_build_panel()
-		)
-		vbox.add_child(btn)
-		_build_buttons[b_type] = btn
+		rows_vbox.add_child(row)
+		_tech_rows[tid] = {"icon": ico, "label": lbl}
 
 
 func _build_help_panel(parent: Control) -> void:
@@ -378,7 +321,7 @@ func _build_help_panel(parent: Control) -> void:
 	_help_panel.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "Controls"
+	title.text = "Observer Controls"
 	title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.45))
 	vbox.add_child(title)
 
@@ -386,7 +329,7 @@ func _build_help_panel(parent: Control) -> void:
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.custom_minimum_size = Vector2(200, 0)
 	body.add_theme_font_size_override("font_size", 12)
-	body.text = "Wheel: Planet Zoom | WASD/Right-Drag: Orbit\nQ / E: Roll | Space: Pause\nClick Anything: Inspect Bonds, Weapons, Trees\nDouble-Click or F: Focus Camera\nDistanced pairs bond, raise families & raid in scarcity"
+	body.text = "Observer Mode - Watch primitives live & build\nWheel: Planet Zoom | WASD/Right-Drag: Orbit\nQ / E: Roll | Space: Pause | Clock: +4h\nLeft-Click Anything: Inspect | Double-Click / F: Focus"
 	vbox.add_child(body)
 
 
@@ -457,34 +400,6 @@ func _build_inspector_panel(parent: Control) -> void:
 	stats_inset.add_child(_stats_col)
 
 
-func _build_drag_hint(parent: Control) -> void:
-	var bottom_row := HBoxContainer.new()
-	bottom_row.name = "BottomRow"
-	bottom_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(bottom_row)
-
-	var s1 := Control.new()
-	s1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	s1.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_row.add_child(s1)
-
-	_drag_hint_panel = PanelContainer.new()
-	_drag_hint_panel.name = "DragHintPanel"
-	_drag_hint_panel.visible = false
-	_drag_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_row.add_child(_drag_hint_panel)
-
-	_drag_hint_label = Label.new()
-	_drag_hint_label.text = "Drop on Planet"
-	_drag_hint_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.68))
-	_drag_hint_panel.add_child(_drag_hint_label)
-
-	var s2 := Control.new()
-	s2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	s2.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_row.add_child(s2)
-
-
 func _make_stat_chip(icon: Texture2D, initial_text: String, tint: Color) -> Dictionary:
 	var box := HBoxContainer.new()
 	box.add_theme_constant_override("separation", 3)
@@ -538,19 +453,12 @@ func set_selected_entity(entity: Node) -> void:
 	_inspector_panel.visible = has_ent
 	if has_ent and _get_safe_viewport_size().x < 680.0:
 		_tech_panel.visible = false
-		_build_panel.visible = false
 		_help_panel.visible = false
 	_refresh_inspector()
 
 
 func set_selected_npc(npc: NpcAgent) -> void:
 	set_selected_entity(npc)
-
-
-func set_drag_hint(is_visible: bool, text: String) -> void:
-	_drag_hint_panel.visible = is_visible
-	if is_visible:
-		_drag_hint_label.text = text
 
 
 func _process(delta: float) -> void:
@@ -560,8 +468,6 @@ func _process(delta: float) -> void:
 		_refresh_world_bar()
 		if _tech_panel.visible:
 			_refresh_tech_panel()
-		if _build_panel.visible:
-			_refresh_build_panel()
 		if _inspector_panel.visible:
 			_refresh_inspector()
 
@@ -585,69 +491,35 @@ func _refresh_tech_panel() -> void:
 	var tt := _world.tech_tree
 	_era_label.text = tt.get_era_name()
 	_active_tech_bar.value = tt.get_active_progress_ratio() * 100.0
+	var dark_ink := Color(0.24, 0.17, 0.11)
 	for entry in tt.get_all_techs():
 		var tid: String = entry["id"]
-		if not _tech_buttons.has(tid):
+		if not _tech_rows.has(tid):
 			continue
-		var btn: Button = _tech_buttons[tid]
+		var row_data: Dictionary = _tech_rows[tid]
+		var ico: TextureRect = row_data["icon"]
+		var lbl: Label = row_data["label"]
 		var pct := int(round(float(entry["progress"]) / float(entry["cost"]) * 100.0))
 		if bool(entry["unlocked"]):
-			btn.icon = ICON_CHECK
-			btn.text = "%s (Done)" % entry["name"]
-			btn.theme_type_variation = &""
-			btn.disabled = true
-			btn.modulate = Color(0.75, 1.0, 0.72)
+			ico.texture = ICON_CHECK
+			ico.modulate = Color(0.25, 0.65, 0.25)
+			lbl.text = "%s (Done)" % entry["name"]
+			lbl.add_theme_color_override("font_color", Color(0.18, 0.45, 0.20))
 		elif bool(entry["active"]):
-			btn.icon = ICON_STAR
-			btn.text = "%s (%d%%)" % [entry["name"], pct]
-			btn.theme_type_variation = &"ActiveButton"
-			btn.disabled = false
-			btn.modulate = Color(1.0, 0.96, 0.72)
+			ico.texture = ICON_STAR
+			ico.modulate = Color(0.95, 0.72, 0.12)
+			lbl.text = "%s (%d%%)" % [entry["name"], pct]
+			lbl.add_theme_color_override("font_color", Color(0.16, 0.10, 0.05))
 		elif bool(entry["available"]):
-			btn.icon = ICON_BOOK
-			btn.text = "%s (%d%%)" % [entry["name"], pct]
-			btn.theme_type_variation = &""
-			btn.disabled = false
-			btn.modulate = Color.WHITE
+			ico.texture = ICON_BOOK
+			ico.modulate = Color(0.32, 0.24, 0.16)
+			lbl.text = "%s (%d%%)" % [entry["name"], pct]
+			lbl.add_theme_color_override("font_color", dark_ink)
 		else:
-			btn.icon = ICON_LOCK
-			btn.text = "%s (Locked)" % entry["name"]
-			btn.theme_type_variation = &""
-			btn.disabled = true
-			btn.modulate = Color(0.68, 0.64, 0.58)
-
-
-func _refresh_build_panel() -> void:
-	if _world == null:
-		return
-	for bd in ColonyWorld.BUILDING_DEFS:
-		var b_type: String = bd["type"]
-		if not _build_buttons.has(b_type):
-			continue
-		var btn: Button = _build_buttons[b_type]
-		var cnt := _world.count_buildings_of_type(b_type)
-		var max_c := int(bd["max_count"])
-		var cost_s := "%dW %dS" % [int(bd["wood"]), int(bd["stone"])]
-		if int(bd["ore"]) > 0:
-			cost_s += " %dO" % int(bd["ore"])
-		var req: String = bd["req_tech"]
-		var tech_ok := req.is_empty() or _world.tech_tree.is_unlocked(req)
-		if cnt >= max_c:
-			btn.icon = ICON_CHECK
-			btn.text = "%s (%d/%d)" % [bd["name"], cnt, max_c]
-			btn.disabled = true
-			btn.modulate = Color(0.75, 1.0, 0.72)
-		elif not tech_ok:
-			btn.icon = ICON_LOCK
-			var t_def := _world.tech_tree.get_tech_def(req)
-			btn.text = "%s (%s)" % [bd["name"], t_def.get("name", req)]
-			btn.disabled = true
-			btn.modulate = Color(0.68, 0.64, 0.58)
-		else:
-			btn.icon = ICON_HOUSE
-			btn.text = "%s (%s)" % [bd["name"], cost_s]
-			btn.disabled = false
-			btn.modulate = Color.WHITE
+			ico.texture = ICON_LOCK
+			ico.modulate = Color(0.36, 0.28, 0.20)
+			lbl.text = "%s (Locked)" % entry["name"]
+			lbl.add_theme_color_override("font_color", Color(0.28, 0.21, 0.15))
 
 
 func _icon_for_key(k: String) -> Texture2D:
@@ -750,7 +622,7 @@ func _reflow_layout() -> void:
 	_top_spacer.visible = not narrow
 	_inspector_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if narrow else Control.SIZE_SHRINK_END
 	var max_w := minf(268.0, maxf(216.0, vp.x - 24.0))
-	for p in [_inspector_panel, _tech_panel, _build_panel, _help_panel]:
+	for p in [_inspector_panel, _tech_panel, _help_panel]:
 		if is_instance_valid(p):
 			p.custom_minimum_size = Vector2(max_w, 0.0)
 
