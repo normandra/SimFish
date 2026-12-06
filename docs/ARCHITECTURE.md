@@ -1,46 +1,27 @@
-# Architecture Overview
+# Architecture Overview (Rust + wgpu Engine)
 
-SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibility` / WebGL2 + `Jolt Physics`) project assembled cleanly from typed GDScript modules around an untouched spherical Cube-Sphere planet orbiting a 3D Sun.
+SimFish is a custom **Rust + `wgpu` + `egui` + `glam`** 3D voxel solar-system engine designed for Native macOS (Metal) and WebAssembly (WebGL2/WebGPU) with zero external runtime asset dependencies.
 
-## Directory Layout
+## Module Layout
 
-- `scenes/main.tscn` — Root scene attaching `scripts/main.gd`.
-- `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), universal inspection/focus, spawning 3 distanced primitive pairs (`Oog & Ada`, `Korg & Nara`, `Tuka & Luma`) across 3 habitable clearings, plus handling organic child births (`_on_child_born_requested`) and shelter recruitment.
-- `scripts/sim/`
-  - `tech_tree.gd` (`TechTree`) — Instantiated per villager as `NpcAgent.knowledge`, tracking independent 10-tech progression (`fire_making`, `stone_tools`, `fishing`, `silviculture`, `agriculture`, `timber_framing`, `transport`, `deep_mining`, `hearth_baking`, `metallurgy`) with `study_object` hints starting in `"Dawn Era"` (`0.70x` bare-hands speed).
-- `scripts/world/`
-  - `planet_terrain.gd` — Volumetric 6-face Cube-Sphere voxel planet (`FACE_RES = 20`, `BASE_RADIUS = 24.0`, `STEP_H = 0.62`, `WATER_RADIUS = 23.62`, `MIN_ELEV = -3 .. MAX_ELEV = +6`, `10` radial voxel strata per column across `2400` columns), ridged FBM mountain chains + procedural underground caverns & cliff cave mouths, `4x4` synthesized Kenney voxel atlas (`Snow`, `Cave Stone`, `Copper Ore`, `Iron Ore`, `Bedrock`), `24` fast-rebuildable `2x2` chunks with exposed tops, cave ceilings, & side walls, `O(1)` analytical cell/voxel lookup (`pick_voxel_from_hit`, `dig_voxel`), BFS hydrology, `7` dynamic biomes including `Snowy Peak`, cell-accurate ocean surface (dry caves/quarries), live `64x32` GPU `moisture_map`, `AStar3D` with `<= 2` steep mountain-pass support + incremental `_refresh_astar_cell()`, and Jolt per-chunk `create_trimesh_shape()` colliders.
-  - `weather_system.gd` (`WeatherSystem`) — Drifting spherical storm fronts, darkened storm clouds, radial rain curtain `CPUParticles3D`, wind gust modulation (`weather_wind`), terrain rain hydration, and sunlight evaporation ticks.
-  - `inspectable_entity.gd` (`InspectableEntity`) — Base `Node3D` providing physics layer `16` raycast colliders (`inspect_owner` metadata), ground selection/hover shader rings, timestamped `record_history()` / `get_history_entries()` logs, and `get_inspect_data()`.
-  - `tree_entity.gd` (`TreeEntity`) — Ecological lifecycle (`SEED` -> `SAPLING` -> `MATURE` -> `ANCIENT` -> `STUMP` decay) paired with live hydration states (`THRIVING` -> `PARCHED` -> `WITHERED` -> `DEAD_SNAG`), species water demand, drought foliage transitions, rain revival, and biome-filtered seed dispersal.
-  - `cairn_entity.gd` (`CairnEntity`) — Inspectable Memorial Cairns spawned when villagers die, preserving deceased characters' life chronicles and cause of death.
-  - `farm_plot_entity.gd` (`FarmPlotEntity`) — Cultivated soil plots with `TILLED -> SEEDED -> SPROUTING -> RIPE -> WILTED` crop lifecycles driven by cell hydrology, rain, and farmer tending.
-  - `bush_entity.gd` (`BushEntity`) — Ecological berry shrubs with discrete fruit count, live hydration/drought states (`THRIVING` -> `PARCHED` -> `WITHERED`), withered mortality/fertility enrichment, and moisture-scaled berry regrowth.
-  - `fish_school.gd` (`FishSchool`) — Swimming aquatic shoals beneath `WATER_RADIUS` with sustainable `stock >= 1` regrowth and catch History.
-  - `vehicle_entity.gd` (`VehicleEntity`) — Craftable `Hand Cart`s & `Outrigger Raft`s with bulk cargo slots, driver mounting, and companion borrowing / outsider theft rules.
-  - `mine_node.gd` (`MineNode`) — Excavatable `STONE` (`stone_tools` required), `COPPER`, and `IRON` (`deep_mining` required) veins with deeper `COPPER` seam prospecting on granite exhaustion.
-  - `building_entity.gd` (`BuildingEntity`) — Multi-stage buildings with scaffold/signpost phase (`UNDER_CONSTRUCTION`), material delivery (`wood`, `stone`, `ore`), hammer work progress, and completed visual roots.
-  - `village_lighting.gd` — Floating-origin tilted orbit (`ORBIT_RADIUS = 136.0`) around a real 3D Sun (`SunBody` + `SunCorona` + `OrbitTrack`), global `day_count` + `get_timestamp_string()` clock, `sun_world_dir` global uniform, `4096x4096` `SHADOW_ORTHOGONAL` `SunKeyLight`, geometric terminator practicals, `27.6m` atmosphere halo, and `post_grade.gdshader`.
-  - `colony_world.gd` — Initializes the untouched Dawn clearings (`food/wood/stone/ore = 0`, `campfire_fuel = 0`, zero prebuilt structures/bedrolls/lanterns), local clearing forests/berries/stone outcrops, geological mines, `6`-building `BUILDING_DEFS` catalog (queued exclusively by knowledgeable NPCs via `pick_next_npc_building_type(actor)`), per-human knowledge census helpers (`count_npcs_knowing`, `get_highest_era_name`, `find_study_object_for`), `child_born_requested` / `villager_spawn_requested` signals, and `MAX_POPULATION = 14`.
-  - `vfx_factory.gd` — Radial `CPUParticles3D` bursts, hearth/chimney smoke, spherical `NightFireflies`, and contact shadows.
-  - `physics_props.gd` — Jolt `RadialBody` (`RigidBody3D` with `gravity_scale = 0.0` + inward planet gravity) dropped logs, food, stone, and ore chunks.
-  - `npc_interaction.gd` — Jolt raycast selection across Layer `2` (`NpcAgent` & `AnimalAgent`) and Layer `16` (`InspectableEntity`), hover highlight, double-click camera focus, plus optional Minecraft-style **Dig Mode** (`dig_mode`, Layer `1` terrain voxel picking, curved `ImmediateMesh` wireframe cursor, and block excavation via `dig_terrain_voxel`).
-- `scripts/ai/`
-  - `goap_goal.gd`, `goap_action.gd`, `goap_planner.gd`, `colony_actions.gd` — Forward Dijkstra GOAP planner and 34 actions covering Dawn-Era survival, object research (`ResearchTechAction`), gift/trade teaching (`TeachKnowledgeAction`), emergent homeland migration (`MigrateToBetterLandAction`), farming (`TillFarmPlotAction`, `TendFarmPlotAction`, `HarvestFarmPlotAction`), shoreline fishing (`FishAtShoreAction`), hunting (`HuntAnimalAction`), vehicle crafting (`CraftVehicleAction`), social/group conflict (`CraftWeaponAction`, `ReproduceAction`, `ShareFoodAction`, `StealResourceAction`), construction staking (`StakeBuildingAction`), and Fire/Stone/Timber/Iron work.
-- `scripts/npc/`
-  - `npc_agent.gd` — Jolt `CharacterBody3D` colonist applying radial gravity, tangent surface locomotion, radial ledge jumping, needs decay, GOAP planning, local `knowledge: TechTree` (`knows_tech`, `learn_tech`, `get_teachable_tech_for`), organic `relationships` (`-100..+100`) with zero hardcoded tribe IDs, child/adult growth lifecycle, weapon equipping (`wood_club`, `stone_axe`, `iron_axe`), `personal_food` pockets, carried props, mounted vehicles, and `get_inspect_data()`.
-  - `animal_agent.gd` (`AnimalAgent`) — Radial `CharacterBody3D` wildlife (`Deer`, `Rabbit`, `Fox`, `Wolf`) with organic per-animal relationships, herds/packs, drinking, grazing, predator-prey hunting (`resolve_hunt`), mortality, and inspectable History.
-- `scripts/camera/rts_camera.gd` — Planet-centered quaternion orbital camera (`Vector3.ZERO` pivot, zoom `31.5..112.0`).
-- `scripts/ui/`
-  - `kenney_theme_builder.gd`, `colony_hud.gd`, `relationship_graph_view.gd` — 100% Kenney RPG Observer UI (`CanvasLayer` `layer = 2`), 2-row compact `StatusPanel`, read-only 10-tech `TechPanel` drawer, interactive `RelationshipGraphPanel` (`RelationshipGraphView` with `Fauna` wildlife toggle), `HelpPanel`, and Universal `InspectorPanel` with scrollable Dwarf-Fortress object `HistoryScroll`.
-- `tests/verify_sim.gd` — Automated headless verification suite.
-
-## Physics Layers
-
-| Layer | Purpose |
-| :--- | :--- |
-| `1` | Cube-Sphere `PlanetTerrain` trimesh ground (`StaticBody3D`) |
-| `2` | Colonist `CharacterBody3D` hulls (targeted first by click raycasts) |
-| `4` | Obstacle colliders on hearth, trees, buildings (`StaticBody3D`) |
-| `8` | Temporary Jolt `RadialBody` (`RigidBody3D`) dropped wood, food, stone & ore chunks |
-| `16` | Universal inspection hitboxes (`InspectableEntity`: Trees, Bushes, Mine Veins, Buildings) |
+- `Cargo.toml` — Shared `rlib` + `cdylib` crate (`wgpu 24`, `winit 0.30`, `egui 0.31`, `egui-wgpu 0.31`, `egui-winit 0.31`, `glam 0.29`, `bytemuck`, plus `wasm-bindgen` for `wasm32-unknown-unknown` and `image` for native PNG capture).
+- `src/lib.rs` — Exports core modules and `#[wasm_bindgen(start)] pub fn start_wasm()`.
+- `src/main.rs` — Native desktop entry point + `--screenshot-suite <dir>` headless Metal PNG capture runner.
+- `src/app.rs` — Cross-platform `winit` `ApplicationHandler` (`SimAppState`), keyboard/mouse/wheel input routing, `egui-winit` state, fixed-clamp frame loop, and canvas mounting (`#simfish-canvas` on Web).
+- `src/sim/`
+  - `world_config.rs` — `WorldGenConfig` (`seed`, `wetness`, `DetailLevel`: `Compact` / `Standard` / `Fine`).
+  - `gravity.rs` — Inverse-square multi-body `compute_gravity_accel(world_pos, sources, ignore_idx)` and `DynamicProp` rigid debris obeying N-body gravity + local voxel surface bounce.
+  - `solar_system.rs` — `SolarSystem` managing 5 bodies (`Helios`, `Dune`, `Terra Minor`, `Ember`, `Rime`) via hierarchical symplectic Velocity-Verlet (`rel_pos`, `rel_vel`, `rel_acc`), axial rotation, orbital trail buffers, cross-planet DDA `raycast_planets()`, `dig_voxel()`, and `place_voxel()`.
+- `src/voxel/`
+  - `block.rs` — `BlockId` enum (`Air`, `Bedrock`, `Stone`, `CaveStone`, `Dirt`, `Grass`, `Sand`, `RedSandstone`, `Snow`, `Ice`, `Basalt`, `Magma`, `OreCopper`, `OreIron`, `Crystal`, `Wood`, `Leaves`), colors, emissive intensity, and breakability rules.
+  - `chunk.rs` — `16³` `VoxelChunk` with flat storage, `dirty` flag, and `solid_count`.
+  - `volume.rs` — `PlanetVoxelVolume` sparse `HashMap<IVec3, VoxelChunk>` per world, 3D ridged-FBM biome & cave carving, voxel trees, radial `surface_radius_at_dir()`, single-chunk/boundary dirty propagation, and analytical bounding-sphere + **Amanatides–Woo 3D DDA** `raycast_voxel()`.
+  - `mesher.rs` — Fast culled face mesher emitting CCW outward `VoxelVertex` quads with 4-corner smooth ambient occlusion (`ao_value`) and AO diagonal flipping.
+- `src/camera/mod.rs` — Double-precision (`DVec3`, `DQuat`) `CameraController` supporting `PlanetOrbit` and `FreeRoam6Dof` (`Match Velocity`, `Gravity`, thruster boost, surface soft-collision guard, and `screen_ray`).
+- `src/render/`
+  - `shaders.rs` — Embedded WGSL shaders (`SKY_WGSL`, `VOXEL_WGSL`, `SUN_SPHERE_WGSL`, `WATER_ATMO_WGSL`, `LINES_WGSL`) strictly compatible with WebGL2 (`uniform` buffers, 16-byte aligned structs).
+  - `mesh_gen.rs` — Unit UV sphere, dynamic prop unit voxel cube, and wireframe cursor box geometry helpers.
+  - `mod.rs` — `GpuRenderer` managing dirty chunk uploads, dynamic-offset model uniforms (`model_stride` padded pool), camera-relative transforms, `Depth32Float` rendering, `egui-wgpu` overlay pass, and `render_to_png()` readback.
+- `src/ui/mod.rs` — Translucent `egui` HUD (`TopToolbar`, `Dig` palette + block readout, `Free-Roam` telemetry bar, `Controls` drawer, `New System` modal).
+- `tests/engine_tests.rs` — Automated Rust integration tests for orbital stability, multi-body gravity, voxel worlds/caves/raycast/digging, dynamic debris gravity, and Free-Roam 6-DOF kinematics.
+- `web/index.html` & `scripts/deploy_web.sh` — Single-page WASM loader and automated `wasm32` build/publish pipeline for `gh-pages`.

@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="$HOME/.cargo/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GODOT_BIN="${GODOT_BIN:-/Applications/Godot 2.app/Contents/MacOS/Godot}"
 BUILD_DIR="$ROOT_DIR/build/web"
 
 cd "$ROOT_DIR"
-mkdir -p "$BUILD_DIR"
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR/pkg"
 
-echo "==> Importing resources..."
-"$GODOT_BIN" --headless --path "$ROOT_DIR" --import >/dev/null
+echo "==> Compiling Rust + wgpu engine to wasm32-unknown-unknown..."
+cargo build --release --target wasm32-unknown-unknown
 
-echo "==> Exporting HTML5 Web release..."
-"$GODOT_BIN" --headless --path "$ROOT_DIR" --export-release "Web" "build/web/index.html"
+echo "==> Generating JS + WebAssembly bindings via wasm-bindgen..."
+wasm-bindgen \
+  --out-dir "$BUILD_DIR/pkg" \
+  --target web \
+  --no-typescript \
+  "$ROOT_DIR/target/wasm32-unknown-unknown/release/simfish.wasm"
+
+cp "$ROOT_DIR/web/index.html" "$BUILD_DIR/index.html"
 touch "$BUILD_DIR/.nojekyll"
 
 echo "==> Publishing build/web to gh-pages..."

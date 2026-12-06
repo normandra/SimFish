@@ -1,0 +1,41 @@
+[package]
+name = "simfish"
+version = "0.2.0"
+edition = "2021"
+description = "SimFish: Rust + wgpu Dwarf-Fortress x Outer-Wilds 3D Voxel Solar System Simulation Engine"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wgpu = { version = "24", features = ["webgl"] }
+winit = "0.30"
+egui = "0.31"
+egui-wgpu = "0.31"
+egui-winit = { version = "0.31", default-features = false }
+glam = { version = "0.29", features = ["bytemuck"] }
+bytemuck = { version = "1.21", features = ["derive"] }
+log = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "0.4"
+env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Document",
+    "Window",
+    "Element",
+    "HtmlCanvasElement",
+    "console",
+] }
+console_error_panic_hook = "0.1"
+console_log = "1"
+instant = { version = "0.1", features = ["wasm-bindgen"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

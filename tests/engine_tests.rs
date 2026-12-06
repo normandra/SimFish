@@ -1,0 +1,196 @@
+use glam::{DVec3, IVec3, Vec3};
+use simfish::camera::{CameraController, CameraInput, CameraMode};
+use simfish::sim::gravity::DynamicProp;
+use simfish::sim::solar_system::SolarSystem;
+use simfish::sim::world_config::WorldGenConfig;
+use simfish::voxel::block::BlockId;
+
+#[test]
+fn test_nbody_orbital_stability_and_moon_capture() {
+    let mut sys = SolarSystem::new(WorldGenConfig::default());
+    let bary = |s: &SolarSystem| {
+        let mt = s.bodies[2].mass;
+        let me = s.bodies[3].mass;
+        (s.bodies[2].pos * mt + s.bodies[3].pos * me) / (mt + me)
+    };
+    let init_bary_r = bary(&sys).length();
+    let init_ember_rel = sys.bodies[3].pos.distance(sys.bodies[2].pos);
+
+    for _ in 0..1000 {
+        sys.step(0.05);
+    }
+
+    assert!(sys.bodies[0].pos.length() < 1e-6, "Helios must remain anchored at origin");
+    let bary_r = bary(&sys).length();
+    assert!(
+        (bary_r - init_bary_r).abs() < 12.0,
+        "Terra-Ember barycenter drifted: init={:.2} now={:.2}",
+        init_bary_r,
+        bary_r
+    );
+
+    let ember_rel = sys.bodies[3].pos.distance(sys.bodies[2].pos);
+    assert!(
+        (ember_rel - init_ember_rel).abs() < 10.0,
+        "Ember moon should remain gravitationally bound to Terra Minor: init={:.2} now={:.2}",
+        init_ember_rel,
+        ember_rel
+    );
+}
+
+#[test]
+fn test_multi_body_gravity_and_dominant_body() {
+    let sys = SolarSystem::new(WorldGenConfig::default());
+    let terra_surface = sys.bodies[2].pos + DVec3::new(0.0, 22.0, 0.0);
+    let g_terra = sys.compute_gravity_at(terra_surface);
+    assert!(g_terra.y < -4.0, "Gravity near Terra north pole must pull radially inward: {:?}", g_terra);
+    assert_eq!(sys.dominant_body_index(terra_surface), 2);
+
+    let ember_near = sys.bodies[3].pos + DVec3::new(0.0, 10.0, 0.0);
+    assert_eq!(sys.dominant_body_index(ember_near), 3);
+
+    let rime_near = sys.bodies[4].pos + DVec3::new(0.0, 19.0, 0.0);
+    assert_eq!(sys.dominant_body_index(rime_near), 4);
+}
+
+#[test]
+fn test_voxel_worlds_mountains_caves_and_raycast_digging() {
+    let mut sys = SolarSystem::new(WorldGenConfig::default());
+
+    for id in 1..=4 {
+        let vol = sys.bodies[id].voxel_volume.as_ref().expect("Planet missing voxel volume");
+        assert!(
+            vol.peak_radius_m > sys.bodies[id].base_radius_m + 1.0,
+            "{} lacks mountain relief: peak={:.2} base={:.2}",
+            sys.bodies[id].name,
+            vol.peak_radius_m,
+            sys.bodies[id].base_radius_m
+        );
+        assert_eq!(
+            vol.get_block(IVec3::ZERO),
+            BlockId::Bedrock,
+            "{} core must be Bedrock",
+            sys.bodies[id].name
+        );
+    }
+
+    let terra_caves = sys.bodies[2].voxel_volume.as_ref().unwrap().cave_voxel_count;
+    assert!(
+        terra_caves >= 50,
+        "Expected >= 50 underground cave voxels on Terra Minor, got {}",
+        terra_caves
+    );
+
+    // Clear dirty flags initially to verify dig only dirties touching chunk(s)
+    for ch in sys.bodies[2].voxel_volume.as_mut().unwrap().chunks.values_mut() {
+        ch.dirty = false;
+    }
+
+    // DDA Raycast from outside Terra Minor toward planet center
+    let origin = sys.bodies[2].pos + DVec3::new(0.0, 65.0, 0.0);
+    let dir = DVec3::new(0.0, -1.0, 0.0);
+    let hit = sys
+        .raycast_planets(origin, dir, 120.0)
+        .expect("DDA raycast should hit Terra Minor");
+    assert_eq!(hit.body_id, 2);
+    assert!(hit.hit.block.is_breakable());
+
+    // Dig block
+    let (dug_blk, dirty) = sys
+        .dig_voxel(2, hit.hit.coord, hit.hit.normal)
+        .expect("Digging surface voxel must succeed");
+    assert_eq!(dug_blk, hit.hit.block);
+    assert!(!dirty.is_empty() && dirty.len() <= 4);
+    assert_eq!(
+        sys.bodies[2].voxel_volume.as_ref().unwrap().get_block(hit.hit.coord),
+        BlockId::Air
+    );
+    assert!(
+        !sys.props.is_empty(),
+        "Digging must spawn physical debris chunks obeying gravity"
+    );
+
+    // Place block on adjacent empty air face
+    let place_coord = hit.hit.coord;
+    let place_dirty = sys
+        .place_voxel(2, place_coord, BlockId::Crystal)
+        .expect("Placing block into air cell must succeed");
+    assert!(!place_dirty.is_empty());
+    assert_eq!(
+        sys.bodies[2].voxel_volume.as_ref().unwrap().get_block(place_coord),
+        BlockId::Crystal
+    );
+
+    // Bedrock core must refuse excavation
+    let bedrock_err = sys.dig_voxel(2, IVec3::ZERO, IVec3::Y).unwrap_err();
+    assert_eq!(bedrock_err, "bedrock");
+}
+
+#[test]
+fn test_dynamic_prop_gravity_and_voxel_bounce() {
+    let mut sys = SolarSystem::new(WorldGenConfig::default());
+    let terra_pos = sys.bodies[2].pos;
+    let start = terra_pos + DVec3::new(0.0, 29.0, 0.0);
+    sys.props.push(DynamicProp {
+        pos: start,
+        vel: sys.bodies[2].vel,
+        rot: glam::DQuat::IDENTITY,
+        ang_vel: Vec3::Y,
+        block: BlockId::Stone,
+        size: 0.25,
+        ttl: 10.0,
+    });
+
+    for _ in 0..80 {
+        sys.step(0.02);
+    }
+
+    assert!(!sys.props.is_empty());
+    let prop_dist = sys.props[0].pos.distance(sys.bodies[2].pos);
+    assert!(
+        prop_dist < 28.5 && prop_dist >= 16.0,
+        "Prop should fall toward Terra Minor and bounce off surface voxels: dist={:.2}",
+        prop_dist
+    );
+}
+
+#[test]
+fn test_freeroam_6dof_camera_match_velocity_and_gravity() {
+    let mut sys = SolarSystem::new(WorldGenConfig::default());
+    let mut cam = CameraController::new();
+    cam.focus_on_body(2, &sys);
+    assert_eq!(cam.mode, CameraMode::PlanetOrbit);
+
+    // Switch to Outer Wilds 6-DOF Free-Roam -> inherits Terra Minor orbital velocity
+    cam.toggle_mode(&sys);
+    assert_eq!(cam.mode, CameraMode::FreeRoam6Dof);
+    assert!((cam.vel - sys.bodies[2].vel).length() < 0.01);
+
+    // Thruster forward + boost increases relative speed
+    let mut input = CameraInput::default();
+    input.forward = 1.0;
+    input.boost = true;
+    for _ in 0..10 {
+        sys.step(0.016);
+        cam.update(0.016, &input, &sys);
+    }
+    let rel_speed = (cam.vel - sys.bodies[2].vel).length();
+    assert!(rel_speed > 5.0, "Free-Roam boost thrust should accelerate camera: rel={:.2}", rel_speed);
+
+    // [V] Match velocity re-syncs velocity cleanly
+    cam.match_nearest_velocity(&sys);
+    assert!((cam.vel - sys.bodies[2].vel).length() < 0.01);
+
+    // [G] N-body gravity pulls camera toward Terra Minor when hovering above it
+    cam.gravity_enabled = true;
+    let empty = CameraInput::default();
+    let v_before = cam.vel;
+    cam.update(0.05, &empty, &sys);
+    let dv = cam.vel - v_before;
+    let to_terra = (sys.bodies[2].pos - cam.pos).normalize();
+    assert!(
+        dv.dot(to_terra) > 0.01,
+        "Free-Roam gravity should pull camera toward dominant planet: dv={:?}",
+        dv
+    );
+}

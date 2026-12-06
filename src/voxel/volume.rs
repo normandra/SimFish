@@ -1,0 +1,513 @@
+use std::collections::{HashMap, HashSet};
+
+use glam::{IVec3, Vec3};
+
+use crate::sim::world_config::WorldGenConfig;
+use crate::voxel::block::BlockId;
+use crate::voxel::chunk::{VoxelChunk, CHUNK_SIZE};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanetArchetype {
+    Temperate,
+    Desert,
+    Volcanic,
+    Glacial,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VoxelHit {
+    pub coord: IVec3,
+    pub normal: IVec3,
+    pub block: BlockId,
+    pub distance: f32,
+}
+
+pub struct PlanetVoxelVolume {
+    pub archetype: PlanetArchetype,
+    pub radius_voxels: f32,
+    pub voxel_size: f32,
+    pub water_radius_m: Option<f32>,
+    pub chunks: HashMap<IVec3, VoxelChunk>,
+    pub cave_voxel_count: usize,
+    pub peak_radius_m: f32,
+}
+
+#[inline]
+fn split_coord(coord: IVec3) -> (IVec3, usize, usize, usize) {
+    let cs = CHUNK_SIZE as i32;
+    let chunk = IVec3::new(
+        coord.x.div_euclid(cs),
+        coord.y.div_euclid(cs),
+        coord.z.div_euclid(cs),
+    );
+    let lx = coord.x.rem_euclid(cs) as usize;
+    let ly = coord.y.rem_euclid(cs) as usize;
+    let lz = coord.z.rem_euclid(cs) as usize;
+    (chunk, lx, ly, lz)
+}
+
+#[inline]
+fn hash3(p: Vec3, seed_off: Vec3) -> f32 {
+    let s = p + seed_off;
+    let dot = s.x * 12.9898 + s.y * 78.233 + s.z * 37.719;
+    let v = (dot.sin() * 43758.5453).fract();
+    if v < 0.0 { v + 1.0 } else { v }
+}
+
+#[inline]
+fn fbm_sphere(d: Vec3, seed_off: Vec3) -> f32 {
+    let s = d + seed_off;
+    let v1 = (s.x * 3.1 + s.z * 2.4).sin() * (s.y * 2.8 - s.x * 1.7).cos();
+    let v2 = (s.y * 5.7 - s.z * 4.3).sin() * (s.x * 5.1 + s.y * 3.3).cos();
+    let v3 = ((s.x + s.y) * 8.3 - s.z * 6.9).sin();
+    ((v1 * 0.56 + v2 * 0.29 + v3 * 0.15) * 0.5 + 0.5).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn ridged_sphere(d: Vec3, seed_off: Vec3) -> f32 {
+    let s = d * 1.25 + seed_off * 0.7;
+    let n1 = 1.0 - ((s.x * 2.7 + s.z * 2.1).sin() * (s.y * 2.5 - s.x * 1.6).cos()).abs();
+    let n2 = 1.0 - ((s.y * 5.1 - s.z * 4.2).sin() * (s.x * 4.8 + s.y * 3.1).cos()).abs();
+    let n3 = 1.0 - ((s.x + s.y) * 7.6 + s.z * 6.1).sin().abs();
+    (n1 * 0.55 + n2 * 0.30 + n3 * 0.15).clamp(0.0, 1.0)
+}
+
+impl PlanetVoxelVolume {
+    pub fn generate(
+        archetype: PlanetArchetype,
+        base_radius_m: f32,
+        base_voxel_size: f32,
+        cfg: &WorldGenConfig,
+        planet_salt: u64,
+    ) -> Self {
+        let voxel_size = (base_voxel_size * cfg.detail.voxel_scale()).clamp(0.32, 0.75);
+        let radius_voxels = base_radius_m / voxel_size;
+        let core_r = (radius_voxels * 0.48).max(4.0);
+
+        let mixed = cfg.seed.wrapping_add(planet_salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let sx = ((mixed & 0xFFFF) as f32 / 65535.0) * 18.0 - 9.0;
+        let sy = (((mixed >> 16) & 0xFFFF) as f32 / 65535.0) * 18.0 - 9.0;
+        let sz = (((mixed >> 32) & 0xFFFF) as f32 / 65535.0) * 18.0 - 9.0;
+        let seed_off = Vec3::new(sx, sy, sz);
+
+        let max_relief = match archetype {
+            PlanetArchetype::Volcanic => 4.6,
+            _ => 6.2,
+        };
+        let bound = (radius_voxels + max_relief + 4.0).ceil() as i32;
+
+        let sea_thresh = match archetype {
+            PlanetArchetype::Temperate => 0.24 + (cfg.wetness - 0.5) * 0.24,
+            PlanetArchetype::Glacial => 0.30 + (cfg.wetness - 0.5) * 0.16,
+            PlanetArchetype::Desert | PlanetArchetype::Volcanic => 0.0,
+        };
+
+        let water_radius_m = match archetype {
+            PlanetArchetype::Temperate => Some((radius_voxels - 0.55) * voxel_size),
+            PlanetArchetype::Glacial => Some((radius_voxels - 0.65) * voxel_size),
+            PlanetArchetype::Desert | PlanetArchetype::Volcanic => None,
+        };
+
+        let mut volume = Self {
+            archetype,
+            radius_voxels,
+            voxel_size,
+            water_radius_m,
+            chunks: HashMap::new(),
+            cave_voxel_count: 0,
+            peak_radius_m: base_radius_m,
+        };
+
+        let mut tree_anchors: Vec<(Vec3, f32)> = Vec::new();
+        let mut max_surf_voxels = radius_voxels;
+
+        for z in -bound..=bound {
+            for y in -bound..=bound {
+                for x in -bound..=bound {
+                    let v = Vec3::new(x as f32, y as f32, z as f32);
+                    let r = v.length();
+                    if r > radius_voxels + max_relief + 1.0 {
+                        continue;
+                    }
+                    let dir = if r > 0.001 { v / r } else { Vec3::Y };
+
+                    let cont = fbm_sphere(dir, seed_off);
+                    let ridge = ridged_sphere(dir, seed_off);
+                    let ridge_sharp = ridge.powf(1.85);
+
+                    let (surf_r, sea_floor) = match archetype {
+                        PlanetArchetype::Temperate => {
+                            if cont < sea_thresh {
+                                ((radius_voxels - 2.6 + (cont / sea_thresh.max(0.05)) * 1.4), true)
+                            } else {
+                                let land_t = ((cont - sea_thresh) / (1.0 - sea_thresh).max(0.15)).clamp(0.0, 1.0);
+                                let mtn = land_t * 2.4 + ridge_sharp * 4.4 + (ridge_sharp * land_t) * 1.8;
+                                // Prominent Northern/Eastern alpine spine visible at spawn
+                                let pole_ridge = if dir.y > 0.35 && dir.z < -0.15 {
+                                    (1.0 - (dir.x - 0.18).abs()).max(0.0) * 2.2
+                                } else {
+                                    0.0
+                                };
+                                (radius_voxels + (mtn + pole_ridge - 0.5).clamp(0.0, max_relief), false)
+                            }
+                        }
+                        PlanetArchetype::Desert => {
+                            // Terraced mesas and deep sandstone canyons
+                            let mesa_raw = cont * 0.65 + ridge_sharp * 0.55;
+                            let terraced = (mesa_raw * 6.0).floor() / 6.0;
+                            let h = (terraced * 5.2 - 1.4).clamp(-1.8, max_relief);
+                            (radius_voxels + h, false)
+                        }
+                        PlanetArchetype::Volcanic => {
+                            // Basalt rimmed craters & volcanic peaks
+                            let cp = dir * 3.4 + seed_off * 0.4;
+                            let crater = (Vec3::new(cp.x.sin(), cp.y.sin(), cp.z.sin()).length() * 0.5).clamp(0.0, 1.0);
+                            let cald = if crater < 0.35 { -2.2 } else { ridge_sharp * 4.4 };
+                            (radius_voxels + cald, false)
+                        }
+                        PlanetArchetype::Glacial => {
+                            if cont < sea_thresh {
+                                (radius_voxels - 2.2, true)
+                            } else {
+                                let spire = ridge_sharp.powf(1.4) * 6.0;
+                                (radius_voxels + spire - 0.3, false)
+                            }
+                        }
+                    };
+
+                    if surf_r > max_surf_voxels {
+                        max_surf_voxels = surf_r;
+                    }
+                    if r > surf_r {
+                        continue;
+                    }
+
+                    let coord = IVec3::new(x, y, z);
+                    if r <= core_r {
+                        volume.set_block_raw(coord, BlockId::Bedrock);
+                        continue;
+                    }
+
+                    let depth = surf_r - r;
+
+                    // Subterranean caves: preserve >= 2.2 voxels of roof on hills/plains;
+                    // pierce cave mouths through steep cliffs/mountains where surf_r > radius_voxels + 2.2.
+                    let roof_guard = if surf_r > radius_voxels + 2.2 { 1.35 } else { 2.35 };
+                    if depth >= roof_guard && r >= core_r + 1.4 {
+                        let c_a = (v.x * 0.24 + v.z * 0.19 + seed_off.x).sin()
+                            + (v.y * 0.23 - v.x * 0.17 + seed_off.y).cos();
+                        let c_b = (v.y * 0.27 - v.z * 0.21 + seed_off.z).sin()
+                            + (v.z * 0.22 + v.x * 0.18).cos();
+                        let tube = (c_a * c_a + c_b * c_b).sqrt();
+                        if tube < 0.62 {
+                            volume.cave_voxel_count += 1;
+                            continue;
+                        }
+                    }
+
+                    // Material strata by archetype and depth
+                    let ore_h = hash3(v * 0.55, seed_off);
+                    let block = match archetype {
+                        PlanetArchetype::Temperate => {
+                            if sea_floor {
+                                if depth < 1.2 { BlockId::Sand } else { BlockId::Stone }
+                            } else if surf_r >= radius_voxels + 4.0 && depth < 1.4 {
+                                BlockId::Snow
+                            } else if surf_r >= radius_voxels + 2.6 && depth < 1.3 {
+                                BlockId::Stone
+                            } else if depth < 1.0 {
+                                if surf_r <= radius_voxels + 0.35 {
+                                    BlockId::Sand
+                                } else {
+                                    BlockId::Grass
+                                }
+                            } else if depth < 2.2 {
+                                BlockId::Dirt
+                            } else if r < core_r + 3.2 && ore_h > 0.90 {
+                                BlockId::Crystal
+                            } else if ore_h > 0.87 {
+                                BlockId::OreIron
+                            } else if ore_h > 0.77 {
+                                BlockId::OreCopper
+                            } else if depth > 4.0 {
+                                BlockId::CaveStone
+                            } else {
+                                BlockId::Stone
+                            }
+                        }
+                        PlanetArchetype::Desert => {
+                            if depth < 1.4 {
+                                if cont < 0.35 { BlockId::Sand } else { BlockId::RedSandstone }
+                            } else if depth < 3.4 {
+                                BlockId::RedSandstone
+                            } else if ore_h > 0.88 {
+                                BlockId::OreCopper
+                            } else {
+                                BlockId::Stone
+                            }
+                        }
+                        PlanetArchetype::Volcanic => {
+                            if depth < 1.1 && surf_r < radius_voxels - 0.8 {
+                                BlockId::Magma
+                            } else if r < core_r + 3.0 && ore_h > 0.82 {
+                                BlockId::Magma
+                            } else if ore_h > 0.88 {
+                                BlockId::OreIron
+                            } else {
+                                BlockId::Basalt
+                            }
+                        }
+                        PlanetArchetype::Glacial => {
+                            if sea_floor {
+                                BlockId::Ice
+                            } else if depth < 1.3 {
+                                if surf_r > radius_voxels + 2.8 { BlockId::Ice } else { BlockId::Snow }
+                            } else if depth < 3.0 {
+                                BlockId::Ice
+                            } else if ore_h > 0.89 {
+                                BlockId::Crystal
+                            } else {
+                                BlockId::CaveStone
+                            }
+                        }
+                    };
+
+                    volume.set_block_raw(coord, block);
+
+                    // Record surface grass candidates for miniature voxel trees on Temperate
+                    if archetype == PlanetArchetype::Temperate
+                        && block == BlockId::Grass
+                        && surf_r < radius_voxels + 2.5
+                        && ore_h > 0.965
+                        && tree_anchors.len() < 42
+                    {
+                        let ok = tree_anchors
+                            .iter()
+                            .all(|(td, _)| td.distance(*&dir) > 0.24);
+                        if ok {
+                            tree_anchors.push((dir, surf_r));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Plant compact voxel trees radially outward on Temperate meadows
+        for (idx, &(dir, surf_r)) in tree_anchors.iter().enumerate() {
+            let h_trunk = if idx % 3 == 0 { 4 } else { 3 };
+            for step in 1..=h_trunk {
+                let p = (dir * (surf_r + step as f32)).round().as_ivec3();
+                volume.set_block_raw(p, BlockId::Wood);
+            }
+            let crown_c = (dir * (surf_r + h_trunk as f32 + 1.0)).round().as_ivec3();
+            for dz in -1_i32..=1 {
+                for dy in -1_i32..=1 {
+                    for dx in -1_i32..=1 {
+                        if dx.abs() + dy.abs() + dz.abs() <= 2 {
+                            let lc = crown_c + IVec3::new(dx, dy, dz);
+                            if volume.get_block(lc) == BlockId::Air {
+                                volume.set_block_raw(lc, BlockId::Leaves);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        volume.peak_radius_m = max_surf_voxels * voxel_size;
+        volume
+    }
+
+    #[inline]
+    pub fn get_block(&self, coord: IVec3) -> BlockId {
+        let (chunk_c, lx, ly, lz) = split_coord(coord);
+        self.chunks
+            .get(&chunk_c)
+            .map_or(BlockId::Air, |c| c.get(lx, ly, lz))
+    }
+
+    pub fn set_block_raw(&mut self, coord: IVec3, block: BlockId) -> BlockId {
+        let (chunk_c, lx, ly, lz) = split_coord(coord);
+        if block == BlockId::Air && !self.chunks.contains_key(&chunk_c) {
+            return BlockId::Air;
+        }
+        let chunk = self.chunks.entry(chunk_c).or_insert_with(VoxelChunk::new);
+        chunk.set(lx, ly, lz, block)
+    }
+
+    /// Marks the target chunk AND any boundary-adjacent chunks dirty for instant neighbor AO/face updates.
+    pub fn set_block(&mut self, coord: IVec3, block: BlockId) -> (BlockId, Vec<IVec3>) {
+        let prev = self.set_block_raw(coord, block);
+        if prev == block {
+            return (prev, Vec::new());
+        }
+        let mut dirty_set: HashSet<IVec3> = HashSet::new();
+        let (cc, lx, ly, lz) = split_coord(coord);
+        dirty_set.insert(cc);
+        let cs = CHUNK_SIZE - 1;
+        for (dc, cond) in [
+            (IVec3::new(-1, 0, 0), lx == 0),
+            (IVec3::new(1, 0, 0), lx == cs),
+            (IVec3::new(0, -1, 0), ly == 0),
+            (IVec3::new(0, 1, 0), ly == cs),
+            (IVec3::new(0, 0, -1), lz == 0),
+            (IVec3::new(0, 0, 1), lz == cs),
+        ] {
+            if cond {
+                let nc = cc + dc;
+                if let Some(ch) = self.chunks.get_mut(&nc) {
+                    ch.dirty = true;
+                    dirty_set.insert(nc);
+                }
+            }
+        }
+        (prev, dirty_set.into_iter().collect())
+    }
+
+    pub fn dig_voxel(&mut self, coord: IVec3) -> Result<(BlockId, Vec<IVec3>), &'static str> {
+        let cur = self.get_block(coord);
+        if cur == BlockId::Air {
+            return Err("air");
+        }
+        if !cur.is_breakable() {
+            return Err("bedrock");
+        }
+        let (prev, dirty) = self.set_block(coord, BlockId::Air);
+        Ok((prev, dirty))
+    }
+
+    pub fn place_voxel(&mut self, coord: IVec3, block: BlockId) -> Result<Vec<IVec3>, &'static str> {
+        if !block.is_solid() || block == BlockId::Bedrock {
+            return Err("invalid");
+        }
+        if self.get_block(coord).is_solid() {
+            return Err("occupied");
+        }
+        let (_, dirty) = self.set_block(coord, block);
+        Ok(dirty)
+    }
+
+    /// Surface height in local meters along unit radial direction `local_dir`.
+    pub fn surface_radius_at_dir(&self, local_dir: Vec3) -> f32 {
+        let d = local_dir.normalize_or_zero();
+        let r_start = ((self.peak_radius_m / self.voxel_size).ceil() as i32 + 2).max(12);
+        for ri in (1..=r_start).rev() {
+            let c = (d * (ri as f32)).round().as_ivec3();
+            if self.get_block(c).is_solid() {
+                return (ri as f32 + 0.5) * self.voxel_size;
+            }
+        }
+        self.radius_voxels * 0.5 * self.voxel_size
+    }
+
+    /// Exact Amanatides & Woo 3D DDA traversal in local planet coordinates.
+    pub fn raycast_voxel(
+        &self,
+        local_origin_m: Vec3,
+        local_dir_m: Vec3,
+        max_dist_m: f32,
+    ) -> Option<VoxelHit> {
+        let dir = local_dir_m.normalize_or_zero();
+        if dir.length_squared() < 0.001 {
+            return None;
+        }
+
+        // Start slightly after analytical sphere entry if origin is far out in space
+        let bound_r = self.peak_radius_m + self.voxel_size * 4.0;
+        let mut t_start = 0.0_f32;
+        if local_origin_m.length_squared() > bound_r * bound_r {
+            let b = local_origin_m.dot(dir);
+            let c = local_origin_m.length_squared() - bound_r * bound_r;
+            let disc = b * b - c;
+            if disc < 0.0 {
+                return None;
+            }
+            let entry = -b - disc.sqrt();
+            if entry > max_dist_m {
+                return None;
+            }
+            t_start = entry.max(0.0);
+        }
+
+        let inv_vs = 1.0 / self.voxel_size;
+        let ray_start_v = (local_origin_m + dir * t_start) * inv_vs + Vec3::splat(0.5);
+        let mut voxel = IVec3::new(
+            ray_start_v.x.floor() as i32,
+            ray_start_v.y.floor() as i32,
+            ray_start_v.z.floor() as i32,
+        );
+
+        let step = IVec3::new(
+            if dir.x >= 0.0 { 1 } else { -1 },
+            if dir.y >= 0.0 { 1 } else { -1 },
+            if dir.z >= 0.0 { 1 } else { -1 },
+        );
+
+        let t_delta = Vec3::new(
+            if dir.x.abs() > 1e-6 { self.voxel_size / dir.x.abs() } else { 1e9 },
+            if dir.y.abs() > 1e-6 { self.voxel_size / dir.y.abs() } else { 1e9 },
+            if dir.z.abs() > 1e-6 { self.voxel_size / dir.z.abs() } else { 1e9 },
+        );
+
+        let next_bound = Vec3::new(
+            (voxel.x + if step.x > 0 { 1 } else { 0 }) as f32,
+            (voxel.y + if step.y > 0 { 1 } else { 0 }) as f32,
+            (voxel.z + if step.z > 0 { 1 } else { 0 }) as f32,
+        );
+        let mut t_max = Vec3::new(
+            if dir.x.abs() > 1e-6 { (next_bound.x - ray_start_v.x) / dir.x * self.voxel_size } else { 1e9 },
+            if dir.y.abs() > 1e-6 { (next_bound.y - ray_start_v.y) / dir.y * self.voxel_size } else { 1e9 },
+            if dir.z.abs() > 1e-6 { (next_bound.z - ray_start_v.z) / dir.z * self.voxel_size } else { 1e9 },
+        );
+
+        let mut last_normal = -IVec3::new(step.x, 0, 0);
+        let mut t_cur = 0.0_f32;
+        let max_local = max_dist_m - t_start;
+
+        for _ in 0..240 {
+            let b = self.get_block(voxel);
+            if b.is_solid() {
+                return Some(VoxelHit {
+                    coord: voxel,
+                    normal: last_normal,
+                    block: b,
+                    distance: t_start + t_cur,
+                });
+            }
+            if t_cur > max_local {
+                break;
+            }
+            // Exit early once leaving back side of planet
+            if (voxel.as_vec3() * self.voxel_size).dot(dir) > 0.0
+                && voxel.as_vec3().length() * self.voxel_size > bound_r + 1.0
+            {
+                break;
+            }
+
+            if t_max.x < t_max.y {
+                if t_max.x < t_max.z {
+                    t_cur = t_max.x;
+                    t_max.x += t_delta.x;
+                    voxel.x += step.x;
+                    last_normal = IVec3::new(-step.x, 0, 0);
+                } else {
+                    t_cur = t_max.z;
+                    t_max.z += t_delta.z;
+                    voxel.z += step.z;
+                    last_normal = IVec3::new(0, 0, -step.z);
+                }
+            } else if t_max.y < t_max.z {
+                t_cur = t_max.y;
+                t_max.y += t_delta.y;
+                voxel.y += step.y;
+                last_normal = IVec3::new(0, -step.y, 0);
+            } else {
+                t_cur = t_max.z;
+                t_max.z += t_delta.z;
+                voxel.z += step.z;
+                last_normal = IVec3::new(0, 0, -step.z);
+            }
+        }
+        None
+    }
+}

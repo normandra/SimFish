@@ -1,4 +1,5 @@
-.godot/
+target/
 build/
+pkg/
 *.tmp
 .DS_Store

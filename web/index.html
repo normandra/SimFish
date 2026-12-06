@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>SimFish — Voxel Solar System (Rust + wgpu)</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #05070e;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        color: #ebe6dc;
+      }
+      #simfish-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        outline: none;
+        touch-action: none;
+      }
+      #loading-banner {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 50% 45%, #12182c 0%, #05070e 75%);
+        z-index: 10;
+        pointer-events: none;
+        transition: opacity 0.35s ease;
+      }
+      #loading-banner.hidden {
+        opacity: 0;
+      }
+      .title {
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #f8d280;
+        margin-bottom: 8px;
+      }
+      .sub {
+        font-size: 13px;
+        color: #aeb6c8;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="loading-banner">
+      <div class="title">SimFish</div>
+      <div class="sub" id="loading-status">Initializing Rust + wgpu WebAssembly engine…</div>
+    </div>
+    <canvas id="simfish-canvas"></canvas>
+    <script type="module">
+      import init from "./pkg/simfish.js";
+      const statusEl = document.getElementById("loading-status");
+      const bannerEl = document.getElementById("loading-banner");
+
+      async function boot() {
+        try {
+          await init();
+          bannerEl.classList.add("hidden");
+        } catch (err) {
+          console.error("SimFish WASM init error:", err);
+          if (statusEl) {
+            statusEl.textContent = "Failed to initialize WebGL2/WebGPU: " + err;
+          }
+        }
+      }
+      boot();
+    </script>
+  </body>
+</html>
