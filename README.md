@@ -7,12 +7,13 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 
 ## Features
 
-- **Universal Entity Inspection & Camera Focus**: Left-click **anything** — Villagers, Trees, Berry Bushes, Stone/Copper/Iron Mine Veins, or Buildings (under construction or operational) — to inspect live ecological/geological/construction data, and double-click or press `F` to focus the camera on it.
-- **Primitive-to-Iron-Age Tech Tree**: Colonists begin as a primitive campfire camp (`Primitive Era`) with bedrolls, a canvas lean-to, a camp cache, and a Research Stone, then research `Stone Knapping`, `Seedcraft`, `Timber Carpentry`, `Deep Mining`, `Hearth Baking`, and `Iron Smelting` to unlock `Stone Age`, `Timber Age`, and `Iron Age`.
-- **Realistic Tree & Berry Ecology**: Trees (`TreeEntity`) progress from `Sprout` (`SEED`) -> `Sapling` -> `Mature` -> `Ancient` -> decaying `Stump` based on per-cell `soil_fertility` & `moisture`, naturally dispersing seeds onto valid fertile soil across the planet (and replantable once `Seedcraft` is unlocked).
-- **Geological Digging & Mining (`MineNode`)**: Villagers excavate `Stone`, `Copper`, and `Iron` veins (discovering deeper copper seams when surface granite outcrops deplete after `Deep Mining` is researched) and haul resources back to stockpiles.
-- **Multi-Stage Village Construction**: Queue `Canvas Tent`, `Storage Yard`, `Timber Cottage`, `Market Bakery`, and `Village Forge` from the Build menu (or watch colonists unlock and build landmarks autonomously) as villagers deliver `Wood`, `Stone`, and `Ore` and hammer scaffolds to completion.
-- **Dynamic 3D Orbiting Sun & 4096px Orthogonal Shadows**: An actual 3D glowing Sun (`SunCore` + `SunCorona`) on a `85.0m` tilted orbit drives simultaneous day, twilight, night, and crisp `4096x4096` shadows across the planet globe.
+- **Ultra-Minimalist Dawn Era Start**: Begin on an untouched wild grassy planet with **only 2 primitive people (`Oog` and `Ada`)**, zero tools, zero fire, zero stockpiles, zero buildings, and zero streetlamps/electricity. They survive on wild berries, grass rest, and body warmth while experimenting to invent **Fire** (`Discover Fire`) first.
+- **Tech Tree & Civilization Progression**: Advance from `Dawn Era` -> `Fire Age` -> `Stone Age` -> `Timber Age` -> `Iron Age` (`Discover Fire`, `Stone Knapping`, `Seedcraft`, `Timber Carpentry`, `Deep Mining`, `Hearth Baking`, `Iron Smelting`). Building `Primitive Shelter`s and `Timber Cottage`s attracts new tribe members (`2` -> `5` villagers).
+- **Universal Entity Inspection & Camera Focus**: Left-click **anything** — Villagers, Trees, Berry Bushes, Stone/Copper/Iron Mine Veins, Construction Sites, or Completed Buildings — to inspect live data, and double-click or press `F` to focus the camera on it.
+- **Realistic Tree & Berry Ecology**: Trees (`TreeEntity`) grow from `Sprout` (`SEED`) -> `Sapling` -> `Mature` -> `Ancient` -> decaying `Stump` based on per-cell `soil_fertility` & `moisture`, naturally dispersing seeds onto valid fertile soil across the planet.
+- **Geological Digging & Mining (`MineNode`)**: Surface Stone quarries unlock with `Stone Knapping`, while `Deep Mining` unlocks Copper & Iron Ore excavation and deeper copper seam prospecting.
+- **Multi-Stage Construction**: Queue `Campfire Hearth`, `Camp Stockpile`, `Primitive Shelter`, `Timber Cottage`, `Market Bakery`, and `Village Forge` from the Build menu (or let villagers unlock and stake milestones automatically).
+- **Dynamic 3D Orbiting Sun & 4096px Orthogonal Shadows**: An actual 3D glowing Sun on a `85.0m` tilted orbit drives simultaneous day, twilight, night, and crisp `4096x4096` shadows across the planet globe.
 
 ## Controls
 

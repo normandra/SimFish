@@ -6,6 +6,7 @@ extends RefCounted
 static func create_all() -> Array[GoapAction]:
 	return [
 		EatFromPantryAction.new(),
+		EatWildBerriesAction.new(),
 		ForageFoodAction.new(),
 		DeliverFoodAction.new(),
 		ChopWoodAction.new(),
@@ -17,7 +18,9 @@ static func create_all() -> Array[GoapAction]:
 		BuildStructureAction.new(),
 		PlantSeedAction.new(),
 		WarmUpAtFireAction.new(),
+		HuddleForWarmthAction.new(),
 		SleepAtBedAction.new(),
+		SleepOnGroundAction.new(),
 		ChatWithNpcAction.new(),
 		WorkAtForgeAction.new(),
 		BakeAtMarketAction.new(),
@@ -38,7 +41,7 @@ class EatFromPantryAction extends GoapAction:
 		effects = {"is_hungry": false}
 
 	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
-		return world != null
+		return world != null and world.has_food_storage()
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		var b: Basis = world.get_surface_basis(world.pantry_pos)
@@ -62,6 +65,59 @@ class EatFromPantryAction extends GoapAction:
 			npc.hunger = minf(100.0, npc.hunger + 58.0)
 			return Status.COMPLETED
 		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class EatWildBerriesAction extends GoapAction:
+	var _bush_id: int = -1
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "eat_wild_berries"
+		display_name = "Eat Wild Berries"
+		cost = 2.6
+		interaction_range = 1.65
+		preconditions = {}
+		effects = {"is_hungry": false}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		return world != null and not world.has_food_storage() and world.has_available_bush(npc)
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _bush_id == -1:
+			_bush_id = world.claim_nearest_bush(npc.global_position, npc)
+		if _bush_id == -1:
+			return npc.global_position
+		return world.get_bush_pos(_bush_id)
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.3
+		if _bush_id == -1:
+			_bush_id = world.claim_nearest_bush(npc.global_position, npc)
+		return _bush_id != -1
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.85
+			var up: Vector3 = npc.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 0.75, "eat")
+		if _elapsed >= 2.8:
+			world.complete_bush_forage(_bush_id, npc)
+			npc.hunger = minf(100.0, npc.hunger + 52.0)
+			_bush_id = -1
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(npc: Node, world: Node) -> void:
+		if _bush_id != -1:
+			world.release_bush(_bush_id, npc)
+			_bush_id = -1
 
 	func get_active_anim() -> String:
 		return "interact-right"
@@ -130,6 +186,9 @@ class DeliverFoodAction extends GoapAction:
 		interaction_range = 1.85
 		preconditions = {"has_food_item": true}
 		effects = {"camp_has_food": true, "pantry_stocked": true, "has_food_item": false}
+
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		return world != null and world.has_food_storage()
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		var b: Basis = world.get_surface_basis(world.pantry_pos)
@@ -250,6 +309,9 @@ class StokeCampfireAction extends GoapAction:
 		interaction_range = 1.95
 		preconditions = {"has_wood": true}
 		effects = {"camp_fire_low": false, "fire_stocked": true, "has_wood": false}
+
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		return world != null and world.is_building_completed("hearth")
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		var b: Basis = world.get_surface_basis(world.campfire_pos)
@@ -378,7 +440,7 @@ class ResearchTechAction extends GoapAction:
 
 	func _init() -> void:
 		id = "research_tech"
-		display_name = "Research Tech"
+		display_name = "Experiment / Study"
 		cost = 1.6
 		interaction_range = 1.85
 		preconditions = {}
@@ -536,6 +598,9 @@ class WarmUpAtFireAction extends GoapAction:
 		preconditions = {"camp_fire_low": false}
 		effects = {"is_cold": false}
 
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		return world != null and world.is_building_completed("hearth")
+
 	func get_target_position(npc: Node, world: Node) -> Vector3:
 		_angle = float(npc.get_instance_id() % 360) * 0.017453
 		var b: Basis = world.get_surface_basis(world.campfire_pos)
@@ -556,6 +621,41 @@ class WarmUpAtFireAction extends GoapAction:
 
 	func get_active_anim() -> String:
 		return "idle"
+
+
+class HuddleForWarmthAction extends GoapAction:
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "huddle_warmth"
+		display_name = "Huddle for Warmth"
+		cost = 3.0
+		interaction_range = 1.85
+		preconditions = {}
+		effects = {"is_cold": false}
+
+	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
+		return world != null and (not world.is_building_completed("hearth") or world.campfire_fuel <= 8.0)
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		for other in world.npcs:
+			if other != npc and is_instance_valid(other) and not other.is_dragged:
+				return world.get_surface_point(other.global_position)
+		return world.campfire_pos
+
+	func on_start(_npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		return true
+
+	func perform(npc: Node, _world: Node, delta: float) -> int:
+		_elapsed += delta
+		npc.warmth = minf(100.0, npc.warmth + 10.5 * delta)
+		if _elapsed >= 3.2 or npc.warmth >= 82.0:
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "sit"
 
 
 class SleepAtBedAction extends GoapAction:
@@ -607,6 +707,54 @@ class SleepAtBedAction extends GoapAction:
 		if _bed_id != -1:
 			world.release_bed(_bed_id, npc)
 			_bed_id = -1
+
+	func get_active_anim() -> String:
+		return "sit"
+
+
+class SleepOnGroundAction extends GoapAction:
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+	var _spot: Vector3 = Vector3.ZERO
+
+	func _init() -> void:
+		id = "sleep_ground"
+		display_name = "Rest on Grass"
+		cost = 2.8
+		interaction_range = 1.5
+		preconditions = {}
+		effects = {"is_tired": false}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		return world != null and not world.has_free_bed(npc)
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _spot == Vector3.ZERO:
+			var ang := float(npc.get_instance_id() % 360) * 0.017453
+			var b: Basis = world.get_surface_basis(world.campfire_pos)
+			_spot = world.get_surface_point(world.campfire_pos + (b.x * cos(ang) + b.z * sin(ang)) * 2.1)
+		return _spot
+
+	func on_start(_npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.5
+		return true
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		npc.energy = minf(100.0, npc.energy + 10.5 * delta)
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 1.4
+			var up: Vector3 = npc.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 0.9, "sleep")
+		if _elapsed >= 4.2 or npc.energy >= 86.0:
+			_spot = Vector3.ZERO
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_spot = Vector3.ZERO
 
 	func get_active_anim() -> String:
 		return "sit"

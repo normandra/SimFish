@@ -18,7 +18,7 @@ Hierarchy: `RtsCamera (Node3D fixed at Vector3.ZERO, quaternion = _curr_rot)` ->
 
 - Styled 100% with Kenney assets (`ui-pack-rpg-expansion`, `game-icons`, `board-game-icons`, and `Kenney Future Narrow.ttf`) on `CanvasLayer` `layer = 2`.
 - **2-Row Compact `StatusPanel`**:
-  - Row 1: Orbit Clock (`+4h`), Hearth Fuel %, Food stock, Speed (`Pause`, `1x`, `2x`), Help `?`.
-  - Row 2: `Wood`, `Stone`, `Ore` counters + **Tech** & **Build** drawer toggles.
-- **Collapsible Drawers (`TechPanel`, `BuildPanel`, `HelpPanel`)**: Mutually exclusive on the left column to stay compact (`<= 268px` wide) down to `360x640` mobile screens.
+  - Row 1: Orbit Clock (`+4h`), Hearth Fuel % (`--` until Hearth built), Food stock, Speed (`Pause`, `1x`, `2x`), Help `?`.
+  - Row 2: `Wood`, `Stone`, `Ore` counters + **Tech** (7 technologies) & **Build** (6 structures) drawer toggles.
+- **Collapsible Drawers (`TechPanel`, `BuildPanel`, `HelpPanel`)**: Compact `24px` buttons (`<= 268px` wide) cleanly mutual-exclusive with Inspector on narrow (`< 680px`) mobile screens down to `360x640`.
 - **Universal `InspectorPanel` (Top-Right)**: Dynamically renders entity icons, progress bars (`Needs`, `Tree Growth & Fertility`, `Mine Reserves & Hardness`, `Build Progress`), and live stat readouts (`Age`, `Seeds`, `Strata Depth`, `Materials`, or GOAP `Goal/Doing/Plan`), alongside Focus (`F`) and Close (`Esc`) buttons.

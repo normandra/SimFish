@@ -1,12 +1,15 @@
 extends Node3D
-## Root controller for SimFish: wires spherical planet world, primitive-to-Iron-Age villagers, globe camera, universal inspection, and HUD.
+## Root controller for SimFish: 2-person Dawn Era primitive start scaling organically through Stone, Timber, and Iron Ages.
 
 const COLONIST_SPECS := [
-	{"name": "Urist", "profession": "Woodcutter", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "dir": Vector3(-0.18, 0.90, -0.44)},
-	{"name": "Mina", "profession": "Gatherer", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "dir": Vector3(0.36, 0.86, 0.34)},
-	{"name": "Bram", "profession": "Miner", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "dir": Vector3(-0.34, 0.91, -0.10)},
-	{"name": "Sera", "profession": "Tinkerer", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "dir": Vector3(0.04, 0.96, -0.22)},
-	{"name": "Dorn", "profession": "Firekeeper", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "dir": Vector3(0.06, 0.99, 0.14)},
+	{"name": "Oog", "profession": "Primitive", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "dir": Vector3(-0.08, 0.99, -0.06)},
+	{"name": "Ada", "profession": "Primitive", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "dir": Vector3(0.08, 0.99, 0.06)},
+]
+
+const RECRUIT_SPECS := [
+	{"name": "Urist", "profession": "Miner", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb")},
+	{"name": "Mina", "profession": "Gatherer", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb")},
+	{"name": "Bram", "profession": "Tinkerer", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb")},
 ]
 
 var world: ColonyWorld
@@ -15,6 +18,8 @@ var interaction: NpcInteraction
 var hud: ColonyHud
 var sim_speed: float = 1.0
 var _last_nonzero_speed: float = 1.0
+var _npcs_root: Node3D
+var _recruit_idx: int = 0
 
 
 func _ready() -> void:
@@ -33,6 +38,7 @@ func _ready() -> void:
 	add_child(interaction)
 
 	_spawn_colonists()
+	world.villager_spawn_requested.connect(_on_villager_spawn_requested)
 
 	hud = ColonyHud.new()
 	hud.name = "ColonyHud"
@@ -50,21 +56,37 @@ func _ready() -> void:
 
 
 func _spawn_colonists() -> void:
-	var npcs_root := Node3D.new()
-	npcs_root.name = "Colonists"
-	add_child(npcs_root)
+	_npcs_root = Node3D.new()
+	_npcs_root.name = "Colonists"
+	add_child(_npcs_root)
 
 	for i in COLONIST_SPECS.size():
 		var spec: Dictionary = COLONIST_SPECS[i]
-		var npc := NpcAgent.new()
-		npc.name = "Colonist_%s" % spec["name"]
-		npc.setup(spec["name"], spec["profession"], spec["scene"], world, float(i + 1))
-		npcs_root.add_child(npc)
-		var dir: Vector3 = (spec["dir"] as Vector3).normalized()
-		npc.global_position = world.get_surface_point(dir) + dir * 0.06
-		npc.global_basis = world.get_surface_basis(dir)
-		world.npcs.append(npc)
-		npc.start_working_immediately()
+		_create_npc(spec["name"], spec["profession"], spec["scene"], spec["dir"], float(i + 1))
+
+
+func _create_npc(p_name: String, p_prof: String, p_scene: PackedScene, p_dir: Vector3, seed_off: float) -> NpcAgent:
+	var npc := NpcAgent.new()
+	npc.name = "Colonist_%s" % p_name
+	npc.setup(p_name, p_prof, p_scene, world, seed_off)
+	_npcs_root.add_child(npc)
+	var dir: Vector3 = p_dir.normalized()
+	npc.global_position = world.get_surface_point(dir) + dir * 0.06
+	npc.global_basis = world.get_surface_basis(dir)
+	world.npcs.append(npc)
+	npc.start_working_immediately()
+	return npc
+
+
+func _on_villager_spawn_requested(spawn_dir: Vector3, role: String) -> void:
+	if world.npcs.size() >= 5 or _recruit_idx >= RECRUIT_SPECS.size():
+		return
+	var spec: Dictionary = RECRUIT_SPECS[_recruit_idx]
+	_recruit_idx += 1
+	var chosen_role: String = spec["profession"] if role.is_empty() else role
+	var npc := _create_npc(spec["name"], chosen_role, spec["scene"], spawn_dir, float(world.npcs.size() + 1))
+	var up := npc.global_position.normalized()
+	VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.0, "social")
 
 
 func _process(delta: float) -> void:

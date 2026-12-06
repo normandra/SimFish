@@ -1,5 +1,5 @@
 extends SceneTree
-## Headless verification gate for PlanetTerrain, Jolt, GOAP, TechTree, Tree Ecology, Mining, Building, Universal Inspection, and UI.
+## Headless verification gate for 2-person Dawn Era start, Fire invention, Tech Tree, Mining, Tree Ecology, Building, Inspection, and UI.
 
 const MAIN_SCENE := preload("res://scenes/main.tscn")
 const BOUND_EPS: float = 2.0
@@ -21,7 +21,7 @@ func _run_all() -> void:
 	_test_jolt_setting()
 	_test_goap_planner_chains()
 	await _test_camera_solar_and_shadows()
-	await _test_primitive_ecology_mining_tech_build()
+	await _test_dawn_start_and_progression()
 	await _test_live_planet_and_drag()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
@@ -47,57 +47,60 @@ func _test_goap_planner_chains() -> void:
 	dummy_world.add_child(dummy_npc)
 	var actions := ColonyActions.create_all()
 
-	var s1 := {
+	# 1. Dawn Era bare-hands plans (zero buildings)
+	var s_dawn := {
 		"is_hungry": true,
-		"camp_has_food": true,
+		"is_tired": true,
+		"is_cold": true,
+		"camp_has_food": false,
 		"has_food_item": false,
-		"is_cold": false,
-		"camp_fire_low": false,
+		"camp_fire_low": true,
 		"has_wood": false,
 		"has_mineral": false,
+		"researched_tech": false,
 	}
-	var g_eat := GoapGoal.new("feed", "Stay Fed", {"is_hungry": false}, 50.0)
-	var p1 := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_eat, actions)
-	_assert(p1.size() == 1 and p1[0].id == "eat_pantry", "Single-step eat plan mismatch")
+	var p_berry := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("f", "Feed", {"is_hungry": false}, 50.0), actions)
+	_assert(p_berry.size() == 1 and p_berry[0].id == "eat_wild_berries", "Dawn hunger should use eat_wild_berries")
+	var p_sleep := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("r", "Rest", {"is_tired": false}, 50.0), actions)
+	_assert(p_sleep.size() == 1 and p_sleep[0].id == "sleep_ground", "Dawn sleep should use sleep_ground")
+	var p_cold := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("w", "Warm", {"is_cold": false}, 50.0), actions)
+	_assert(p_cold.size() == 1 and p_cold[0].id == "huddle_warmth", "Dawn cold should use huddle_warmth")
+	var p_res := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("t", "Tech", {"researched_tech": true}, 50.0), actions)
+	_assert(p_res.size() == 1 and p_res[0].id == "research_tech", "Dawn research should use research_tech")
 
-	# Bakery and Forge actions stay gated until buildings exist
-	var g_forge := GoapGoal.new("forge", "Forge Tools", {"worked_forge": true}, 40.0)
-	var p_forge_locked := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_forge, actions)
-	_assert(p_forge_locked.is_empty(), "Forge should be locked before building Forge")
-
+	# 2. Upgraded Stone / Timber / Iron Era plans
+	dummy_world.tech_tree.unlock_tech("fire_making")
 	dummy_world.tech_tree.unlock_tech("stone_tools")
 	dummy_world.tech_tree.unlock_tech("timber_framing")
 	dummy_world.tech_tree.unlock_tech("deep_mining")
 	dummy_world.tech_tree.unlock_tech("hearth_baking")
 	dummy_world.tech_tree.unlock_tech("metallurgy")
-	var b_site := dummy_world.queue_building("bakery")
-	dummy_world.complete_building(b_site)
-	var f_site := dummy_world.queue_building("forge")
-	dummy_world.complete_building(f_site)
+	for b_type in ["hearth", "stockpile", "bakery", "forge"]:
+		var ex := dummy_world.get_active_construction_site()
+		if ex != null and ex.building_type == b_type:
+			dummy_world.complete_building(ex)
+		else:
+			var s := dummy_world.queue_building(b_type)
+			if s != null:
+				dummy_world.complete_building(s)
 
-	var p_forge := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_forge, actions)
-	_assert(p_forge.size() == 1 and p_forge[0].id == "work_forge", "Forge plan mismatch after build")
+	var p_food := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("f2", "Feed", {"is_hungry": false}, 50.0), actions)
+	_assert(p_food.map(func(a): return a.id) == ["forage_food", "deliver_food", "eat_pantry"], "Upgraded 3-step food chain mismatch: %s" % str(p_food.map(func(a): return a.id)))
 
-	var g_bake := GoapGoal.new("bake", "Bake Bread", {"worked_bakery": true}, 40.0)
-	var p_bake := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_bake, actions)
-	_assert(p_bake.size() == 1 and p_bake[0].id == "bake_market", "Bakery plan mismatch after build")
+	var p_warm := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("w2", "Warm", {"is_cold": false}, 50.0), actions)
+	_assert(p_warm.map(func(a): return a.id) == ["chop_wood", "stoke_fire", "warm_fire"], "Upgraded 3-step warmth chain mismatch")
 
-	var g_mine := GoapGoal.new("mine", "Store Minerals", {"mineral_stocked": true}, 40.0)
-	var p_mine := GoapPlanner.plan(dummy_npc, dummy_world, s1, g_mine, actions)
+	var p_mine := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("m", "Mine", {"mineral_stocked": true}, 40.0), actions)
 	_assert(p_mine.map(func(a): return a.id) == ["mine_resource", "deliver_mineral"], "Mine chain mismatch")
 
-	var s2 := s1.duplicate()
-	s2["camp_has_food"] = false
-	var p2 := GoapPlanner.plan(dummy_npc, dummy_world, s2, g_eat, actions)
-	_assert(p2.map(func(a): return a.id) == ["forage_food", "deliver_food", "eat_pantry"], "3-step food chain mismatch")
+	var p_forge := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("fg", "Forge", {"worked_forge": true}, 40.0), actions)
+	_assert(p_forge.size() == 1 and p_forge[0].id == "work_forge", "Forge plan mismatch")
 
-	var s3 := {"is_cold": true, "camp_fire_low": true, "has_wood": false}
-	var g_warm := GoapGoal.new("warm", "Warm Up", {"is_cold": false}, 50.0)
-	var p3 := GoapPlanner.plan(dummy_npc, dummy_world, s3, g_warm, actions)
-	_assert(p3.map(func(a): return a.id) == ["chop_wood", "stoke_fire", "warm_fire"], "3-step warmth chain mismatch")
+	var p_bake := GoapPlanner.plan(dummy_npc, dummy_world, s_dawn, GoapGoal.new("bk", "Bake", {"worked_bakery": true}, 40.0), actions)
+	_assert(p_bake.size() == 1 and p_bake[0].id == "bake_market", "Bakery plan mismatch")
 
 	dummy_world.queue_free()
-	print("[OK] GOAP planner multi-step, mining, tech, & build-gated chains verified")
+	print("[OK] Dawn-Era & upgraded GOAP planner chains verified")
 
 
 func _test_camera_solar_and_shadows() -> void:
@@ -134,23 +137,87 @@ func _test_camera_solar_and_shadows() -> void:
 		await process_frame
 	_assert(lighting.sun_body.global_position.distance_to(sun_pos_0) > 0.005, "SunBody/planet orbit did not advance")
 
-	_assert(not lighting.is_night(), "Expected village to start in sunlight")
+	_assert(not lighting.is_night(), "Expected North Cap to start in sunlight")
 	lighting.advance_time_hours(10.0)
-	_assert(lighting.is_night(), "Expected village in planetary shadow +10h later")
+	_assert(lighting.is_night(), "Expected North Cap in planetary shadow +10h later")
 	lighting.advance_time_hours(14.0)
-	_assert(not lighting.is_night(), "Expected village back in sunlight after 24h orbit")
+	_assert(not lighting.is_night(), "Expected North Cap back in sunlight after 24h orbit")
 
-	# Verify deterministic atmosphere/ocean render priority & non-self-shadowing campfire
 	var halo_mi := lighting.get_node_or_null("PlanetAtmosphereHalo") as MeshInstance3D
 	_assert(halo_mi != null and halo_mi.material_override != null, "PlanetAtmosphereHalo missing material")
 	if halo_mi != null and halo_mi.material_override != null:
 		_assert(halo_mi.material_override.render_priority < main.world.planet_terrain.water_material.render_priority, "Atmosphere render_priority must precede water_material")
-	var hearth: BuildingEntity = main.world.buildings[0]
-	var fire_light := hearth.get_node_or_null("CampfireOmniLight") as OmniLight3D
-	_assert(fire_light != null and fire_light.omni_range <= 9.5, "CampfireOmniLight omni_range too wide: %.2f" % (fire_light.omni_range if fire_light else -1.0))
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Planet-centered zoom, 3D orbital Sun, 4096px orthogonal shadows, & render order verified")
+
+
+func _test_dawn_start_and_progression() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var cam: RtsCamera = main.rts_camera
+	var lighting: VillageLighting = world.lighting
+
+	# Assert true ultra-minimalist Dawn Era start
+	_assert(world.npcs.size() == 2, "Expected 2 primitive people at start, got %d" % world.npcs.size())
+	_assert(world.buildings.is_empty(), "Expected 0 prebuilt buildings at Dawn Era start")
+	_assert(world.bed_slots.is_empty(), "Expected 0 prebuilt bedrolls at Dawn Era start")
+	_assert(world.food_stock == 0 and world.wood_stock == 0 and world.stone_stock == 0 and world.ore_stock == 0, "Expected 0 starting stockpiles")
+	_assert(is_zero_approx(world.campfire_fuel), "Expected 0 campfire fuel (no fire invented yet)")
+	_assert(lighting._lantern_entries.is_empty(), "Expected 0 streetlamps/electricity at start")
+	_assert(world.tech_tree.get_era_name() == "Dawn Era" and world.tech_tree.active_tech_id == "fire_making", "Expected Dawn Era starting on Discover Fire")
+
+	# Stone mining must be locked before Stone Knapping
+	var stone_mine: MineNode = world.mine_nodes[0]
+	_assert(not stone_mine.is_minable_by(null, world.tech_tree), "Stone quarry must be locked before Stone Knapping")
+
+	# Universal Inspection & Camera Focus on Tree, Mine, Bush, NPC
+	var sample_tree: TreeEntity = world.trees[0]
+	var sample_bush: BushEntity = world.bushes[0]
+	for ent in [sample_tree, stone_mine, sample_bush, world.npcs[0]]:
+		var d: Dictionary = ent.get_inspect_data()
+		_assert(not str(d.get("title", "")).is_empty() and d.get("stats", []).size() > 0, "Invalid inspect data on %s" % ent.name)
+
+	main.interaction.select_entity(sample_tree)
+	_assert(main.hud._inspector_panel.visible, "HUD failed to display Tree inspector")
+	cam.set_follow_target(sample_tree)
+	for _i in 35:
+		await process_frame
+	var cam_dir := cam.camera.global_position.normalized()
+	_assert(cam_dir.dot(sample_tree.global_position.normalized()) > 0.92, "Camera did not focus onto inspected TreeEntity")
+
+	# Tree ecology & natural seed dispersal
+	var age0 := sample_tree.age_days
+	world.step(4.0, 2.0)
+	_assert(sample_tree.age_days > age0, "Tree age_days did not advance")
+	var tree_cnt_before := world.trees.size()
+	var yield_amt := sample_tree.fell_tree(world)
+	_assert(yield_amt >= 2 and sample_tree.stage == TreeEntity.Stage.STUMP, "Felling tree should leave STUMP")
+	_assert(world.trees.size() > tree_cnt_before, "Felling mature tree should disperse natural SEED entity")
+
+	# Invent Fire -> Build Campfire Hearth (and verify non-self-shadowing hearth stand/pit)
+	world.tech_tree.add_research_points(15.0)
+	_assert(world.tech_tree.is_unlocked("fire_making"), "Discover Fire failed to unlock via RP")
+	var hearth_site: BuildingEntity = world.get_active_construction_site()
+	if hearth_site == null or hearth_site.building_type != "hearth":
+		hearth_site = world.queue_building("hearth")
+	_assert(hearth_site != null, "Expected Campfire Hearth construction site")
+	while not hearth_site.has_all_materials():
+		hearth_site.deliver_material(hearth_site.needs_material())
+	hearth_site.add_work(105.0)
+	world.complete_building(hearth_site)
+	_assert(hearth_site.state == BuildingEntity.State.COMPLETED and world.campfire_fuel > 40.0, "Campfire Hearth completion failed")
+
+	var fire_light := hearth_site.get_node_or_null("CampfireOmniLight") as OmniLight3D
+	_assert(fire_light != null and fire_light.omni_range <= 9.5, "CampfireOmniLight omni_range too wide")
 	for part_name in ["CampfirePit", "CampfireStand"]:
-		var part: Node = hearth.completed_root.get_node_or_null(part_name)
-		_assert(part != null, "Expected %s under VillageHearth" % part_name)
+		var part: Node = hearth_site.completed_root.get_node_or_null(part_name)
+		_assert(part != null, "Expected %s under completed Hearth" % part_name)
 		if part != null:
 			var stk: Array[Node] = [part]
 			while not stk.is_empty():
@@ -160,78 +227,26 @@ func _test_camera_solar_and_shadows() -> void:
 				for c in n.get_children():
 					stk.push_back(c)
 
-	main.queue_free()
+	# Invent Stone Knapping -> Stone Mining unlocks -> Build Primitive Shelter -> 3rd villager arrives
+	world.tech_tree.add_research_points(20.0)
+	_assert(world.tech_tree.is_unlocked("stone_tools"), "Stone Knapping failed to unlock")
+	_assert(stone_mine.is_minable_by(null, world.tech_tree), "Stone quarry should unlock after Stone Knapping")
+	var dug := stone_mine.extract_one(world)
+	_assert(dug == "stone" and stone_mine.remaining == 5, "Stone extraction failed")
+
+	var shelter := world.queue_building("tent_shelter")
+	_assert(shelter != null, "Failed to queue Primitive Shelter")
+	while not shelter.has_all_materials():
+		shelter.deliver_material(shelter.needs_material())
+	shelter.add_work(105.0)
+	world.complete_building(shelter)
 	await process_frame
-	print("[OK] Planet-centered zoom, 3D orbital Sun, and 4096px orthogonal shadows verified")
-
-
-func _test_primitive_ecology_mining_tech_build() -> void:
-	var main := MAIN_SCENE.instantiate()
-	root.add_child(main)
-	await process_frame
-	await process_frame
-
-	var world: ColonyWorld = main.world
-	var cam: RtsCamera = main.rts_camera
-	_assert(world.tech_tree.get_era_name() == "Primitive Era", "Expected Primitive Era at boot")
-	_assert(not world.is_building_completed("cottage") and not world.is_building_completed("bakery") and not world.is_building_completed("forge"), "Expected primitive camp without cottages/bakery/forge at boot")
-	_assert(world.trees.size() >= 8 and world.mine_nodes.size() >= 7 and world.bushes.size() >= 5, "Missing ecological trees, mines, or bushes")
-
-	# Universal Inspection & Camera Focus on Tree, Mine, Bush, and Building
-	var sample_tree: TreeEntity = world.trees[0]
-	var sample_mine: MineNode = world.mine_nodes[0]
-	var sample_bush: BushEntity = world.bushes[0]
-	var sample_bld: BuildingEntity = world.buildings[0]
-	for ent in [sample_tree, sample_mine, sample_bush, sample_bld]:
-		var d: Dictionary = ent.get_inspect_data()
-		_assert(not str(d.get("title", "")).is_empty() and d.get("stats", []).size() > 0, "Invalid inspect data on %s" % ent.name)
-
-	main.interaction.select_entity(sample_tree)
-	_assert(main.hud._inspector_panel.visible, "HUD failed to display Tree inspector")
-	cam.set_follow_target(sample_tree)
-	for _i in 35:
-		await process_frame
-	var cam_dir := (cam.camera.global_position).normalized()
-	_assert(cam_dir.dot(sample_tree.global_position.normalized()) > 0.92, "Camera did not focus onto inspected TreeEntity")
-
-	# Ecological Seed & Felling Lifecycle
-	var age0 := sample_tree.age_days
-	world.step(4.0, 2.0)
-	_assert(sample_tree.age_days > age0, "Tree age_days did not advance")
-	var tree_cnt_before := world.trees.size()
-	var yield_amt := sample_tree.fell_tree(world)
-	_assert(yield_amt >= 2 and sample_tree.stage == TreeEntity.Stage.STUMP, "Felling tree should leave STUMP")
-	_assert(world.trees.size() > tree_cnt_before, "Felling mature tree should disperse natural SEED entity")
-
-	# Geological Mining & Tech Gate
-	var copper_mine: MineNode = world.mine_nodes[3] # COPPER requires deep_mining
-	_assert(copper_mine.kind == MineNode.Kind.COPPER and not copper_mine.is_minable_by(null, world.tech_tree), "Copper should require Deep Mining")
-	var stone_mine: MineNode = world.mine_nodes[0]
-	var rem0 := stone_mine.remaining
-	var dug_kind := stone_mine.extract_one(world)
-	_assert(dug_kind == "stone" and stone_mine.remaining == rem0 - 1, "Stone mine extraction failed")
-
-	# Tech Tree progression -> Construction Site -> Completion
-	world.tech_tree.add_research_points(19.0) # Unlocks stone_tools
-	_assert(world.tech_tree.is_unlocked("stone_tools"), "stone_tools failed to unlock via RP")
-	_assert(world.tech_tree.is_unlocked("deep_mining") == false, "deep_mining shouldn't unlock early")
-	world.tech_tree.set_active_tech("timber_framing")
-	world.tech_tree.add_research_points(32.0)
-	_assert(world.tech_tree.is_unlocked("timber_framing"), "timber_framing failed to unlock")
-
-	var site: BuildingEntity = world.get_active_construction_site()
-	if site == null:
-		site = world.queue_building("cottage")
-	_assert(site != null and site.state == BuildingEntity.State.UNDER_CONSTRUCTION, "Expected active construction site")
-	while not site.has_all_materials():
-		site.deliver_material(site.needs_material())
-	site.add_work(105.0)
-	world.complete_building(site)
-	_assert(site.state == BuildingEntity.State.COMPLETED, "Building site failed to complete")
+	_assert(world.npcs.size() == 3, "Expected 3rd villager to join after Primitive Shelter completed (got %d)" % world.npcs.size())
+	_assert(world.bed_slots.size() >= 2, "Expected camp bedrolls after completing Primitive Shelter")
 
 	main.queue_free()
 	await process_frame
-	print("[OK] Primitive camp, universal inspection, tree ecology, mining, Tech Tree, and building verified")
+	print("[OK] 2-person Dawn start, Fire invention, hearth shadow check, Stone mining, and shelter recruitment verified")
 
 
 func _test_live_planet_and_drag() -> void:
@@ -241,17 +256,17 @@ func _test_live_planet_and_drag() -> void:
 	await process_frame
 
 	var world: ColonyWorld = main.world
-	_assert(world != null and world.npcs.size() == 5, "Expected 5 spawned villagers")
-	_assert(world.planet_terrain != null and world.planet_terrain.vertex_count > 2000, "PlanetTerrain mesh missing or too small")
+	_assert(world != null and world.npcs.size() == 2, "Expected 2 starting primitives")
+	_assert(world.planet_terrain != null and world.planet_terrain.vertex_count > 2000, "PlanetTerrain mesh missing")
 
 	var far_path := world.find_path(Vector3(0, 11.5, 0), Vector3(0, -11.5, 0))
-	_assert(far_path.size() > 5, "Expected global AStar3D path across planet faces (got %d)" % far_path.size())
+	_assert(far_path.size() > 5, "Expected global AStar3D path across planet faces")
 
 	for npc in world.npcs:
-		_assert(npc.current_action_name != "Idle" and npc.current_action_name != "Thinking...", "Villager %s should start working: %s" % [npc.npc_name, npc.current_action_name])
-		_assert(npc.global_basis.y.dot(npc.global_position.normalized()) > 0.95, "Villager %s not aligned radially to sphere" % npc.npc_name)
+		_assert(npc.current_action_name != "Idle" and npc.current_action_name != "Thinking...", "Primitive %s should start working: %s" % [npc.npc_name, npc.current_action_name])
+		_assert(npc.global_basis.y.dot(npc.global_position.normalized()) > 0.95, "Primitive %s not aligned radially" % npc.npc_name)
 
-	var dragged: NpcAgent = world.npcs[2]
+	var dragged: NpcAgent = world.npcs[0]
 	var base_r := dragged.global_position.length()
 	dragged.begin_drag()
 	dragged.update_drag_target(Vector3(-0.27, 0.94, -0.14) * 11.5, 0.1)
@@ -263,7 +278,7 @@ func _test_live_planet_and_drag() -> void:
 
 	main.queue_free()
 	await process_frame
-	print("[OK] PlanetTerrain, radial Jolt drag-drop, and active primitive camp boot verified")
+	print("[OK] Untouched PlanetTerrain, radial Jolt drag-drop, and 2-primitive active start verified")
 
 
 func _test_all_goap_goals_on_planet() -> void:
@@ -275,78 +290,82 @@ func _test_all_goap_goals_on_planet() -> void:
 	var world: ColonyWorld = main.world
 	main.sim_speed = 2.0
 
+	# Phase A: Verify the 2 primitives survive bare-hands & invent toward Discover Fire
+	var p0: NpcAgent = world.npcs[0]
+	var p1: NpcAgent = world.npcs[1]
+	p0.hunger = 25.0; p0.energy = 95.0; p0.warmth = 95.0; p0.social = 95.0; p0._abort_current_plan()
+	p1.hunger = 95.0; p1.energy = 24.0; p1.warmth = 24.0; p1.social = 24.0; p1._abort_current_plan()
+
+	var p0_ate_berries := false
+	var p1_rested_grass := false
+	var p1_warmed_huddle := false
+	var p1_chatted := false
+	var earned_rp := false
+
+	for _t in 850:
+		await physics_frame
+		await process_frame
+		if p0.hunger > 62.0:
+			p0_ate_berries = true
+		if p1.energy > 55.0:
+			p1_rested_grass = true
+		if p1.warmth > 55.0:
+			p1_warmed_huddle = true
+		if p1.social > 55.0:
+			p1_chatted = true
+		if float(world.tech_tree.progress.get("fire_making", 0.0)) > 0.0 or world.tech_tree.is_unlocked("fire_making"):
+			earned_rp = true
+		if p0_ate_berries and p1_rested_grass and p1_warmed_huddle and p1_chatted and earned_rp:
+			break
+
+	_assert(p0_ate_berries, "Primitive failed EatWildBerries (hunger=%.1f)" % p0.hunger)
+	_assert(p1_rested_grass, "Primitive failed SleepOnGround (energy=%.1f)" % p1.energy)
+	_assert(p1_warmed_huddle, "Primitive failed HuddleForWarmth (warmth=%.1f)" % p1.warmth)
+	_assert(p1_chatted, "Primitive failed ChatWithNpc (social=%.1f)" % p1.social)
+	_assert(earned_rp, "Primitives failed to invent toward Discover Fire")
+
+	# Phase B: Verify post-Fire & Stockpile forage->deliver->eat and chop->stoke->warm chains on curved planet
+	world.tech_tree.unlock_tech("fire_making")
+	world.tech_tree.unlock_tech("stone_tools")
+	var hs := world.get_active_construction_site()
+	if hs != null and hs.building_type == "hearth":
+		world.complete_building(hs)
+	elif world.can_queue_building("hearth"):
+		world.complete_building(world.queue_building("hearth"))
+	var ss := world.get_active_construction_site()
+	if ss != null and ss.building_type == "stockpile":
+		world.complete_building(ss)
+	elif world.can_queue_building("stockpile"):
+		world.complete_building(world.queue_building("stockpile"))
 	world.food_stock = 0
-	var forager: NpcAgent = world.npcs[1]
-	forager.hunger = 22.0
-	forager.energy = 95.0
-	forager.warmth = 95.0
-	forager.social = 95.0
-	forager._abort_current_plan()
-
 	world.campfire_fuel = 18.0
-	var chopper: NpcAgent = world.npcs[0]
-	chopper.hunger = 95.0
-	chopper.energy = 95.0
-	chopper.warmth = 95.0
-	chopper.social = 95.0
-	chopper._abort_current_plan()
+	p0.hunger = 25.0; p0.energy = 95.0; p0.warmth = 95.0; p0.social = 95.0; p0._abort_current_plan()
+	p1.hunger = 95.0; p1.energy = 95.0; p1.warmth = 24.0; p1.social = 95.0; p1._abort_current_plan()
 
-	var sleeper: NpcAgent = world.npcs[2]
-	sleeper.hunger = 95.0
-	sleeper.energy = 18.0
-	sleeper.warmth = 95.0
-	sleeper.social = 95.0
-	sleeper._abort_current_plan()
-
-	var colder: NpcAgent = world.npcs[3]
-	colder.hunger = 95.0
-	colder.energy = 95.0
-	colder.warmth = 20.0
-	colder.social = 95.0
-	colder._abort_current_plan()
-
-	var chatter: NpcAgent = world.npcs[4]
-	chatter.hunger = 95.0
-	chatter.energy = 95.0
-	chatter.warmth = 95.0
-	chatter.social = 18.0
-	chatter._abort_current_plan()
-
-	var food_stocked := false
+	var food_stored := false
 	var fire_stoked := false
-	var forager_fed := false
-	var sleeper_rested := false
-	var colder_warmed := false
-	var chatter_socialized := false
-
-	for _tick in 1150:
+	var fed_from_stockpile := false
+	var warmed_at_hearth := false
+	for _t2 in 950:
 		await physics_frame
 		await process_frame
 		if world.food_stock >= 1:
-			food_stocked = true
+			food_stored = true
 		if world.campfire_fuel > 40.0:
 			fire_stoked = true
-		if forager.hunger > 65.0:
-			forager_fed = true
-		if sleeper.energy > 55.0:
-			sleeper_rested = true
-		if colder.warmth > 55.0:
-			colder_warmed = true
-		if chatter.social > 55.0:
-			chatter_socialized = true
-		if food_stocked and fire_stoked and forager_fed and sleeper_rested and colder_warmed and chatter_socialized:
+		if p0.hunger > 62.0:
+			fed_from_stockpile = true
+		if p1.warmth > 58.0:
+			warmed_at_hearth = true
+		if food_stored and fire_stoked and fed_from_stockpile and warmed_at_hearth:
 			break
 
-	_assert(food_stocked, "Forage -> Deliver failed on planet (food_stock=%d)" % world.food_stock)
-	_assert(fire_stoked, "Chop -> Stoke failed on planet (campfire_fuel=%.1f)" % world.campfire_fuel)
-	_assert(forager_fed, "Forager failed EatFromPantry on planet (hunger=%.1f)" % forager.hunger)
-	_assert(sleeper_rested, "Sleeper failed SleepAtBed on planet (energy=%.1f)" % sleeper.energy)
-	_assert(colder_warmed, "Colder failed WarmUpAtFire on planet (warmth=%.1f)" % colder.warmth)
-	_assert(chatter_socialized, "Chatter failed ChatWithNpc on planet (social=%.1f)" % chatter.social)
+	_assert(food_stored and fed_from_stockpile, "Upgraded Forage->Deliver->Eat failed on planet")
+	_assert(fire_stoked and warmed_at_hearth, "Upgraded Chop->Stoke->Warm failed on planet")
 
 	main.queue_free()
 	await process_frame
-	print("[OK] All 6 GOAP goals verified end-to-end on curved Cube-Sphere Planet")
+	print("[OK] Dawn-Era survival, Fire invention, & upgraded colony GOAP goals verified end-to-end")
 
 
 func _test_responsive_ui_viewports() -> void:
@@ -372,9 +391,12 @@ func _test_responsive_ui_viewports() -> void:
 		await process_frame
 
 		hud.set_selected_entity(dummy_world.trees[0])
-		hud.set_drawer_open("tech")
-		hud.set_drag_hint(true, "Drop at West Granite Outcrop (Mine)")
+		hud.set_drag_hint(true, "Drop at West Granite Outcrop")
 		await process_frame
+		await process_frame
+		_audit_ui_tree(hud, vp_size)
+
+		hud.set_drawer_open("tech")
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
@@ -384,7 +406,7 @@ func _test_responsive_ui_viewports() -> void:
 
 		svp.queue_free()
 		await process_frame
-	print("[OK] Responsive UI bounds (Tech, Build, & Universal Inspector) audited across 1280x720, 465x828, and 360x640")
+	print("[OK] Responsive UI bounds (Dawn Tech, Build, & Inspector) audited across 1280x720, 465x828, and 360x640")
 
 
 func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
@@ -412,6 +434,7 @@ func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
 		for child in n.get_children():
 			stack.push_back(child)
 
-	var sr := status_panel.get_global_rect().grow(-2.0)
-	var ir := inspector_panel.get_global_rect().grow(-2.0)
-	_assert(not sr.intersects(ir), "StatusPanel and InspectorPanel overlap at %s (%s vs %s)" % [str(vp_size), str(sr), str(ir)])
+	if inspector_panel.visible:
+		var sr := status_panel.get_global_rect().grow(-2.0)
+		var ir := inspector_panel.get_global_rect().grow(-2.0)
+		_assert(not sr.intersects(ir), "StatusPanel and InspectorPanel overlap at %s (%s vs %s)" % [str(vp_size), str(sr), str(ir)])

@@ -42,7 +42,7 @@ func setup_mine(
 	match kind:
 		Kind.STONE:
 			hardness = 0.42
-			required_tech = ""
+			required_tech = "stone_tools"
 		Kind.COPPER:
 			hardness = 0.68
 			required_tech = "deep_mining"
@@ -158,7 +158,7 @@ func extract_one(world: Node) -> String:
 func get_inspect_data() -> Dictionary:
 	var res_pct := clampf(float(remaining) / float(maxi(1, max_amount)) * 100.0, 0.0, 100.0)
 	var yield_lbl := "Stone" if kind == Kind.STONE else ("Copper Ore" if kind == Kind.COPPER else "Iron Ore")
-	var req_lbl := "None (Surface)" if required_tech.is_empty() else "Requires: Deep Mining"
+	var req_lbl := "Requires: Stone Knapping" if required_tech == "stone_tools" else ("Requires: Deep Mining" if required_tech == "deep_mining" else "None (Surface)")
 	return {
 		"kind": "mine",
 		"title": formation_name,

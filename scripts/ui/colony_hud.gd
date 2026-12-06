@@ -164,11 +164,11 @@ func _build_status_panel(parent: Control) -> void:
 	_clock_btn.pressed.connect(func() -> void: time_skip_requested.emit())
 	row1.add_child(_clock_btn)
 
-	var fire_chip := _make_stat_chip(ICON_FIRE, "46%", Color(1.0, 0.65, 0.32))
+	var fire_chip := _make_stat_chip(ICON_FIRE, "--", Color(1.0, 0.65, 0.32))
 	_fire_label = fire_chip["label"]
 	row1.add_child(fire_chip["box"])
 
-	var food_chip := _make_stat_chip(ICON_FOOD, "3", Color(0.65, 0.92, 0.48))
+	var food_chip := _make_stat_chip(ICON_FOOD, "0", Color(0.65, 0.92, 0.48))
 	_food_label = food_chip["label"]
 	row1.add_child(food_chip["box"])
 
@@ -196,11 +196,11 @@ func _build_status_panel(parent: Control) -> void:
 	row2.add_theme_constant_override("separation", 5)
 	vbox.add_child(row2)
 
-	var wood_chip := _make_stat_chip(ICON_WOOD, "3", Color(0.86, 0.68, 0.44))
+	var wood_chip := _make_stat_chip(ICON_WOOD, "0", Color(0.86, 0.68, 0.44))
 	_wood_label = wood_chip["label"]
 	row2.add_child(wood_chip["box"])
 
-	var stone_chip := _make_stat_chip(ICON_STONE, "2", Color(0.76, 0.78, 0.82))
+	var stone_chip := _make_stat_chip(ICON_STONE, "0", Color(0.76, 0.78, 0.82))
 	_stone_label = stone_chip["label"]
 	row2.add_child(stone_chip["box"])
 
@@ -244,6 +244,8 @@ func _toggle_left_drawer(kind: String) -> void:
 	_tech_panel.visible = show_tech
 	_build_panel.visible = show_build
 	_help_panel.visible = show_help
+	if (show_tech or show_build or show_help) and _get_safe_viewport_size().x < 680.0:
+		_inspector_panel.visible = false
 	_refresh_tech_panel()
 	_refresh_build_panel()
 
@@ -252,6 +254,8 @@ func set_drawer_open(kind: String) -> void:
 	_tech_panel.visible = (kind == "tech")
 	_build_panel.visible = (kind == "build")
 	_help_panel.visible = (kind == "help")
+	if not kind.is_empty() and _get_safe_viewport_size().x < 680.0:
+		_inspector_panel.visible = false
 	_refresh_tech_panel()
 	_refresh_build_panel()
 
@@ -265,14 +269,14 @@ func _build_tech_panel(parent: Control) -> void:
 	parent.add_child(_tech_panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 5)
+	vbox.add_theme_constant_override("separation", 3)
 	_tech_panel.add_child(vbox)
 
 	var hdr := HBoxContainer.new()
 	vbox.add_child(hdr)
 
 	_era_label = Label.new()
-	_era_label.text = "Primitive Era"
+	_era_label.text = "Dawn Era"
 	_era_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_era_label.add_theme_font_size_override("font_size", 14)
 	_era_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.48))
@@ -287,7 +291,7 @@ func _build_tech_panel(parent: Control) -> void:
 	_active_tech_bar.max_value = 100.0
 	_active_tech_bar.value = 0.0
 	_active_tech_bar.show_percentage = false
-	_active_tech_bar.custom_minimum_size = Vector2(180, 12)
+	_active_tech_bar.custom_minimum_size = Vector2(180, 10)
 	_active_tech_bar.add_theme_stylebox_override("fill", KenneyThemeBuilder.make_bar_fill("blue"))
 	vbox.add_child(_active_tech_bar)
 
@@ -298,9 +302,9 @@ func _build_tech_panel(parent: Control) -> void:
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.expand_icon = true
 		btn.add_theme_constant_override("icon_max_width", 14)
-		btn.custom_minimum_size = Vector2(200, 26)
+		btn.custom_minimum_size = Vector2(200, 24)
 		btn.focus_mode = Control.FOCUS_NONE
-		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_font_size_override("font_size", 11)
 		btn.tooltip_text = td["desc"]
 		btn.pressed.connect(func() -> void:
 			tech_selected.emit(tid)
@@ -319,7 +323,7 @@ func _build_build_panel(parent: Control) -> void:
 	parent.add_child(_build_panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 5)
+	vbox.add_theme_constant_override("separation", 3)
 	_build_panel.add_child(vbox)
 
 	var hdr := HBoxContainer.new()
@@ -344,9 +348,9 @@ func _build_build_panel(parent: Control) -> void:
 		btn.icon = ICON_HOUSE
 		btn.expand_icon = true
 		btn.add_theme_constant_override("icon_max_width", 14)
-		btn.custom_minimum_size = Vector2(200, 26)
+		btn.custom_minimum_size = Vector2(200, 24)
 		btn.focus_mode = Control.FOCUS_NONE
-		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_font_size_override("font_size", 11)
 		btn.tooltip_text = bd["desc"]
 		btn.pressed.connect(func() -> void:
 			build_requested.emit(b_type)
@@ -525,7 +529,12 @@ func _update_speed_buttons(val: float) -> void:
 
 func set_selected_entity(entity: Node) -> void:
 	_selected_entity = entity
-	_inspector_panel.visible = entity != null and is_instance_valid(entity)
+	var has_ent := entity != null and is_instance_valid(entity)
+	_inspector_panel.visible = has_ent
+	if has_ent and _get_safe_viewport_size().x < 680.0:
+		_tech_panel.visible = false
+		_build_panel.visible = false
+		_help_panel.visible = false
 	_refresh_inspector()
 
 
@@ -557,7 +566,7 @@ func _refresh_world_bar() -> void:
 		return
 	if _world.lighting != null:
 		_clock_btn.text = _world.lighting.get_time_string()
-	_fire_label.text = "%d%%" % int(round(_world.campfire_fuel))
+	_fire_label.text = ("%d%%" % int(round(_world.campfire_fuel))) if _world.is_building_completed("hearth") else "--"
 	_food_label.text = "%d" % _world.food_stock
 	_wood_label.text = "%d" % _world.wood_stock
 	_stone_label.text = "%d" % _world.stone_stock

@@ -125,24 +125,14 @@ func _generate_planet_cells() -> void:
 				var is_water := false
 				var blocked := false
 
-				# North Cap Village & Surrounding Biomes
+				# North Cap Clearing & Surrounding Natural Biomes
 				if d_center.y > 0.72:
 					var vx := d_center.x
 					var vz := d_center.z
 					var r_pole := Vector2(vx, vz).length()
 
-					# Central Village Square Cobblestone (around North Pole)
-					if r_pole < 0.21:
-						elev = 0
-						tile = Tile.GRAVEL_STONE
-						if r_pole < 0.08:
-							blocked = true # Hearth fire pit
-					# Gravel lanes to Cottages (-X), Market (+X, -Z), Forge (+X, +Z), Forest (-Z)
-					elif (absf(vz) < 0.24 and vx > -0.40 and vx < 0.44) or (absf(vx) < 0.14 and vz > -0.45 and vz < 0.22):
-						elev = 0
-						tile = Tile.GRAVEL_DIRT
 					# North-East Forest Ridge (+1 / +2 terraced hills)
-					elif vz < -0.42 and vx > -0.35 and vx < 0.65:
+					if vz < -0.42 and vx > -0.35 and vx < 0.65:
 						elev = 2 if (vz < -0.60 and vx > 0.05) else 1
 						tile = Tile.GRASS_TOP
 					# South-East Berry Orchard (+1 gentle terrace)
@@ -157,17 +147,13 @@ func _generate_planet_cells() -> void:
 					elif vx < -0.48 and vz > 0.08:
 						elev = 0
 						tile = Tile.SAND
-					# Western backdrop cliff behind cottages
+					# Western backdrop cliff behind clearing
 					elif vx < -0.56 and vz < -0.05:
 						elev = 1
 						tile = Tile.ROCK_MOSS
 					else:
 						elev = 0
 						tile = Tile.GRASS_TOP
-
-					# Block only solid Cottage wall footprints so open plaza lanes stay navigable
-					if vx > -0.50 and vx < -0.32 and ((vz > -0.28 and vz < -0.10) or (vz > 0.10 and vz < 0.28)):
-						blocked = true
 				else:
 					# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, & rocky ridges
 					var h_val := _fbm_sphere(d_center)

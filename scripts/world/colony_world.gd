@@ -3,6 +3,7 @@ extends Node3D
 ## Living spherical planet world: primitive-to-Iron-Age construction, TechTree, ecological forests, and geological mines.
 
 signal colony_stats_changed
+signal villager_spawn_requested(spawn_dir: Vector3, role: String)
 
 const SHADER_FOLIAGE := preload("res://shaders/foliage_wind.gdshader")
 const SHADER_PROP := preload("res://shaders/stylized_prop.gdshader")
@@ -55,24 +56,34 @@ const MAX_TREES: int = 48
 
 const BUILDING_DEFS: Array[Dictionary] = [
 	{
+		"type": "hearth",
+		"name": "Campfire Hearth",
+		"req_tech": "fire_making",
+		"wood": 2, "stone": 0, "ore": 0,
+		"max_count": 1,
+		"plots": [Vector3(0.0, 1.0, 0.0)],
+		"yaw": 0.0,
+		"desc": "Warm firelight & central gathering hearth",
+	},
+	{
+		"type": "stockpile",
+		"name": "Camp Stockpile",
+		"req_tech": "stone_tools",
+		"wood": 2, "stone": 1, "ore": 0,
+		"max_count": 1,
+		"plots": [Vector3(0.24, 0.96, -0.12)],
+		"yaw": -40.0,
+		"desc": "Stores food, wood, stone & ore",
+	},
+	{
 		"type": "tent_shelter",
-		"name": "Canvas Tent",
-		"req_tech": "",
+		"name": "Primitive Shelter",
+		"req_tech": "stone_tools",
 		"wood": 2, "stone": 1, "ore": 0,
 		"max_count": 2,
 		"plots": [Vector3(-0.34, 0.92, -0.34), Vector3(-0.34, 0.92, 0.34)],
 		"yaw": 90.0,
-		"desc": "Sturdy primitive tent shelter",
-	},
-	{
-		"type": "stockpile",
-		"name": "Storage Yard",
-		"req_tech": "stone_tools",
-		"wood": 3, "stone": 2, "ore": 0,
-		"max_count": 1,
-		"plots": [Vector3(0.26, 0.94, 0.04)],
-		"yaw": -90.0,
-		"desc": "Organized wood, stone & ore depot",
+		"desc": "Adds camp beds & attracts a villager",
 	},
 	{
 		"type": "cottage",
@@ -82,7 +93,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 		"max_count": 2,
 		"plots": [Vector3(-0.41, 0.89, -0.20), Vector3(-0.41, 0.89, 0.20)],
 		"yaw": 0.0,
-		"desc": "Warm timber dwelling with glowing hearth",
+		"desc": "Warm dwelling, hearth windows & villager",
 	},
 	{
 		"type": "bakery",
@@ -102,7 +113,7 @@ const BUILDING_DEFS: Array[Dictionary] = [
 		"max_count": 1,
 		"plots": [Vector3(0.38, 0.91, 0.20)],
 		"yaw": 0.0,
-		"desc": "Smelts iron & speeds all village tools",
+		"desc": "Smelts iron & speeds all tools",
 	},
 ]
 
@@ -112,15 +123,15 @@ var tech_tree: TechTree = TechTree.new()
 var npcs: Array = []
 
 var campfire_pos: Vector3 = Vector3.ZERO
-var campfire_fuel: float = 46.0
+var campfire_fuel: float = 0.0
 var research_pos: Vector3 = Vector3.ZERO
 var stockpile_pos: Vector3 = Vector3.ZERO
 var pantry_pos: Vector3 = Vector3.ZERO
 var forge_pos: Vector3 = Vector3.ZERO
 
-var food_stock: int = 3
-var wood_stock: int = 3
-var stone_stock: int = 2
+var food_stock: int = 0
+var wood_stock: int = 0
+var stone_stock: int = 0
 var ore_stock: int = 0
 
 var bed_slots: Array[Dictionary] = []
@@ -158,14 +169,12 @@ func _ready() -> void:
 
 	tech_tree.tech_unlocked.connect(_on_tech_unlocked)
 
-	_build_primitive_camp()
+	_init_wild_clearing()
 	_build_ecological_forest_and_berries()
 	_build_geological_mines()
 	_build_far_planet_scenery()
 	_build_decorations()
 	_build_orbiting_clouds()
-	_sync_pantry_visuals()
-	_sync_campfire_logs()
 
 
 func get_surface_point(dir: Vector3) -> Vector3:
@@ -260,145 +269,40 @@ func _on_tech_unlocked(_tech_id: String, _tech_data: Dictionary) -> void:
 func _maybe_auto_queue_landmark() -> void:
 	if get_active_construction_site() != null:
 		return
-	for b_type in ["stockpile", "cottage", "bakery", "forge"]:
+	for b_type in ["hearth", "stockpile", "tent_shelter", "cottage", "bakery", "forge"]:
 		if can_queue_building(b_type):
 			queue_building(b_type)
 			return
 
 
-# --- Primitive Camp Start ---
+# --- Untouched Dawn Era Clearing ---
 
-func _build_primitive_camp() -> void:
-	# 1. Central Village Hearth
-	var hearth := BuildingEntity.new()
-	hearth.name = "VillageHearth"
-	_props_root.add_child(hearth)
-	campfire_pos = _place_on_planet(hearth, Vector3(0.0, 1.0, 0.0), 0.0)
-	hearth.setup_building("hearth_0", "hearth", "Village Hearth", BuildingEntity.State.COMPLETED, 0, 0, 0, Vector3.UP, 0.0, self, 2.3)
-
-	var pit := SCENE_CAMPFIRE.instantiate()
-	pit.name = "CampfirePit"
-	pit.scale = Vector3.ONE * 2.8
-	hearth.completed_root.add_child(pit)
-	apply_stylized_materials(pit)
-	_set_cast_shadow_recursive(pit, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
-
-	var stand := SCENE_CAMPFIRE_STAND.instantiate()
-	stand.name = "CampfireStand"
-	stand.scale = Vector3.ONE * 2.5
-	stand.rotation_degrees.y = 35.0
-	hearth.completed_root.add_child(stand)
-	apply_stylized_materials(stand)
-	_set_cast_shadow_recursive(stand, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
-
-	_add_static_cylinder_collider(hearth, 0.65, 0.8)
-	lighting.bind_campfire(hearth)
-	buildings.append(hearth)
-
-	for i in 3:
-		var log_node := SCENE_LOG.instantiate()
-		log_node.scale = Vector3.ONE * 1.35
-		log_node.position = Vector3(-1.05 + i * 0.18, 0.12 + (i % 2) * 0.14, 0.85)
-		log_node.rotation_degrees = Vector3(0, 24.0 + i * 11.0, 0)
-		hearth.completed_root.add_child(log_node)
-		apply_stylized_materials(log_node)
-		_fire_logs_visual.append(log_node)
-
-	for b_cfg in [
-		{"dir": Vector3(0.0, 1.0, 0.18), "rot": 90.0},
-		{"dir": Vector3(0.0, 1.0, -0.18), "rot": 90.0},
-	]:
-		var bench := SCENE_BENCH.instantiate()
-		_props_root.add_child(bench)
-		_place_on_planet(bench, b_cfg["dir"], b_cfg["rot"])
-		bench.scale = bench.scale * 1.6
-		apply_stylized_materials(bench)
-
-	# 2. Primitive Research Stone (workbench + stone marker)
-	var r_site := BuildingEntity.new()
-	r_site.name = "ResearchStone"
-	_props_root.add_child(r_site)
-	var r_dir := Vector3(0.02, 0.96, -0.26).normalized()
-	research_pos = _place_on_planet(r_site, r_dir, 0.0)
-	r_site.setup_building("research_0", "research_stone", "Research Stone", BuildingEntity.State.COMPLETED, 0, 0, 0, r_dir, 0.0, self, 2.0)
-
-	var wb := SCENE_WORKBENCH.instantiate()
-	wb.scale = Vector3.ONE * 2.0
-	r_site.completed_root.add_child(wb)
-	apply_stylized_materials(wb)
-
-	var st_r := SCENE_RES_STONE.instantiate()
-	st_r.position = Vector3(0.75, 0.0, 0.25)
-	st_r.scale = Vector3.ONE * 1.45
-	r_site.completed_root.add_child(st_r)
-	apply_stylized_materials(st_r, Color(0.55, 0.56, 0.62))
-	_add_static_box_collider(r_site, Vector3(1.4, 1.2, 1.2), Vector3(0.0, 0.6, 0.0))
-	buildings.append(r_site)
-
-	# 3. Camp Cache (initial food pantry & material stockpile until Bakery/Storage Yard are built)
-	var cache := BuildingEntity.new()
-	cache.name = "CampCache"
-	_props_root.add_child(cache)
-	var cache_dir := Vector3(0.24, 0.96, -0.12).normalized()
-	stockpile_pos = _place_on_planet(cache, cache_dir, -40.0)
+func _init_wild_clearing() -> void:
+	# Zero pre-built structures, zero tools, zero fire, zero electricity
+	campfire_pos = get_surface_point(Vector3.UP)
+	research_pos = get_surface_point(Vector3(0.02, 0.98, -0.16))
+	stockpile_pos = get_surface_point(Vector3(0.24, 0.96, -0.12))
 	pantry_pos = stockpile_pos
 	forge_pos = stockpile_pos
-	cache.setup_building("cache_0", "stockpile_base", "Camp Cache", BuildingEntity.State.COMPLETED, 0, 0, 0, cache_dir, -40.0, self, 2.0)
 
-	var chest := SCENE_CHEST.instantiate()
-	chest.scale = Vector3.ONE * 2.2
-	cache.completed_root.add_child(chest)
-	apply_stylized_materials(chest)
 
-	var wood_pile := SCENE_RES_WOOD.instantiate()
-	wood_pile.position = Vector3(0.70, 0.0, 0.25)
-	wood_pile.scale = Vector3.ONE * 1.4
-	cache.completed_root.add_child(wood_pile)
-	apply_stylized_materials(wood_pile)
+func has_food_storage() -> bool:
+	return is_building_completed("stockpile") or is_building_completed("bakery")
 
-	var barrel := SCENE_BARREL.instantiate()
-	barrel.position = Vector3(-0.65, 0.0, 0.20)
-	barrel.scale = Vector3.ONE * 2.1
-	cache.completed_root.add_child(barrel)
-	apply_stylized_materials(barrel)
 
-	for i in 5:
-		var dish := FOOD_SCENES[i % FOOD_SCENES.size()].instantiate()
-		dish.scale = Vector3.ONE * 1.25
-		dish.position = Vector3(-0.65 + float(i) * 0.16, 0.72 if i < 2 else 0.56, 0.20)
-		cache.completed_root.add_child(dish)
-		apply_stylized_materials(dish)
-		_pantry_food_visuals.append(dish)
-
-	_add_static_box_collider(cache, Vector3(1.5, 1.2, 1.3), Vector3(0.0, 0.6, 0.0))
-	buildings.append(cache)
-
-	# 4. Initial Primitive Lean-To Tent on Plot 0 of tent_shelter
-	var tent0 := BuildingEntity.new()
-	tent0.name = "TentShelter_0"
-	_props_root.add_child(tent0)
-	var t_dir := Vector3(-0.34, 0.92, -0.34).normalized()
-	_place_on_planet(tent0, t_dir, 90.0)
-	tent0.setup_building("tent_0", "tent_shelter", "Canvas Tent", BuildingEntity.State.COMPLETED, 2, 1, 0, t_dir, 90.0, self, 2.2)
-	var tent_m := SCENE_TENT_HALF.instantiate()
-	tent_m.scale = Vector3.ONE * 2.35
-	tent0.completed_root.add_child(tent_m)
-	apply_stylized_materials(tent_m)
-	_add_static_box_collider(tent0, Vector3(1.5, 1.4, 1.5), Vector3(0.0, 0.7, 0.0))
-	buildings.append(tent0)
-
-	# 5. Camp Bedrolls
-	var bed_dirs := [
-		Vector3(-0.27, 0.94, -0.25),
-		Vector3(-0.27, 0.94, -0.14),
-		Vector3(-0.27, 0.94, 0.14),
-		Vector3(-0.27, 0.94, 0.25),
-	]
-	for idx in bed_dirs.size():
+func _spawn_bedrolls_near(base_dir: Vector3, count: int) -> void:
+	var n := base_dir.normalized()
+	var b := get_surface_basis(n)
+	for i in count:
+		if bed_slots.size() >= 6:
+			return
+		var idx := bed_slots.size()
+		var off := (b.x * (0.95 if i == 0 else 1.25)) + (b.z * (-0.45 if i == 0 else 0.45))
+		var slot_dir := (n * 11.5 + off).normalized()
 		var slot_root := Node3D.new()
 		slot_root.name = "BedSlot_%d" % idx
 		_props_root.add_child(slot_root)
-		var pos := _place_on_planet(slot_root, bed_dirs[idx], 90.0)
+		var pos := _place_on_planet(slot_root, slot_dir, 90.0)
 		var bed := SCENE_BEDROLL.instantiate()
 		bed.scale = Vector3.ONE * 2.15
 		slot_root.add_child(bed)
@@ -486,31 +390,82 @@ func complete_building(site: BuildingEntity) -> void:
 	site._sync_state_visuals()
 
 	match site.building_type:
+		"hearth":
+			campfire_pos = site.global_position
+			var pit := SCENE_CAMPFIRE.instantiate()
+			pit.name = "CampfirePit"
+			pit.scale = Vector3.ONE * 2.8
+			site.completed_root.add_child(pit)
+			apply_stylized_materials(pit)
+			_set_cast_shadow_recursive(pit, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
+
+			var stand := SCENE_CAMPFIRE_STAND.instantiate()
+			stand.name = "CampfireStand"
+			stand.scale = Vector3.ONE * 2.5
+			stand.rotation_degrees.y = 35.0
+			site.completed_root.add_child(stand)
+			apply_stylized_materials(stand)
+			_set_cast_shadow_recursive(stand, GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
+
+			for i in 3:
+				var log_node := SCENE_LOG.instantiate()
+				log_node.scale = Vector3.ONE * 1.35
+				log_node.position = Vector3(-1.05 + i * 0.18, 0.12 + (i % 2) * 0.14, 0.85)
+				log_node.rotation_degrees = Vector3(0, 24.0 + i * 11.0, 0)
+				site.completed_root.add_child(log_node)
+				apply_stylized_materials(log_node)
+				_fire_logs_visual.append(log_node)
+
+			_add_static_cylinder_collider(site, 0.65, 0.8)
+			lighting.bind_campfire(site)
+			campfire_fuel = 65.0
+			_sync_campfire_logs()
 		"tent_shelter":
-			var tent_m := SCENE_TENT.instantiate()
+			var is_first := count_buildings_of_type("tent_shelter") <= 1
+			var tent_m := (SCENE_TENT_HALF if is_first else SCENE_TENT).instantiate()
 			tent_m.scale = Vector3.ONE * 2.35
 			site.completed_root.add_child(tent_m)
 			apply_stylized_materials(tent_m)
 			_add_static_box_collider(site, Vector3(1.6, 1.5, 1.6), Vector3(0.0, 0.75, 0.0))
+			_spawn_bedrolls_near(site.plot_dir, 2)
+			if npcs.size() < 5:
+				villager_spawn_requested.emit(site.plot_dir, "Miner" if npcs.size() == 2 else "Gatherer")
 		"stockpile":
 			stockpile_pos = site.global_position
+			if not is_building_completed("bakery"):
+				pantry_pos = stockpile_pos
 			var wb := SCENE_CHEST.instantiate()
-			wb.scale = Vector3.ONE * 2.5
+			wb.scale = Vector3.ONE * 2.4
 			site.completed_root.add_child(wb)
 			apply_stylized_materials(wb)
+			var wood_p := SCENE_RES_WOOD.instantiate()
+			wood_p.position = Vector3(0.70, 0.0, 0.25)
+			wood_p.scale = Vector3.ONE * 1.4
+			site.completed_root.add_child(wood_p)
+			apply_stylized_materials(wood_p)
 			var b1 := SCENE_BARREL.instantiate()
-			b1.position = Vector3(0.8, 0.0, 0.0)
-			b1.scale = Vector3.ONE * 2.3
+			b1.position = Vector3(-0.65, 0.0, 0.20)
+			b1.scale = Vector3.ONE * 2.1
 			site.completed_root.add_child(b1)
 			apply_stylized_materials(b1)
-			var cart := SCENE_CART.instantiate()
-			cart.position = Vector3(-0.8, 0.0, 0.35)
-			cart.scale = Vector3.ONE * 1.4
-			site.completed_root.add_child(cart)
-			apply_stylized_materials(cart)
+			for dv in _pantry_food_visuals:
+				if is_instance_valid(dv):
+					dv.queue_free()
+			_pantry_food_visuals.clear()
+			for i in 5:
+				var dish := FOOD_SCENES[i % FOOD_SCENES.size()].instantiate()
+				dish.scale = Vector3.ONE * 1.25
+				dish.position = Vector3(-0.65 + float(i) * 0.16, 0.72 if i < 2 else 0.56, 0.20)
+				site.completed_root.add_child(dish)
+				apply_stylized_materials(dish)
+				_pantry_food_visuals.append(dish)
+			_sync_pantry_visuals()
 			_add_static_box_collider(site, Vector3(1.8, 1.3, 1.6), Vector3(0.0, 0.65, 0.0))
 		"cottage":
 			_populate_cottage_visuals(site)
+			_spawn_bedrolls_near(site.plot_dir, 2)
+			if npcs.size() < 5:
+				villager_spawn_requested.emit(site.plot_dir, "Tinkerer" if npcs.size() >= 3 else "Gatherer")
 		"bakery":
 			_populate_bakery_visuals(site)
 		"forge":
@@ -833,28 +788,7 @@ func _build_far_planet_scenery() -> void:
 
 
 func _build_decorations() -> void:
-	var lantern_dirs := [
-		Vector3(0.20, 0.96, -0.18),
-		Vector3(-0.22, 0.95, -0.18),
-		Vector3(-0.22, 0.95, 0.18),
-		Vector3(0.20, 0.96, 0.18),
-	]
-	for idx in lantern_dirs.size():
-		var lantern := SCENE_LANTERN.instantiate()
-		lantern.name = "Lantern_%d" % idx
-		_props_root.add_child(lantern)
-		_place_on_planet(lantern, lantern_dirs[idx], idx * 90.0)
-		lantern.scale = lantern.scale * 1.45
-		apply_stylized_materials(lantern)
-		lighting.register_lantern(lantern)
-
-	for dir in [Vector3(-0.42, 0.84, -0.36), Vector3(-0.42, 0.84, 0.36)]:
-		var h := SCENE_HEDGE.instantiate()
-		_props_root.add_child(h)
-		_place_on_planet(h, dir, 0.0)
-		h.scale = h.scale * 1.45
-		apply_stylized_materials(h)
-
+	# Wild nature only (zero pre-built lanterns, electricity, benches, hedges, or fences)
 	for idx in 6:
 		var angle := float(idx) * TAU / 6.0 + 0.4
 		var dir := Vector3(cos(angle) * 0.46, 0.88, sin(angle) * 0.46)
@@ -866,13 +800,6 @@ func _build_decorations() -> void:
 		_place_on_planet(d, dir, idx * 42.0)
 		d.scale = d.scale * 1.75
 		apply_stylized_materials(d)
-
-	for s_i in [-1, 1]:
-		var f := SCENE_FENCE.instantiate()
-		_props_root.add_child(f)
-		_place_on_planet(f, Vector3(-0.56, 0.82, float(s_i) * 0.20), 90.0)
-		f.scale = f.scale * 1.5
-		apply_stylized_materials(f)
 
 
 func _build_orbiting_clouds() -> void:
@@ -1269,18 +1196,18 @@ func describe_drop_context(pos: Vector3, dragged_npc: Node) -> Dictionary:
 	var site := get_active_construction_site()
 	if site != null and pos.distance_to(site.global_position) <= 2.6:
 		return {"label": "Drop at %s Site (Build)" % site.display_name, "target": "build"}
-	if pos.distance_to(research_pos) <= 2.4:
-		return {"label": "Drop at Research Stone", "target": "research"}
+	if not tech_tree.active_tech_id.is_empty() and pos.distance_to(research_pos) <= 2.4:
+		return {"label": "Drop to Experiment & Research", "target": "research"}
 	if is_building_completed("bakery") and pos.distance_to(pantry_pos) <= 2.7:
 		return {"label": "Drop at Market Bakery", "target": "pantry"}
 	if is_building_completed("forge") and pos.distance_to(forge_pos) <= 2.7:
 		return {"label": "Drop at Village Forge", "target": "forge"}
-	if pos.distance_to(campfire_pos) <= 2.7:
-		return {"label": "Drop at Village Hearth", "target": "campfire"}
-	if pos.distance_to(stockpile_pos) <= 2.5:
-		return {"label": "Drop at Stockpile", "target": "pantry"}
+	if is_building_completed("hearth") and pos.distance_to(campfire_pos) <= 2.7:
+		return {"label": "Drop at Campfire Hearth", "target": "campfire"}
+	if is_building_completed("stockpile") and pos.distance_to(stockpile_pos) <= 2.5:
+		return {"label": "Drop at Camp Stockpile", "target": "pantry"}
 	for mn in mine_nodes:
-		if is_instance_valid(mn) and mn.remaining > 0 and pos.distance_to(mn.global_position) <= 2.5:
+		if is_instance_valid(mn) and mn.remaining > 0 and mn.is_minable_by(null, tech_tree) and pos.distance_to(mn.global_position) <= 2.5:
 			return {"label": "Drop at %s (Mine)" % mn.formation_name, "target": "mine"}
 	for slot in bed_slots:
 		if pos.distance_to(slot["position"]) <= 2.3:

@@ -1,26 +1,34 @@
 class_name TechTree
 extends RefCounted
-## Civilization technology tree progressing from Primitive Era through Stone, Timber, and Iron Ages.
+## Civilization technology tree starting in the Dawn Era (inventing Fire first) through Stone, Timber, and Iron Ages.
 
 signal tech_unlocked(tech_id: String, tech_data: Dictionary)
 signal research_changed
 
 const TECH_DEFS: Array[Dictionary] = [
 	{
+		"id": "fire_making",
+		"name": "Discover Fire",
+		"era": "Fire Age",
+		"cost": 14.0,
+		"prereqs": [],
+		"desc": "Unlocks Campfire Hearth & firelight",
+	},
+	{
 		"id": "stone_tools",
 		"name": "Stone Knapping",
 		"era": "Stone Age",
 		"cost": 18.0,
-		"prereqs": [],
-		"desc": "Unlocks Storage Yard & +35% harvest/dig speed",
+		"prereqs": ["fire_making"],
+		"desc": "Unlocks Stone Mining, Stockpile & Shelters",
 	},
 	{
 		"id": "silviculture",
 		"name": "Seedcraft",
 		"era": "Stone Age",
 		"cost": 22.0,
-		"prereqs": [],
-		"desc": "Villagers plant tree seeds & +40% growth rate",
+		"prereqs": ["stone_tools"],
+		"desc": "Villagers plant seeds & +40% tree growth",
 	},
 	{
 		"id": "timber_framing",
@@ -28,13 +36,13 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Timber Age",
 		"cost": 30.0,
 		"prereqs": ["stone_tools"],
-		"desc": "Unlocks Timber Cottages with warm beds",
+		"desc": "Unlocks Timber Cottages & new villagers",
 	},
 	{
 		"id": "deep_mining",
 		"name": "Deep Mining",
 		"era": "Timber Age",
-		"cost": 34.0,
+		"cost": 32.0,
 		"prereqs": ["stone_tools"],
 		"desc": "Unlocks Copper & Iron Ore excavation",
 	},
@@ -44,7 +52,7 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Timber Age",
 		"cost": 34.0,
 		"prereqs": ["timber_framing"],
-		"desc": "Unlocks Red Market Bakery & bread baking",
+		"desc": "Unlocks Market Bakery & bread baking",
 	},
 	{
 		"id": "metallurgy",
@@ -52,13 +60,13 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Iron Age",
 		"cost": 45.0,
 		"prereqs": ["deep_mining", "timber_framing"],
-		"desc": "Unlocks Green Village Forge & +40% tool speed",
+		"desc": "Unlocks Village Forge & iron tools",
 	},
 ]
 
 var unlocked: Dictionary = {}
 var progress: Dictionary = {}
-var active_tech_id: String = "stone_tools"
+var active_tech_id: String = "fire_making"
 
 
 func is_unlocked(tech_id: String) -> bool:
@@ -149,15 +157,17 @@ func get_era_name() -> String:
 		return "Timber Age"
 	if is_unlocked("stone_tools") or is_unlocked("silviculture"):
 		return "Stone Age"
-	return "Primitive Era"
+	if is_unlocked("fire_making"):
+		return "Fire Age"
+	return "Dawn Era"
 
 
 func get_work_speed_mult() -> float:
-	var mult := 1.0
+	var mult := 0.70
 	if is_unlocked("stone_tools"):
-		mult += 0.35
+		mult = 1.05
 	if is_unlocked("metallurgy"):
-		mult += 0.40
+		mult = 1.45
 	return mult
 
 

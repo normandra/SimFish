@@ -243,7 +243,7 @@ func get_inspect_data() -> Dictionary:
 
 
 func is_sleeping() -> bool:
-	return _active_action != null and _active_action.id == "sleep_bed" and _action_started
+	return _active_action != null and (_active_action.id == "sleep_bed" or _active_action.id == "sleep_ground") and _action_started
 
 
 func align_to_planet_up() -> void:
@@ -397,7 +397,7 @@ func step(delta: float, sim_scale: float) -> void:
 
 func _tick_needs(sim_dt: float) -> void:
 	var night_mult := 1.45 if (_world != null and _world.lighting.is_night()) else 1.0
-	var is_eating := _active_action != null and _active_action.id == "eat_pantry" and _action_started
+	var is_eating := _active_action != null and (_active_action.id == "eat_pantry" or _active_action.id == "eat_wild_berries") and _action_started
 	var is_sleeping_now := is_sleeping()
 
 	if not is_eating:
@@ -406,7 +406,7 @@ func _tick_needs(sim_dt: float) -> void:
 		energy = maxf(0.0, energy - 0.95 * night_mult * sim_dt)
 
 	var near_lit_fire := false
-	if _world != null and _world.campfire_fuel > 8.0:
+	if _world != null and _world.is_building_completed("hearth") and _world.campfire_fuel > 8.0:
 		var fire_dist := global_position.distance_to(_world.campfire_pos)
 		if fire_dist < 3.6:
 			near_lit_fire = true
@@ -616,7 +616,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 	if social < 68.0 or _context_boost_goal == "socialize":
 		goals.append(GoapGoal.new("socialize", "Socialize", {"is_lonely": false}, social_prio))
 
-	if _world != null and (_world.food_stock < 4 or carried_item == "food" or _context_boost_goal == "stock_food"):
+	if _world != null and _world.has_food_storage() and (_world.food_stock < 4 or carried_item == "food" or _context_boost_goal == "stock_food"):
 		var stock_prio := 42.0 - float(_world.food_stock) * 5.0
 		if carried_item == "food":
 			stock_prio += 35.0
@@ -624,7 +624,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			stock_prio += 55.0
 		goals.append(GoapGoal.new("stock_food", "Stock Food", {"pantry_stocked": true}, maxf(18.0, stock_prio)))
 
-	if _world != null and (_world.campfire_fuel < 52.0 or carried_item == "wood" or _context_boost_goal == "stoke_fire"):
+	if _world != null and _world.is_building_completed("hearth") and (_world.campfire_fuel < 52.0 or carried_item == "wood" or _context_boost_goal == "stoke_fire"):
 		var fire_prio: float = (55.0 - float(_world.campfire_fuel)) * 0.85
 		if carried_item == "wood":
 			fire_prio += 38.0
@@ -652,6 +652,11 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			goals.append(GoapGoal.new("mine_build_mat", "Mine Stone / Ore", {"mineral_stocked": true}, b_prio + 2.0))
 
 	match profession:
+		"Primitive":
+			if _world != null and not _world.tech_tree.active_tech_id.is_empty():
+				goals.append(GoapGoal.new("research_tech", "Invent / Research", {"researched_tech": true}, 40.0))
+			if _world != null and _world.tech_tree.is_unlocked("fire_making"):
+				goals.append(GoapGoal.new("gather_wood", "Gather Timber", {"wood_stocked": true}, 32.0))
 		"Woodcutter", "Lumberjack":
 			goals.append(GoapGoal.new("gather_wood", "Logging (Forest)", {"wood_stocked": true}, 37.0))
 			if _world != null and _world.tech_tree.is_unlocked("silviculture") and _world.count_living_trees() < 12:
