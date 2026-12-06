@@ -166,6 +166,10 @@ var _next_vehicle_id: int = 0
 var _next_animal_id: int = 0
 var world_history: Array[Dictionary] = []
 var world_history_version: int = 0
+var _next_person_id: int = 1
+var lineage_records: Dictionary = {} # person_id: int -> Dictionary
+var lineage_order: Array[int] = []
+var lineage_version: int = 0
 
 
 func _ready() -> void:
@@ -229,6 +233,97 @@ func get_world_history(limit: int = 30) -> Array[Dictionary]:
 	for i in range(world_history.size() - 1, stop_idx - 1, -1):
 		out.append(world_history[i])
 	return out
+
+
+func register_person(npc: Node, parent_a: Node = null, parent_b: Node = null) -> int:
+	if npc == null:
+		return 0
+	var pid: int = _next_person_id
+	_next_person_id += 1
+	if "person_id" in npc:
+		npc.person_id = pid
+
+	var p_ids: Array[int] = []
+	var gen := 0
+	for p_node in [parent_a, parent_b]:
+		if p_node != null and is_instance_valid(p_node) and ("person_id" in p_node):
+			var p_pid: int = int(p_node.person_id)
+			if p_pid > 0 and lineage_records.has(p_pid) and not p_ids.has(p_pid):
+				p_ids.append(p_pid)
+				var prec: Dictionary = lineage_records[p_pid]
+				gen = maxi(gen, int(prec.get("generation", 0)) + 1)
+	if "generation" in npc:
+		npc.generation = gen
+
+	var empty_partners: Array[int] = []
+	var empty_children: Array[int] = []
+	lineage_records[pid] = {
+		"id": pid,
+		"name": str(npc.npc_name),
+		"generation": gen,
+		"parent_ids": p_ids,
+		"partner_ids": empty_partners,
+		"child_ids": empty_children,
+		"alive": true,
+		"is_child": bool(npc.is_child) if ("is_child" in npc) else false,
+		"cause_of_death": "",
+		"npc_ref": weakref(npc),
+		"cairn_ref": null,
+	}
+	lineage_order.append(pid)
+
+	for p_pid in p_ids:
+		var prec: Dictionary = lineage_records[p_pid]
+		var children_arr: Array[int] = prec["child_ids"]
+		if not children_arr.has(pid):
+			children_arr.append(pid)
+
+	if p_ids.size() == 2:
+		var a_id: int = p_ids[0]
+		var b_id: int = p_ids[1]
+		var rec_a: Dictionary = lineage_records[a_id]
+		var rec_b: Dictionary = lineage_records[b_id]
+		var partners_a: Array[int] = rec_a["partner_ids"]
+		var partners_b: Array[int] = rec_b["partner_ids"]
+		if not partners_a.has(b_id):
+			partners_a.append(b_id)
+		if not partners_b.has(a_id):
+			partners_b.append(a_id)
+
+	lineage_version += 1
+	return pid
+
+
+func mark_person_deceased(npc: Node, cause: String, cairn: Node = null) -> void:
+	if npc == null or not ("person_id" in npc):
+		return
+	var pid: int = int(npc.person_id)
+	if not lineage_records.has(pid):
+		return
+	var rec: Dictionary = lineage_records[pid]
+	rec["alive"] = false
+	rec["is_child"] = false
+	rec["cause_of_death"] = cause
+	rec["npc_ref"] = null
+	rec["cairn_ref"] = weakref(cairn) if cairn != null else null
+	lineage_version += 1
+
+
+func get_person_entity(pid: int) -> Node3D:
+	if not lineage_records.has(pid):
+		return null
+	var rec: Dictionary = lineage_records[pid]
+	var nref: Variant = rec.get("npc_ref", null)
+	if nref is WeakRef:
+		var nobj: Variant = (nref as WeakRef).get_ref()
+		if nobj != null and is_instance_valid(nobj) and nobj is Node3D:
+			return nobj as Node3D
+	var cref: Variant = rec.get("cairn_ref", null)
+	if cref is WeakRef:
+		var cobj: Variant = (cref as WeakRef).get_ref()
+		if cobj != null and is_instance_valid(cobj) and cobj is Node3D:
+			return cobj as Node3D
+	return null
 
 
 func get_surface_point(dir: Vector3) -> Vector3:
@@ -1052,6 +1147,7 @@ func handle_npc_death(npc: Node, cause: String = "old age") -> CairnEntity:
 	_place_on_planet(cairn, dead_dir, float(cairns.size() * 37))
 	cairn.setup_cairn(npc, cause, self)
 	cairns.append(cairn)
+	mark_person_deceased(npc, cause, cairn)
 	record_world_event("death", "%s died of %s" % [npc.npc_name, cause], cairn)
 
 	VfxFactory.spawn_burst(get_vfx_root(), dead_pos + dead_dir * 0.75, "chop")

@@ -34,6 +34,12 @@ static func build_theme() -> Theme:
 	t.default_font = ThemeDB.fallback_font
 	t.default_font_size = 13
 
+	t.set_type_variation(&"InsetPanel", &"PanelContainer")
+	t.set_type_variation(&"ChipPanel", &"PanelContainer")
+	t.set_type_variation(&"KeycapPanel", &"PanelContainer")
+	t.set_type_variation(&"ActiveButton", &"Button")
+	t.set_type_variation(&"HistoryRowButton", &"Button")
+
 	t.set_stylebox("panel", "PanelContainer", make_flat_box(
 		Color(0.09, 0.10, 0.12, 0.84),
 		Color(0.92, 0.86, 0.74, 0.20),

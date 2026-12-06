@@ -27,6 +27,7 @@ const ICON_HOUSE := preload("res://assets/kenney/icons/structure_house.png")
 const ICON_STAR := preload("res://assets/kenney/icons/star.png")
 const ICON_HEART := preload("res://assets/kenney/icons/suit_hearts.png")
 const ICON_SWORD := preload("res://assets/kenney/icons/sword.png")
+const FamilyTreeScript := preload("res://scripts/ui/family_tree_view.gd")
 
 var _world: ColonyWorld
 var _selected_entity: Node = null
@@ -54,8 +55,15 @@ var _world_history_scroll: ScrollContainer
 var _world_history_col: VBoxContainer
 var _rendered_world_history_ver: int = -1
 
+var _bonds_view_mode: String = "bonds" # "bonds" | "family"
+var _bonds_mode_btn: Button
+var _family_mode_btn: Button
+var _fauna_btn: Button
 var _graph_view: RelationshipGraphView
+var _family_scroll: ScrollContainer
+var _family_tree_view: FamilyTreeScript
 var _graph_info_label: Label
+var _last_family_lineage_ver: int = -1
 
 var _inspect_icon: TextureRect
 var _inspect_title_label: Label
@@ -79,6 +87,9 @@ func setup(world: ColonyWorld) -> void:
 	_world = world
 	if is_instance_valid(_graph_view):
 		_graph_view.world = _world
+	if is_instance_valid(_family_tree_view):
+		_family_tree_view.world = _world
+		_family_tree_view.refresh_layout()
 
 
 func _ready() -> void:
@@ -261,8 +272,8 @@ func _toggle_left_drawer(kind: String) -> void:
 	_sync_drawer_buttons()
 	if show_history:
 		_refresh_world_history_panel(true)
-	if show_bonds and is_instance_valid(_graph_view):
-		_graph_view.queue_redraw()
+	if show_bonds:
+		_redraw_active_bonds_view()
 
 
 func set_drawer_open(kind: String) -> void:
@@ -274,8 +285,8 @@ func set_drawer_open(kind: String) -> void:
 	_sync_drawer_buttons()
 	if kind == "history":
 		_refresh_world_history_panel(true)
-	if kind == "bonds" and is_instance_valid(_graph_view):
-		_graph_view.queue_redraw()
+	if kind == "bonds":
+		_redraw_active_bonds_view()
 
 
 func _sync_drawer_buttons() -> void:
@@ -354,30 +365,45 @@ func _build_bonds_panel(parent: Control) -> void:
 	_bonds_panel.add_child(vbox)
 
 	var hdr := HBoxContainer.new()
-	hdr.add_theme_constant_override("separation", 6)
+	hdr.add_theme_constant_override("separation", 5)
 	vbox.add_child(hdr)
 
-	var title := Label.new()
-	title.text = "Bonds"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 14)
-	title.add_theme_color_override("font_color", Color(0.98, 0.84, 0.50))
-	hdr.add_child(title)
+	_bonds_mode_btn = Button.new()
+	_bonds_mode_btn.name = "BondsModeBtn"
+	_bonds_mode_btn.text = "Bonds"
+	_bonds_mode_btn.custom_minimum_size = Vector2(54, 26)
+	_bonds_mode_btn.focus_mode = Control.FOCUS_NONE
+	_bonds_mode_btn.add_theme_font_size_override("font_size", 11)
+	_bonds_mode_btn.pressed.connect(func() -> void: set_bonds_view_mode("bonds"))
+	hdr.add_child(_bonds_mode_btn)
 
-	var fauna_btn := Button.new()
-	fauna_btn.name = "FaunaToggleBtn"
-	fauna_btn.text = "Fauna"
-	fauna_btn.custom_minimum_size = Vector2(54, 26)
-	fauna_btn.focus_mode = Control.FOCUS_NONE
-	fauna_btn.add_theme_font_size_override("font_size", 11)
-	fauna_btn.toggle_mode = true
-	fauna_btn.toggled.connect(func(on: bool) -> void:
-		fauna_btn.theme_type_variation = &"ActiveButton" if on else &""
+	_family_mode_btn = Button.new()
+	_family_mode_btn.name = "FamilyModeBtn"
+	_family_mode_btn.text = "Family"
+	_family_mode_btn.custom_minimum_size = Vector2(54, 26)
+	_family_mode_btn.focus_mode = Control.FOCUS_NONE
+	_family_mode_btn.add_theme_font_size_override("font_size", 11)
+	_family_mode_btn.pressed.connect(func() -> void: set_bonds_view_mode("family"))
+	hdr.add_child(_family_mode_btn)
+
+	var hdr_sp := Control.new()
+	hdr_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(hdr_sp)
+
+	_fauna_btn = Button.new()
+	_fauna_btn.name = "FaunaToggleBtn"
+	_fauna_btn.text = "Fauna"
+	_fauna_btn.custom_minimum_size = Vector2(54, 26)
+	_fauna_btn.focus_mode = Control.FOCUS_NONE
+	_fauna_btn.add_theme_font_size_override("font_size", 11)
+	_fauna_btn.toggle_mode = true
+	_fauna_btn.toggled.connect(func(on: bool) -> void:
+		_fauna_btn.theme_type_variation = &"ActiveButton" if on else &""
 		if is_instance_valid(_graph_view):
 			_graph_view.show_wildlife = on
 			_graph_view.queue_redraw()
 	)
-	hdr.add_child(fauna_btn)
+	hdr.add_child(_fauna_btn)
 
 	var close_b := _make_icon_button(ICON_CLOSE, "Close", 26)
 	close_b.pressed.connect(func() -> void:
@@ -403,13 +429,65 @@ func _build_bonds_panel(parent: Control) -> void:
 	)
 	inset.add_child(_graph_view)
 
+	_family_scroll = ScrollContainer.new()
+	_family_scroll.name = "FamilyTreeScroll"
+	_family_scroll.visible = false
+	_family_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_family_scroll.follow_focus = false
+	_family_scroll.custom_minimum_size = Vector2(0, 204)
+	inset.add_child(_family_scroll)
+
+	_family_tree_view = FamilyTreeScript.new()
+	_family_tree_view.name = "FamilyTreeView"
+	_family_tree_view.world = _world
+	_family_tree_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_family_tree_view.entity_clicked.connect(func(ent: Node3D) -> void: entity_selected_from_ui.emit(ent))
+	_family_tree_view.entity_double_clicked.connect(func(ent: Node3D) -> void: entity_focus_requested.emit(ent))
+	_family_tree_view.hover_summary_changed.connect(func(txt: String) -> void:
+		if is_instance_valid(_graph_info_label):
+			_graph_info_label.text = txt
+	)
+	_family_scroll.add_child(_family_tree_view)
+
 	_graph_info_label = Label.new()
 	_graph_info_label.text = "Click to inspect · Double-click to focus"
 	_graph_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_graph_info_label.custom_minimum_size = Vector2(150, 0)
 	_graph_info_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_graph_info_label.add_theme_font_size_override("font_size", 11)
 	_graph_info_label.add_theme_color_override("font_color", Color(0.76, 0.74, 0.70))
 	vbox.add_child(_graph_info_label)
+
+	set_bonds_view_mode("bonds")
+
+
+func set_bonds_view_mode(mode: String) -> void:
+	_bonds_view_mode = "family" if mode == "family" else "bonds"
+	var is_family := (_bonds_view_mode == "family")
+	if is_instance_valid(_graph_view):
+		_graph_view.visible = not is_family
+	if is_instance_valid(_family_scroll):
+		_family_scroll.visible = is_family
+	if is_instance_valid(_fauna_btn):
+		_fauna_btn.visible = not is_family
+	if is_instance_valid(_bonds_mode_btn):
+		_bonds_mode_btn.theme_type_variation = &"" if is_family else &"ActiveButton"
+	if is_instance_valid(_family_mode_btn):
+		_family_mode_btn.theme_type_variation = &"ActiveButton" if is_family else &""
+	if is_instance_valid(_graph_info_label):
+		_graph_info_label.text = "Click to inspect · Double-click to focus"
+	_redraw_active_bonds_view()
+
+
+func _redraw_active_bonds_view() -> void:
+	if _bonds_view_mode == "family":
+		if is_instance_valid(_family_tree_view):
+			_family_tree_view.world = _world
+			_family_tree_view.refresh_layout()
+			if _world != null:
+				_last_family_lineage_ver = _world.lineage_version
+	elif is_instance_valid(_graph_view):
+		_graph_view.queue_redraw()
 
 
 func _build_help_panel(parent: Control) -> void:
@@ -608,8 +686,10 @@ func set_selected_entity(entity: Node) -> void:
 	_inspector_panel.visible = has_ent
 	if is_instance_valid(_graph_view):
 		_graph_view.selected_npc = entity as NpcAgent
-		if _bonds_panel.visible:
-			_graph_view.queue_redraw()
+	if is_instance_valid(_family_tree_view):
+		_family_tree_view.selected_entity = entity as Node3D
+	if _bonds_panel.visible:
+		_redraw_active_bonds_view()
 	if has_ent and _get_safe_viewport_size().x < 680.0:
 		_history_panel.visible = false
 		_bonds_panel.visible = false
@@ -629,8 +709,15 @@ func _process(delta: float) -> void:
 		_refresh_world_bar()
 		if _history_panel.visible:
 			_refresh_world_history_panel(false)
-		if _bonds_panel.visible and is_instance_valid(_graph_view):
-			_graph_view.queue_redraw()
+		if _bonds_panel.visible:
+			if _bonds_view_mode == "family" and is_instance_valid(_family_tree_view):
+				if _world != null and _last_family_lineage_ver != _world.lineage_version:
+					_last_family_lineage_ver = _world.lineage_version
+					_family_tree_view.refresh_layout()
+				else:
+					_family_tree_view.queue_redraw()
+			elif is_instance_valid(_graph_view):
+				_graph_view.queue_redraw()
 		if _inspector_panel.visible:
 			_refresh_inspector()
 
@@ -895,6 +982,11 @@ func _reflow_layout() -> void:
 		var gh := 148.0 if short_h else (164.0 if narrow else 204.0)
 		_graph_view.custom_minimum_size = Vector2(gw, gh)
 		_graph_view.queue_redraw()
+		if is_instance_valid(_family_scroll):
+			_family_scroll.custom_minimum_size = Vector2(0.0, gh)
+		if is_instance_valid(_family_tree_view):
+			_family_tree_view.min_view_height = gh
+			_family_tree_view.refresh_layout()
 	if is_instance_valid(_history_scroll):
 		var ih_h := 64.0 if short_h else (74.0 if narrow else 102.0)
 		_history_scroll.custom_minimum_size = Vector2(0.0, ih_h)

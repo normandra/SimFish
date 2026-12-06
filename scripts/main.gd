@@ -81,9 +81,19 @@ func _spawn_colonists() -> void:
 	world.record_world_event("dawn", "Six primitives awoke across three clearings")
 
 
-func _create_npc(p_name: String, p_prof: String, p_scene: PackedScene, p_dir: Vector3, seed_off: float) -> NpcAgent:
+func _create_npc(
+	p_name: String,
+	p_prof: String,
+	p_scene: PackedScene,
+	p_dir: Vector3,
+	seed_off: float,
+	parent_a: Node = null,
+	parent_b: Node = null,
+	start_as_child: bool = false
+) -> NpcAgent:
 	var npc := NpcAgent.new()
 	npc.name = "Colonist_%s" % p_name
+	npc.is_child = start_as_child
 	npc.setup(p_name, p_prof, p_scene, world, seed_off)
 	_npcs_root.add_child(npc)
 	var dir: Vector3 = p_dir.normalized()
@@ -91,6 +101,7 @@ func _create_npc(p_name: String, p_prof: String, p_scene: PackedScene, p_dir: Ve
 	npc.global_basis = world.get_surface_basis(dir)
 	npc.home_pos = npc.global_position
 	world.npcs.append(npc)
+	world.register_person(npc, parent_a, parent_b)
 	npc.start_working_immediately()
 	return npc
 
@@ -118,7 +129,7 @@ func _on_child_born_requested(parent_a: Node, parent_b: Node) -> void:
 	var pa := parent_a as Node3D
 	var pb := parent_b as Node3D
 	var mid_dir: Vector3 = ((pa.global_position + pb.global_position) * 0.5).normalized()
-	var child := _create_npc(c_name, parent_a.profession, spec["scene"], mid_dir, float(world.npcs.size() + 1))
+	var child := _create_npc(c_name, parent_a.profession, spec["scene"], mid_dir, float(world.npcs.size() + 1), parent_a, parent_b, true)
 	child.is_child = true
 	child.age_days = 0.0
 	child.home_pos = parent_a.home_pos

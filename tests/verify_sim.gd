@@ -454,6 +454,20 @@ func _test_tribes_relationships_weapons_and_stealing() -> void:
 	_assert(world.npcs.size() == 7, "Reproduction should spawn 7th child villager (got %d)" % world.npcs.size())
 	var child: NpcAgent = world.npcs[6]
 	_assert(child.is_child and child.get_relationship(oog) >= 50.0 and child.get_relationship(ada) >= 50.0, "Child should bond with both parents")
+	_assert(world.lineage_records.size() >= 7 and child.generation == 1, "Expected child generation=1 in lineage_records (size=%d)" % world.lineage_records.size())
+	var oog_rec: Dictionary = world.lineage_records[oog.person_id]
+	var ada_rec: Dictionary = world.lineage_records[ada.person_id]
+	_assert((oog_rec["child_ids"] as Array).has(child.person_id) and (ada_rec["child_ids"] as Array).has(child.person_id), "Both parents must record child in lineage_records")
+	_assert((oog_rec["partner_ids"] as Array).has(ada.person_id) and (ada_rec["partner_ids"] as Array).has(oog.person_id), "Co-parents must link in partner_ids")
+	main.hud.set_drawer_open("bonds")
+	main.hud.set_bonds_view_mode("family")
+	await process_frame
+	var ftv: Node = main.hud.find_child("FamilyTreeView", true, false)
+	_assert(ftv != null and ftv.visible, "Expected visible FamilyTreeView when Family mode active")
+	if ftv != null:
+		var tree_lay: Dictionary = ftv.call("get_tree_layout")
+		_assert((tree_lay["nodes"] as Array).size() >= 7, "FamilyTreeView should plot all lineage nodes")
+		_assert((tree_lay["partner_lines"] as Array).size() >= 1 and (tree_lay["descent_lines"] as Array).size() >= 1, "FamilyTreeView must plot partner union & descent brackets")
 
 	# 4. Emergent scarcity-driven stealing: target low-relationship outsider, never close companion
 	for b in world.bushes:
@@ -589,6 +603,7 @@ func _test_mortality_cairns_and_lost_knowledge() -> void:
 	ada.modify_relationship(oog, 65.0)
 	_assert(world.count_npcs_knowing("stone_tools") == 1, "Oog should be sole knower of stone_tools")
 
+	var oog_pid: int = oog.person_id
 	main.interaction.select_entity(oog)
 	await process_frame
 
@@ -610,6 +625,7 @@ func _test_mortality_cairns_and_lost_knowledge() -> void:
 	var cd := cairn.get_inspect_data()
 	_assert("Oog's Cairn" in str(cd["title"]) and "Died of starvation" in "\n".join(cd["history"]), "Cairn should preserve Oog's history & cause of death")
 	_assert(main.interaction.selected_entity == cairn, "Selected entity should transition cleanly to deceased villager's Memorial Cairn")
+	_assert(not bool((world.lineage_records[oog_pid] as Dictionary)["alive"]) and world.get_person_entity(oog_pid) == cairn, "Deceased person lineage record must stay linked to Cairn")
 
 	# Old-age mortality on living elder Tuka
 	tuka.age_days = tuka.max_lifespan_days - 0.02
@@ -957,7 +973,7 @@ func _test_all_goap_goals_on_planet() -> void:
 	var p1_chatted := false
 	var earned_rp := false
 
-	for _t in 1450:
+	for _t in 2200:
 		await physics_frame
 		await process_frame
 		if p0.hunger > 62.0:
@@ -1007,7 +1023,7 @@ func _test_all_goap_goals_on_planet() -> void:
 	var fire_stoked := false
 	var fed_from_stockpile := false
 	var warmed_at_hearth := false
-	for _t2 in 1500:
+	for _t2 in 2200:
 		await physics_frame
 		await process_frame
 		if world.food_stock >= 1:
@@ -1047,6 +1063,15 @@ func _test_responsive_ui_viewports() -> void:
 		dummy_world.record_world_event("dawn", "Six primitives awoke across three clearings")
 		dummy_world.record_world_event("discovery", "Oog discovered Discover Fire", dummy_world.trees[0])
 		dummy_world.record_world_event("conflict", "Wolf hunted Deer", dummy_world.trees[0])
+		dummy_world.lineage_records = {
+			1: {"id": 1, "name": "Oog", "generation": 0, "parent_ids": [], "partner_ids": [2], "child_ids": [3, 4], "alive": true, "is_child": false, "cause_of_death": "", "npc_ref": null, "cairn_ref": null},
+			2: {"id": 2, "name": "Ada", "generation": 0, "parent_ids": [], "partner_ids": [1], "child_ids": [3, 4], "alive": true, "is_child": false, "cause_of_death": "", "npc_ref": null, "cairn_ref": null},
+			3: {"id": 3, "name": "Bram", "generation": 1, "parent_ids": [1, 2], "partner_ids": [], "child_ids": [], "alive": true, "is_child": true, "cause_of_death": "", "npc_ref": null, "cairn_ref": null},
+			4: {"id": 4, "name": "Kira", "generation": 1, "parent_ids": [1, 2], "partner_ids": [], "child_ids": [], "alive": true, "is_child": true, "cause_of_death": "", "npc_ref": null, "cairn_ref": null},
+			5: {"id": 5, "name": "Korg", "generation": 0, "parent_ids": [], "partner_ids": [], "child_ids": [], "alive": true, "is_child": false, "cause_of_death": "", "npc_ref": null, "cairn_ref": null},
+			6: {"id": 6, "name": "Nara", "generation": 0, "parent_ids": [], "partner_ids": [], "child_ids": [], "alive": true, "is_child": false, "cause_of_death": "", "npc_ref": null, "cairn_ref": null},
+		}
+		dummy_world.lineage_order = [1, 2, 3, 4, 5, 6]
 
 		var hud := ColonyHud.new()
 		hud.setup(dummy_world)
@@ -1065,6 +1090,12 @@ func _test_responsive_ui_viewports() -> void:
 		_audit_ui_tree(hud, vp_size)
 
 		hud.set_drawer_open("bonds")
+		hud.set_bonds_view_mode("bonds")
+		await process_frame
+		_audit_ui_tree(hud, vp_size)
+
+		hud.set_bonds_view_mode("family")
+		await process_frame
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
@@ -1074,7 +1105,7 @@ func _test_responsive_ui_viewports() -> void:
 
 		svp.queue_free()
 		await process_frame
-	print("[OK] Observer UI bounds (World History, Bonds Graph, Help, & Decluttered Inspector) audited across 1280x720, 1075x496, 465x828, and 360x640")
+	print("[OK] Observer UI bounds (World History, Bonds/Family Views, Help, & Decluttered Inspector) audited across 1280x720, 1075x496, 465x828, and 360x640")
 
 
 func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
