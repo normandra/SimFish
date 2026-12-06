@@ -18,6 +18,7 @@ var moisture: float = 0.72
 var hydration: float = 84.0
 var hydration_state: int = HydrationState.THRIVING
 var biome_name: String = "Temperate Grass"
+var wither_timer: float = 0.0
 var claimed_by: Node = null
 
 var _berry_visuals: Array[Node3D] = []
@@ -125,6 +126,14 @@ func step_ecology(sim_dt: float, growth_mult: float, world: Node = null) -> void
 		if prev_h != HydrationState.WITHERED:
 			record_history("Withered from lack of water", world)
 	_apply_hydration_visual()
+
+	if hydration_state == HydrationState.WITHERED:
+		wither_timer += sim_dt
+	else:
+		wither_timer = 0.0
+	if (wither_timer >= 45.0 or age_days >= 95.0) and world != null and world.has_method("remove_dead_bush"):
+		world.remove_dead_bush(self)
+		return
 
 	var hyd_mult := 1.0 if hydration_state == HydrationState.THRIVING else (0.30 if hydration_state == HydrationState.PARCHED else 0.0)
 	if hyd_mult > 0.0 and berries_count < max_berries:

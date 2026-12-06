@@ -310,14 +310,14 @@ func _build_tech_panel(parent: Control) -> void:
 	vbox.add_child(tech_inset)
 
 	var rows_vbox := VBoxContainer.new()
-	rows_vbox.add_theme_constant_override("separation", 3)
+	rows_vbox.add_theme_constant_override("separation", 2)
 	tech_inset.add_child(rows_vbox)
 
 	for td in TechTree.TECH_DEFS:
 		var tid: String = td["id"]
 		var row := HBoxContainer.new()
 		row.name = "TechRow_%s" % tid
-		row.custom_minimum_size = Vector2(190, 20)
+		row.custom_minimum_size = Vector2(190, 18)
 		row.add_theme_constant_override("separation", 6)
 
 		var ico := TextureRect.new()

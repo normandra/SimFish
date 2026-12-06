@@ -47,6 +47,7 @@ func _ready() -> void:
 	_spawn_colonists()
 	world.villager_spawn_requested.connect(_on_villager_spawn_requested)
 	world.child_born_requested.connect(_on_child_born_requested)
+	world.npc_died.connect(_on_npc_died)
 
 	hud = ColonyHud.new()
 	hud.name = "ColonyHud"
@@ -168,6 +169,15 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _on_entity_selected(entity: Node) -> void:
 	hud.set_selected_entity(entity)
+
+
+func _on_npc_died(npc: Node, cairn: Node) -> void:
+	if interaction.selected_entity == npc:
+		interaction.select_entity(cairn as Node3D)
+		if rts_camera.is_following() and is_instance_valid(cairn):
+			rts_camera.set_follow_target(cairn as Node3D)
+	elif rts_camera.is_following():
+		rts_camera.set_follow_target(cairn as Node3D) if interaction.selected_entity == cairn else null
 
 
 func _on_speed_selected(scale_value: float) -> void:

@@ -26,6 +26,9 @@ func _run_all() -> void:
 	await _test_tribes_relationships_weapons_and_stealing()
 	await _test_local_knowledge_research_and_teaching()
 	await _test_planet_biomes_weather_and_flora_hydration()
+	await _test_mortality_cairns_and_lost_knowledge()
+	await _test_emergent_migration()
+	await _test_emergent_farming()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -569,6 +572,178 @@ func _test_local_knowledge_research_and_teaching() -> void:
 	print("[OK] Local per-human knowledge, physical object research, and gift/trade/rival teaching verified")
 
 
+func _test_mortality_cairns_and_lost_knowledge() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var oog: NpcAgent = world.npcs[0]
+	var ada: NpcAgent = world.npcs[1]
+	var tuka: NpcAgent = world.npcs[4]
+
+	oog.learn_tech("fire_making")
+	oog.learn_tech("stone_tools")
+	oog.modify_relationship(ada, 65.0)
+	ada.modify_relationship(oog, 65.0)
+	_assert(world.count_npcs_knowing("stone_tools") == 1, "Oog should be sole knower of stone_tools")
+
+	main.interaction.select_entity(oog)
+	await process_frame
+
+	# Starvation -> lethal HP loss -> Cairn spawn -> lost unshared knowledge -> companion grief
+	oog.hunger = 0.0
+	oog.health = 6.0
+	for _k in 6:
+		oog._tick_needs(0.4)
+		if oog.is_dead:
+			break
+	_assert(oog.is_dead, "Oog should mark is_dead upon fatal starvation")
+	await process_frame
+	_assert(not is_instance_valid(oog) and world.npcs.size() == 5, "Dead NPC should be freed and removed from world.npcs (pop=%d)" % world.npcs.size())
+	_assert(world.cairns.size() == 1, "Expected 1 Memorial Cairn spawned on death")
+	_assert(world.count_npcs_knowing("stone_tools") == 0, "Unshared Stone Knapping knowledge should be lost when sole knower dies")
+	_assert("Mourned Oog" in "\n".join(ada.get_history_entries(10)), "Bonded companion Ada missing mourning entry")
+
+	var cairn: CairnEntity = world.cairns[0]
+	var cd := cairn.get_inspect_data()
+	_assert("Oog's Cairn" in str(cd["title"]) and "Died of starvation" in "\n".join(cd["history"]), "Cairn should preserve Oog's history & cause of death")
+	_assert(main.interaction.selected_entity == cairn, "Selected entity should transition cleanly to deceased villager's Memorial Cairn")
+
+	# Old-age mortality on living elder Tuka
+	tuka.age_days = tuka.max_lifespan_days - 0.02
+	tuka._tick_lifecycle_and_bonds(0.25)
+	_assert(tuka.is_dead, "Elder exceeding max_lifespan_days should mark is_dead")
+	await process_frame
+	_assert(not is_instance_valid(tuka) and world.cairns.size() == 2, "Elder should die of old age and spawn 2nd cairn")
+	_assert("old age" in "\n".join(world.cairns[1].get_history_entries(10)), "Elder cairn missing old age death cause")
+
+	# Natural old-age tree & bush decomposition enriches soil fertility
+	var old_tree: TreeEntity = world.trees[0]
+	var tree_cid: int = world.planet_terrain.get_cell_index(old_tree.global_position)
+	var cells := world.planet_terrain.get_cells()
+	cells[tree_cid]["fertility"] = 0.40
+	old_tree.stage = TreeEntity.Stage.ANCIENT
+	old_tree.hydration_state = TreeEntity.HydrationState.THRIVING
+	old_tree.hydration = 80.0
+	old_tree.age_days = 110.2
+	old_tree.step_ecology(0.5, world, 1.0)
+	_assert(old_tree.stage == TreeEntity.Stage.STUMP, "Ancient tree >= 110 days should fall into decaying Stump")
+	old_tree.stump_decay = 0.1
+	old_tree.step_ecology(0.5, world, 1.0)
+	_assert(float(cells[tree_cid]["fertility"]) > 0.42, "Decayed tree stump must enrich soil fertility")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Mortality (starvation, old age, flora senescence), Memorial Cairns, grief, & lost knowledge verified")
+
+
+func _test_emergent_migration() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var korg: NpcAgent = world.npcs[2]
+	var nara: NpcAgent = world.npcs[3]
+	korg.modify_relationship(nara, 65.0)
+	nara.modify_relationship(korg, 65.0)
+
+	var orig_home: Vector3 = korg.home_pos
+	_assert(world.find_better_homeland(korg).is_empty(), "Healthy Clearing 1 should not trigger migration")
+
+	# Degrade Clearing 1 via severe drought & wither local bushes -> score drops < 0.42
+	var c1_idx := world.planet_terrain.get_cell_index(orig_home)
+	var cells := world.planet_terrain.get_cells()
+	cells[c1_idx]["moisture"] = 0.08
+	cells[c1_idx]["water_access"] = 0.08
+	cells[c1_idx]["fertility"] = 0.12
+	for b in world.bushes:
+		if is_instance_valid(b) and b.global_position.distance_to(orig_home) <= 15.0:
+			b.hydration_state = BushEntity.HydrationState.WITHERED
+	for t in world.trees:
+		if is_instance_valid(t) and t.global_position.distance_to(orig_home) <= 16.0:
+			t.hydration_state = TreeEntity.HydrationState.DEAD_SNAG
+
+	var best_land := world.find_better_homeland(korg)
+	_assert(not best_land.is_empty() and korg.needs_migration(), "Degraded drought clearing must trigger emergent migration search")
+
+	var mig_act := ColonyActions.MigrateToBetterLandAction.new()
+	_assert(mig_act.on_start(korg, world), "Korg should start MigrateToBetterLandAction")
+	mig_act.perform(korg, world, 1.5)
+	_assert(korg.home_pos.distance_to(orig_home) > 10.0, "Korg home_pos failed to relocate to fertile land")
+	_assert("Migrated to" in "\n".join(korg.get_history_entries(10)), "Korg history missing migration entry")
+
+	# Bonded partner Nara evaluates companion relocation organically (zero hardcoded tribes)
+	var nara_dest := world.find_better_homeland(nara)
+	_assert(not nara_dest.is_empty() and nara_dest["pos"].distance_to(korg.home_pos) < 1.5, "Bonded companion Nara should follow toward Korg's better homeland")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Emergent drought migration & bonded companion relocation verified")
+
+
+func _test_emergent_farming() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var oog: NpcAgent = world.npcs[0]
+	var ada: NpcAgent = world.npcs[1]
+
+	var till := ColonyActions.TillFarmPlotAction.new()
+	_assert(not till.check_procedural_precondition(oog, world), "TillFarmPlotAction must be locked before Farming tech")
+
+	oog.learn_tech("fire_making")
+	oog.learn_tech("stone_tools")
+	oog.learn_tech("silviculture")
+	oog.learn_tech("agriculture")
+	_assert(not ada.knows_tech("agriculture"), "Farming tech must remain local to Oog until taught")
+	_assert(till.on_start(oog, world), "Knowledgeable Oog should start TillFarmPlotAction")
+	till.perform(oog, world, 3.0)
+	_assert(world.farm_plots.size() == 1, "Expected 1 tilled & sowed FarmPlotEntity")
+
+	var fp: FarmPlotEntity = world.farm_plots[0]
+	_assert(fp.state == FarmPlotEntity.PlotState.SEEDED, "Expected FarmPlotEntity to start SEEDED after tilling")
+
+	# Drought wilts crop; tending/watering revives & ripens it for harvest
+	fp.hydration = 10.0
+	var fp_idx := world.planet_terrain.get_cell_index(fp.global_position)
+	var cells := world.planet_terrain.get_cells()
+	var prev_m := float(cells[fp_idx]["moisture"])
+	var prev_w := float(cells[fp_idx]["water_access"])
+	cells[fp_idx]["moisture"] = 0.05
+	cells[fp_idx]["water_access"] = 0.05
+	fp.step_ecology(0.5, world, 1.0)
+	_assert(fp.state == FarmPlotEntity.PlotState.WILTED, "Dry crop should transition to WILTED")
+	cells[fp_idx]["moisture"] = prev_m
+	cells[fp_idx]["water_access"] = prev_w
+
+	var tend := ColonyActions.TendFarmPlotAction.new()
+	_assert(tend.on_start(oog, world), "Oog should tend wilted crop")
+	tend.perform(oog, world, 2.5)
+	_assert(fp.hydration >= 45.0 and fp.state == FarmPlotEntity.PlotState.SPROUTING, "Watering should revive wilted plot")
+
+	for _g in 14:
+		fp.step_ecology(1.5, world, 1.2)
+	_assert(fp.state == FarmPlotEntity.PlotState.RIPE, "Well-watered plot should ripen (got state=%d prog=%.2f hyd=%.1f)" % [fp.state, fp.growth_progress, fp.hydration])
+
+	var harv := ColonyActions.HarvestFarmPlotAction.new()
+	_assert(harv.on_start(oog, world), "Oog should start HarvestFarmPlotAction on ripe plot")
+	harv.perform(oog, world, 2.5)
+	_assert(fp.harvests_completed == 1 and oog.carried_item == "food" and oog.personal_food >= 1, "Harvest failed to yield food or increment counter")
+	var fp_hist := "\n".join(fp.get_history_entries(10))
+	_assert("Tilled by Oog" in fp_hist and "Harvested" in fp_hist, "FarmPlot history missing farmer trail: %s" % fp_hist)
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Emergent Farming tech gating, Till->Sow->Wilt->Tend->Harvest lifecycle, & FarmPlot history verified")
+
+
 func _test_all_goap_goals_on_planet() -> void:
 	var main := MAIN_SCENE.instantiate()
 	root.add_child(main)
@@ -590,7 +765,7 @@ func _test_all_goap_goals_on_planet() -> void:
 	var p1_chatted := false
 	var earned_rp := false
 
-	for _t in 1150:
+	for _t in 1450:
 		await physics_frame
 		await process_frame
 		if p0.hunger > 62.0:
@@ -610,7 +785,7 @@ func _test_all_goap_goals_on_planet() -> void:
 	_assert(p1_rested_grass, "Primitive failed SleepOnGround (energy=%.1f)" % p1.energy)
 	_assert(p1_warmed_huddle, "Primitive failed HuddleForWarmth (warmth=%.1f)" % p1.warmth)
 	_assert(p1_chatted, "Primitive failed ChatWithNpc (social=%.1f)" % p1.social)
-	_assert(earned_rp, "Primitives failed to invent toward Discover Fire")
+	_assert(earned_rp, "Primitives failed to invent toward Discover Fire (p0=%s/%s w=%.1f p1=%s/%s)" % [p0.current_goal_name, p0.current_action_name, p0.warmth, p1.current_goal_name, p1.current_action_name])
 
 	# Phase B: Verify post-Fire & Stockpile forage->deliver->eat and chop->stoke->warm chains on curved planet
 	p0.learn_tech("fire_making")

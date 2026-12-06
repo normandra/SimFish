@@ -22,7 +22,11 @@ static func create_all() -> Array[GoapAction]:
 		StakeBuildingAction.new(),
 		BuildStructureAction.new(),
 		PlantSeedAction.new(),
+		TillFarmPlotAction.new(),
+		TendFarmPlotAction.new(),
+		HarvestFarmPlotAction.new(),
 		TeachKnowledgeAction.new(),
+		MigrateToBetterLandAction.new(),
 		WarmUpAtFireAction.new(),
 		HuddleForWarmthAction.new(),
 		SleepAtBedAction.new(),
@@ -99,12 +103,12 @@ class EatWildBerriesAction extends GoapAction:
 			return false
 		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
 		var has_local_pantry: bool = world.has_food_storage() and anchor.distance_to(world.pantry_pos) <= 12.0
-		return (not has_local_pantry) and world.has_nearby_bush(anchor, 10.5, npc)
+		return (not has_local_pantry) and world.has_nearby_bush(anchor, 13.5, npc)
 
 	func get_target_position(npc: Node, world: Node) -> Vector3:
 		if _bush_id == -1:
 			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
-			_bush_id = world.claim_nearest_bush_within(anchor, 10.5, npc)
+			_bush_id = world.claim_nearest_bush_within(anchor, 13.5, npc)
 		if _bush_id == -1:
 			return npc.global_position
 		return world.get_bush_pos(_bush_id)
@@ -114,7 +118,7 @@ class EatWildBerriesAction extends GoapAction:
 		_vfx_cd = 0.3
 		if _bush_id == -1:
 			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
-			_bush_id = world.claim_nearest_bush_within(anchor, 10.5, npc)
+			_bush_id = world.claim_nearest_bush_within(anchor, 13.5, npc)
 		return _bush_id != -1
 
 	func perform(npc: Node, world: Node, delta: float) -> int:
@@ -1489,11 +1493,15 @@ class StealResourceAction extends GoapAction:
 			thief.record_history("Stole food from %s" % victim.npc_name, world)
 			victim.record_history("Robbed of food by %s" % thief.npc_name, world)
 			VfxFactory.spawn_burst(world.get_vfx_root(), victim.global_position + up * 0.95, "chop")
+			if victim.has_method("take_damage"):
+				victim.take_damage(minf(34.0, thief_pwr * 10.0), "raid by %s" % thief.npc_name, thief)
 			return true
 		else:
 			thief.record_history("Repelled robbing %s" % victim.npc_name, world)
 			victim.record_history("Fended off %s's raid" % thief.npc_name, world)
 			VfxFactory.spawn_burst(world.get_vfx_root(), thief.global_position + up * 0.95, "land")
+			if thief.has_method("take_damage"):
+				thief.take_damage(minf(30.0, victim_pwr * 9.0), "defended by %s" % victim.npc_name, victim)
 			return false
 
 	func on_abort(_npc: Node, _world: Node) -> void:
@@ -1629,3 +1637,229 @@ class TeachKnowledgeAction extends GoapAction:
 
 	func get_active_anim() -> String:
 		return "interact-right" if _mode == "trade" else "emote-yes"
+
+
+class MigrateToBetterLandAction extends GoapAction:
+	var _dest_pos: Vector3 = Vector3.ZERO
+	var _dest_biome: String = "Temperate Grass"
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "migrate_land"
+		display_name = "Migrate Homeland"
+		cost = 2.5
+		interaction_range = 2.4
+		preconditions = {}
+		effects = {"has_good_homeland": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.is_child or not world.has_method("find_better_homeland"):
+			return false
+		return not world.find_better_homeland(npc).is_empty()
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _dest_pos == Vector3.ZERO:
+			var d: Dictionary = world.find_better_homeland(npc)
+			if not d.is_empty():
+				_dest_pos = d["pos"]
+				_dest_biome = str(d["biome"])
+		return _dest_pos if _dest_pos != Vector3.ZERO else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		if _dest_pos == Vector3.ZERO:
+			var d: Dictionary = world.find_better_homeland(npc)
+			if d.is_empty():
+				return false
+			_dest_pos = d["pos"]
+			_dest_biome = str(d["biome"])
+		return _dest_pos != Vector3.ZERO
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		if _elapsed >= 1.0:
+			npc.home_pos = _dest_pos
+			npc.social = minf(100.0, npc.social + 15.0)
+			npc.record_history("Migrated to %s clearing" % _dest_biome, world)
+			VfxFactory.spawn_burst(world.get_vfx_root(), _dest_pos + _dest_pos.normalized() * 0.9, "social")
+			_dest_pos = Vector3.ZERO
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_dest_pos = Vector3.ZERO
+
+	func get_active_anim() -> String:
+		return "emote-yes"
+
+
+class TillFarmPlotAction extends GoapAction:
+	var _plot_dir: Vector3 = Vector3.ZERO
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "till_farm"
+		display_name = "Till Farm Plot"
+		cost = 2.0
+		interaction_range = 1.85
+		preconditions = {}
+		effects = {"farmed_crop": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.is_child or not npc.knows_tech("agriculture"):
+			return false
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+		if world.count_farm_plots_near(anchor, 12.0) >= 2:
+			return false
+		return world.find_arable_plot_dir(anchor) != Vector3.ZERO
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _plot_dir == Vector3.ZERO:
+			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+			_plot_dir = world.find_arable_plot_dir(anchor)
+		return world.get_surface_point(_plot_dir) if _plot_dir != Vector3.ZERO else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.25
+		if _plot_dir == Vector3.ZERO:
+			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+			_plot_dir = world.find_arable_plot_dir(anchor)
+		return _plot_dir != Vector3.ZERO and npc.knows_tech("agriculture")
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.75
+			var pt: Vector3 = world.get_surface_point(_plot_dir)
+			VfxFactory.spawn_burst(world.get_vfx_root(), pt + pt.normalized() * 0.5, "chop")
+		if _elapsed >= 2.2 / maxf(1.0, float(npc.get_work_speed_mult())):
+			var fp: FarmPlotEntity = world.create_farm_plot(_plot_dir, npc.npc_name)
+			if fp != null:
+				fp.sow(npc.npc_name, world)
+				npc.record_history("Tilled & sowed Farm Plot #%d" % (fp.plot_id + 1), world)
+			_plot_dir = Vector3.ZERO
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_plot_dir = Vector3.ZERO
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class TendFarmPlotAction extends GoapAction:
+	var _plot: FarmPlotEntity = null
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "tend_farm"
+		display_name = "Tend & Water Crops"
+		cost = 1.6
+		interaction_range = 1.85
+		preconditions = {}
+		effects = {"farmed_crop": true}
+
+	func _pick_plot(npc: Node, world: Node) -> FarmPlotEntity:
+		if world == null or not world.has_method("find_farm_plot_for"):
+			return null
+		for fp in world.farm_plots:
+			if is_instance_valid(fp) and fp.needs_tending(npc) and npc.global_position.distance_to(fp.global_position) <= 14.0:
+				return fp
+		return null
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		return world != null and npc != null and not npc.is_child and npc.knows_tech("agriculture") and _pick_plot(npc, world) != null
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _plot == null or not is_instance_valid(_plot):
+			_plot = _pick_plot(npc, world)
+		return _plot.global_position if _plot != null else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_plot = _pick_plot(npc, world)
+		if _plot == null:
+			return false
+		_plot.claimed_by = npc
+		return true
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _plot == null or not is_instance_valid(_plot):
+			return Status.FAILED
+		_elapsed += delta
+		if _elapsed >= 1.8:
+			if _plot.state == FarmPlotEntity.PlotState.TILLED:
+				_plot.sow(npc.npc_name, world)
+				npc.record_history("Sowed Farm Plot #%d" % (_plot.plot_id + 1), world)
+			else:
+				_plot.tend_water(npc.npc_name, world)
+				npc.record_history("Watered Farm Plot #%d" % (_plot.plot_id + 1), world)
+			VfxFactory.spawn_burst(world.get_vfx_root(), _plot.global_position + _plot.global_position.normalized() * 0.55, "forage")
+			_plot = null
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(npc: Node, _world: Node) -> void:
+		if _plot != null and is_instance_valid(_plot) and _plot.claimed_by == npc:
+			_plot.claimed_by = null
+		_plot = null
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class HarvestFarmPlotAction extends GoapAction:
+	var _plot: FarmPlotEntity = null
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "harvest_farm"
+		display_name = "Harvest Crops"
+		cost = 1.4
+		interaction_range = 1.85
+		preconditions = {}
+		effects = {"farmed_crop": true, "has_food_item": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or not npc.knows_tech("agriculture") or not world.has_method("find_farm_plot_for"):
+			return false
+		return world.find_farm_plot_for(npc, [FarmPlotEntity.PlotState.RIPE], 14.0) != null
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _plot == null or not is_instance_valid(_plot):
+			_plot = world.find_farm_plot_for(npc, [FarmPlotEntity.PlotState.RIPE], 14.0)
+		return _plot.global_position if _plot != null else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_plot = world.find_farm_plot_for(npc, [FarmPlotEntity.PlotState.RIPE], 14.0)
+		if _plot == null:
+			return false
+		_plot.claimed_by = npc
+		return true
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _plot == null or not is_instance_valid(_plot) or _plot.state != FarmPlotEntity.PlotState.RIPE:
+			return Status.FAILED
+		_elapsed += delta
+		if _elapsed >= 2.0 / maxf(1.0, float(npc.get_work_speed_mult())):
+			var crop_yield: int = _plot.harvest(npc.npc_name, world)
+			npc.personal_food = mini(3, npc.personal_food + maxi(1, crop_yield - 1))
+			npc.set_carried_item("food")
+			VfxFactory.spawn_burst(world.get_vfx_root(), _plot.global_position + _plot.global_position.normalized() * 0.65, "forage")
+			npc.record_history("Harvested %d food from Farm Plot #%d" % [crop_yield, _plot.plot_id + 1], world)
+			_plot = null
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(npc: Node, _world: Node) -> void:
+		if _plot != null and is_instance_valid(_plot) and _plot.claimed_by == npc:
+			_plot.claimed_by = null
+		_plot = null
+
+	func get_active_anim() -> String:
+		return "interact-right"

@@ -1,6 +1,8 @@
 class_name NpcAgent
 extends CharacterBody3D
-## Spherical-planet GOAP villager with radial Jolt Physics body, jumping, professions, and drag-and-drop.
+## Spherical-planet GOAP villager with radial Jolt Physics body, health/mortality, local knowledge, and migration.
+
+signal died(npc: Node, cause: String)
 
 const SHADER_RING := preload("res://shaders/selection_ring.gdshader")
 const PROP_LOG := preload("res://assets/kenney/survival-kit/tree-log-small.glb")
@@ -28,7 +30,11 @@ var warmth: float = 80.0
 var social: float = 76.0
 var carried_item: String = "" # "", "wood", "food", "stone", "ore"
 
-# Emergent relationships, lifecycle, local knowledge, pockets, and weapons (zero hardcoded tribes)
+# Emergent relationships, lifecycle, mortality, local knowledge, pockets, and weapons (zero hardcoded tribes)
+var health: float = 100.0
+var is_dead: bool = false
+var max_lifespan_days: float = 84.0
+var grief_timer: float = 0.0
 var knowledge: TechTree = TechTree.new()
 var relationships: Dictionary = {} # instance_id: int -> affinity float [-100..100]
 var age_days: float = 16.0
@@ -91,6 +97,7 @@ func setup(p_name: String, p_profession: String, p_scene: PackedScene, p_world: 
 	energy = clampf(82.0 + cos(seed_offset * 2.1) * 10.0, 66.0, 94.0)
 	warmth = clampf(80.0 + sin(seed_offset * 2.9) * 10.0, 65.0, 92.0)
 	social = clampf(74.0 + cos(seed_offset * 1.3) * 12.0, 60.0, 90.0)
+	max_lifespan_days = 76.0 + fposmod(seed_offset * 3.7, 20.0)
 
 
 func start_working_immediately() -> void:
@@ -434,7 +441,7 @@ func get_inspect_data() -> Dictionary:
 		"stats": [
 			"Goal: %s" % current_goal_name,
 			"Doing: %s" % current_action_name,
-			"Weapon: %s (%.1f) | Food: %d%s" % [get_weapon_display_name(), get_combat_power(), personal_food, carry_txt],
+			"HP: %d%% | %s (%.1f) | Food: %d%s" % [int(round(health)), get_weapon_display_name(), get_combat_power(), personal_food, carry_txt],
 			"Knows: %s" % get_known_tech_summary(),
 			"Bonds: %s" % get_top_bonds_text(),
 		],
@@ -547,6 +554,8 @@ func end_drag(world: Node) -> void:
 # --- Simulation Step ---
 
 func step(delta: float, sim_scale: float) -> void:
+	if is_dead:
+		return
 	var base_sc := get_age_scale()
 	if _squash_t > 0.0:
 		_squash_t = maxf(0.0, _squash_t - delta * 4.5)
@@ -626,13 +635,59 @@ func _tick_needs(sim_dt: float) -> void:
 
 	social = maxf(0.0, social - 0.85 * sim_dt)
 
+	if hunger <= 0.0:
+		take_damage(4.5 * sim_dt, "starvation")
+		if is_dead:
+			return
+	if warmth <= 0.0:
+		take_damage(3.8 * sim_dt, "hypothermia")
+		if is_dead:
+			return
+	if hunger >= 45.0 and warmth >= 40.0 and energy >= 25.0 and health < 100.0:
+		health = minf(100.0, health + 1.8 * sim_dt)
+
+
+func take_damage(amount: float, cause: String, _attacker: Node = null) -> void:
+	if is_dead or amount <= 0.0:
+		return
+	health = maxf(0.0, health - amount)
+	if health <= 0.0:
+		die(cause)
+
+
+func die(cause: String = "old age") -> void:
+	if is_dead:
+		return
+	is_dead = true
+	_abort_current_plan()
+	current_goal_name = "Deceased"
+	current_action_name = cause
+	record_history("Died of %s (Age %.1f days)" % [cause, age_days], _world)
+	died.emit(self, cause)
+	if _world != null and _world.has_method("handle_npc_death"):
+		_world.handle_npc_death(self, cause)
+
+
+func needs_migration() -> bool:
+	if _world == null or is_child or is_dead:
+		return false
+	if not _world.has_method("find_better_homeland"):
+		return false
+	return not _world.find_better_homeland(self).is_empty()
+
 
 func _tick_lifecycle_and_bonds(sim_dt: float) -> void:
+	if is_dead:
+		return
+	grief_timer = maxf(0.0, grief_timer - sim_dt)
 	age_days += sim_dt * 0.25
 	if is_child and age_days >= 6.0:
 		is_child = false
 		apply_age_scale()
 		record_history("Came of age (Adult)", _world)
+	if age_days >= max_lifespan_days:
+		die("old age")
+		return
 	repro_cooldown = maxf(0.0, repro_cooldown - sim_dt)
 
 	if _world == null:
@@ -821,6 +876,8 @@ func _build_world_state() -> Dictionary:
 		"staked_building": false,
 		"built_progress": false,
 		"planted_seed": false,
+		"farmed_crop": false,
+		"has_good_homeland": not needs_migration(),
 		"worked_forge": false,
 		"worked_bakery": false,
 		"patrolled": false,
@@ -915,6 +972,16 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 
 	if not is_child and _world != null and not ColonyActions.TeachKnowledgeAction.find_student_opportunity(self, _world).is_empty():
 		goals.append(GoapGoal.new("teach_knowledge", "Teach / Trade Idea", {"shared_knowledge": true}, 39.0))
+
+	if needs_migration():
+		goals.append(GoapGoal.new("migrate", "Migrate to Better Land", {"has_good_homeland": true}, 43.0))
+
+	if not is_child and knows_tech("agriculture") and _world != null:
+		var anchor_f: Vector3 = home_pos if home_pos != Vector3.ZERO else global_position
+		var ripe_p: Variant = _world.find_farm_plot_for(self, [FarmPlotEntity.PlotState.RIPE], 14.0) if _world.has_method("find_farm_plot_for") else null
+		var farm_prio := 41.5 if ripe_p != null else 36.5
+		if _world.count_farm_plots_near(anchor_f, 12.0) < 2 or _world.find_farm_plot_for(self, [FarmPlotEntity.PlotState.TILLED, FarmPlotEntity.PlotState.SEEDED, FarmPlotEntity.PlotState.SPROUTING, FarmPlotEntity.PlotState.WILTED, FarmPlotEntity.PlotState.RIPE], 14.0) != null:
+			goals.append(GoapGoal.new("farm_crops", "Tend Farm Crops", {"farmed_crop": true}, farm_prio))
 
 	match profession:
 		"Primitive":

@@ -243,11 +243,25 @@ func step_ecology(sim_dt: float, world: Node, growth_mult: float) -> void:
 	var hyd_mult := 1.0
 	if hydration_state == HydrationState.PARCHED:
 		hyd_mult = 0.35
-	elif hydration_state == HydrationState.WITHERED or hydration_state == HydrationState.DEAD_SNAG:
+	elif hydration_state == HydrationState.WITHERED:
 		hyd_mult = 0.0
+	elif hydration_state == HydrationState.DEAD_SNAG:
+		stump_decay -= sim_dt
+		if stump_decay <= 0.0 and world != null and world.has_method("remove_decayed_tree"):
+			world.remove_decayed_tree(self)
+		return
 
 	var rate := sim_dt * soil_fertility * growth_mult * hyd_mult
 	age_days += sim_dt * 0.5
+	if stage == Stage.ANCIENT and age_days >= 110.0:
+		stage = Stage.STUMP
+		stage_progress = 0.0
+		stump_decay = 34.0
+		claimed_by = null
+		_rebuild_visual(world)
+		_sync_scale()
+		record_history("Fell of old age (110+ days)", world)
+		return
 	if hyd_mult <= 0.0:
 		_sync_scale()
 		return

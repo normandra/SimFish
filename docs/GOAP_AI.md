@@ -20,6 +20,7 @@ Simulation starts in **Dawn Era** (`Oog & Ada`, `Korg & Nara`, `Tuka & Luma` as 
 | `fire_making` | Discover Fire | Fire Age | `14` | None | `tree` (`TreeEntity`) | `Campfire Hearth` & firelight |
 | `stone_tools` | Stone Knapping | Stone Age | `18` | `fire_making` | `stone_mine` (`MineNode`) | Stone Mining (`1.05x` speed), `Stone Axe`, `Camp Stockpile`, `Primitive Shelter` |
 | `silviculture` | Seedcraft | Stone Age | `22` | `stone_tools` | `bush_or_tree` (`BushEntity` / `TreeEntity`) | `PlantSeedAction` + `+40%` tree/berry growth when researched |
+| `agriculture` | Farming | Stone Age | `24` | `silviculture` | `bush_or_tree` (`BushEntity` / `TreeEntity`) | Unlocks `TillFarmPlotAction`, `TendFarmPlotAction`, `HarvestFarmPlotAction` |
 | `timber_framing` | Timber Carpentry | Timber Age | `30` | `stone_tools` | `tree` (`TreeEntity`) | `Timber Cottage`s & new villagers |
 | `deep_mining` | Deep Mining | Timber Age | `32` | `stone_tools` | `ore_mine` (`MineNode`) | Copper & Iron Ore excavation + deep seam prospecting |
 | `hearth_baking` | Hearth Baking | Timber Age | `34` | `timber_framing` | `hearth_or_bush` (`Hearth` / `BushEntity`) | `Market Bakery` + `BakeAtMarketAction` |
@@ -45,7 +46,15 @@ Knowledge spreads organically from human to human instead of globally:
 - Drought transitions shift foliage colors toward parched amber/brown, slow or halt berry regrowth and seed dispersal (`0.35x` when `PARCHED`, `0.0x` when `WITHERED`), and log `"Parched by drought"` / `"Revived by rain"` / `"Dried up into dead snag"` in `InspectableEntity` History (`DEAD_SNAG` trees remain choppable for `1` dry wood log).
 - Seeds refuse germination in `Arid Desert` terrain (`Biome.ARID_DESERT` / `moisture < 0.25`), while berry bushes (`BushEntity`) similarly track `hydration`, `hydration_state`, and drought-paused fruiting.
 
-## Emergent Relationships, Reproduction, Weapons & Scarcity Stealing
+## Mortality, Emergent Migration & Agriculture
+
+- **Organic Mortality (`NpcAgent`, `CairnEntity`, Flora)**:
+  - Humans track `health` (`0..100`) and organic `max_lifespan_days`. Prolonged starvation (`hunger <= 0`), hypothermia (`warmth <= 0`), fatal combat raids, or elder old age kills a villager cleanly: dropping carried items/food via `PhysicsProps`, leaving an inspectable **Memorial Cairn (`CairnEntity`)** preserving their full `history`, triggering mourning on bonded companions (`rel >= 25`), and **permanently losing unshared local tech** from living memory until rediscovered.
+  - Ancient trees (`>= 110` days) fall into decaying stumps, and dead snags / prolonged-withered bushes decompose to enrich host cell `soil_fertility`.
+- **Emergent Human Migration (`MigrateToBetterLandAction`)**:
+  - `ColonyWorld.evaluate_habitability()` scores local water access, moisture, soil fertility, living flora, active farm plots, and rival threat (`rel <= -20`). Degraded drought clearings push villagers (`< 0.42`) to relocate `home_pos` across `AStar3D` toward healthier biomes, while closely bonded companions (`rel >= 35`) naturally follow toward the same new homeland.
+- **Emergent Farming (`FarmPlotEntity`)**:
+  - Farmers knowing `agriculture` till watered soil (`TillFarmPlotAction`), sow & irrigate crops (`TendFarmPlotAction`), and harvest `3` food (`HarvestFarmPlotAction`). Plots wilt below `18%` hydration without rain/watering and recover when tended or rained on.
 
 Tribal behavior is **never hardcoded** (there are no `tribe_id` or `faction_id` fields anywhere in the codebase); instead, it emerges naturally from spatial localization and base simulation rules:
 

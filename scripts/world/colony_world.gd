@@ -5,6 +5,7 @@ extends Node3D
 signal colony_stats_changed
 signal villager_spawn_requested(spawn_dir: Vector3, role: String)
 signal child_born_requested(parent_a: Node, parent_b: Node)
+signal npc_died(npc: Node, cairn: Node)
 
 const SHADER_FOLIAGE := preload("res://shaders/foliage_wind.gdshader")
 const SHADER_PROP := preload("res://shaders/stylized_prop.gdshader")
@@ -54,6 +55,7 @@ const FOOD_SCENES: Array[PackedScene] = [
 
 const MAX_FOOD_STOCK: int = 12
 const MAX_TREES: int = 64
+const MAX_FARM_PLOTS: int = 12
 const MAX_POPULATION: int = 14
 
 const BUILDING_DEFS: Array[Dictionary] = [
@@ -140,8 +142,10 @@ var ore_stock: int = 0
 var bed_slots: Array[Dictionary] = []
 var trees: Array[TreeEntity] = []
 var bushes: Array[BushEntity] = []
+var farm_plots: Array[FarmPlotEntity] = []
 var mine_nodes: Array[MineNode] = []
 var buildings: Array[BuildingEntity] = []
+var cairns: Array[CairnEntity] = []
 
 var _pantry_food_visuals: Array[Node3D] = []
 var _props_root: Node3D
@@ -150,6 +154,7 @@ var _cloud_ring: Node3D
 var _fire_logs_visual: Array[Node3D] = []
 
 var _next_tree_id: int = 0
+var _next_farm_id: int = 0
 
 
 func _ready() -> void:
@@ -274,9 +279,14 @@ func step(delta: float, sim_scale: float) -> void:
 		if is_instance_valid(t):
 			t.step_ecology(sim_dt, self, growth_mult)
 
-	for b in bushes:
+	var bush_snapshot := bushes.duplicate()
+	for b in bush_snapshot:
 		if is_instance_valid(b):
 			b.step_ecology(sim_dt, growth_mult, self)
+
+	for fp in farm_plots:
+		if is_instance_valid(fp):
+			fp.step_ecology(sim_dt, self, growth_mult)
 
 	for bld in buildings:
 		if is_instance_valid(bld) and bld.state == BuildingEntity.State.COMPLETED:
@@ -477,6 +487,23 @@ func queue_building(building_type: String, actor_name: String = "") -> BuildingE
 	var existing_cnt := count_buildings_of_type(building_type)
 	var plots: Array = bd["plots"]
 	var plot_dir: Vector3 = (plots[existing_cnt % plots.size()] as Vector3).normalized()
+	return _spawn_building_site(building_type, bd, existing_cnt, plot_dir, actor_name)
+
+
+func queue_building_at_camp(building_type: String, camp_pos: Vector3, actor_name: String = "") -> BuildingEntity:
+	if not can_queue_building(building_type):
+		return null
+	var bd := get_building_def(building_type)
+	var existing_cnt := count_buildings_of_type(building_type)
+	var center := camp_pos.normalized() if camp_pos.length_squared() > 0.01 else Vector3.UP
+	var b := get_surface_basis(center)
+	var angle := float(existing_cnt) * 1.45 + 0.5
+	var offset := (b.x * cos(angle) + b.z * sin(angle)) * (2.6 if building_type != "hearth" else 0.2)
+	var plot_dir := (get_surface_point(center) + offset).normalized()
+	return _spawn_building_site(building_type, bd, existing_cnt, plot_dir, actor_name)
+
+
+func _spawn_building_site(building_type: String, bd: Dictionary, existing_cnt: int, plot_dir: Vector3, actor_name: String) -> BuildingEntity:
 	var yaw := float(bd["yaw"])
 
 	var site := BuildingEntity.new()
@@ -901,9 +928,246 @@ func plant_seed_near_village() -> TreeEntity:
 
 
 func remove_decayed_tree(t: TreeEntity) -> void:
+	if is_instance_valid(t) and planet_terrain != null:
+		var cid: int = planet_terrain.get_cell_index(t.global_position)
+		var cells := planet_terrain.get_cells()
+		if cid >= 0 and cid < cells.size():
+			cells[cid]["fertility"] = minf(1.0, float(cells[cid].get("fertility", 0.5)) + 0.08)
 	trees.erase(t)
 	if is_instance_valid(t):
 		t.queue_free()
+
+
+func remove_dead_bush(b: BushEntity) -> void:
+	if is_instance_valid(b) and planet_terrain != null:
+		var cid: int = planet_terrain.get_cell_index(b.global_position)
+		var cells := planet_terrain.get_cells()
+		if cid >= 0 and cid < cells.size():
+			cells[cid]["fertility"] = minf(1.0, float(cells[cid].get("fertility", 0.5)) + 0.06)
+	bushes.erase(b)
+	if is_instance_valid(b):
+		b.queue_free()
+
+
+func handle_npc_death(npc: Node, cause: String = "old age") -> CairnEntity:
+	if npc == null:
+		return null
+	npcs.erase(npc)
+	# Release active claims held by deceased villager
+	for t in trees:
+		if is_instance_valid(t) and t.claimed_by == npc:
+			t.claimed_by = null
+	for b in bushes:
+		if is_instance_valid(b) and b.claimed_by == npc:
+			b.claimed_by = null
+	for mn in mine_nodes:
+		if is_instance_valid(mn) and mn.claimed_by == npc:
+			mn.claimed_by = null
+	for fp in farm_plots:
+		if is_instance_valid(fp) and fp.claimed_by == npc:
+			fp.claimed_by = null
+
+	var dead_pos: Vector3 = npc.global_position
+	var dead_dir := dead_pos.normalized() if dead_pos.length_squared() > 0.01 else Vector3.UP
+	if _props_root != null:
+		if npc.carried_item == "wood":
+			PhysicsProps.spawn_dropped_log(_props_root, dead_pos)
+		elif npc.carried_item == "food" or npc.personal_food > 0:
+			PhysicsProps.spawn_dropped_food(_props_root, dead_pos)
+		elif npc.carried_item == "stone" or npc.carried_item == "ore":
+			PhysicsProps.spawn_dropped_mineral(_props_root, dead_pos, npc.carried_item)
+
+	var cairn := CairnEntity.new()
+	cairn.name = "Cairn_%s_%d" % [npc.npc_name, cairns.size()]
+	_props_root.add_child(cairn)
+	_place_on_planet(cairn, dead_dir, float(cairns.size() * 37))
+	cairn.setup_cairn(npc, cause, self)
+	cairns.append(cairn)
+
+	VfxFactory.spawn_burst(get_vfx_root(), dead_pos + dead_dir * 0.75, "chop")
+
+	# Companion & kin grief (zero hardcoded tribes)
+	for other in npcs:
+		if is_instance_valid(other) and not other.is_dead:
+			var rel: float = other.get_relationship(npc)
+			if rel >= 25.0:
+				other.grief_timer = 18.0
+				other.social = maxf(8.0, other.social - 16.0)
+				other.record_history("Mourned %s (%s)" % [npc.npc_name, cause], self)
+
+	npc_died.emit(npc, cairn)
+	colony_stats_changed.emit()
+	npc.queue_free()
+	return cairn
+
+
+func evaluate_habitability(pos: Vector3, actor: Node = null) -> float:
+	if planet_terrain == null:
+		return 0.5
+	var d := pos.normalized() if pos.length_squared() > 0.01 else Vector3.UP
+	var ci := planet_terrain.get_cell_info(d)
+	if bool(ci["is_water"]) or bool(ci["blocked"]):
+		return -1.0
+	var w_acc := float(ci.get("water_access", 0.4))
+	var moist := float(ci.get("moisture", 0.5))
+	var fert := float(ci.get("fertility", 0.5))
+	var r2 := 13.5 * 13.5
+	var thriving_bushes := 0
+	for b in bushes:
+		if is_instance_valid(b) and b.hydration_state != BushEntity.HydrationState.WITHERED and pos.distance_squared_to(b.global_position) <= r2:
+			thriving_bushes += 1
+	var living_trees := 0
+	for t in trees:
+		if is_instance_valid(t) and t.stage != TreeEntity.Stage.STUMP and t.hydration_state != TreeEntity.HydrationState.DEAD_SNAG and pos.distance_squared_to(t.global_position) <= 15.0 * 15.0:
+			living_trees += 1
+	var active_farms := count_farm_plots_near(pos, 13.5)
+	var hostile_rivals := 0
+	if actor != null and is_instance_valid(actor) and actor.has_method("get_relationship"):
+		for other in npcs:
+			if other != actor and is_instance_valid(other) and not other.is_dead and pos.distance_squared_to(other.global_position) <= 12.5 * 12.5:
+				if actor.get_relationship(other) <= -20.0:
+					hostile_rivals += 1
+	var score := w_acc * 0.28 + moist * 0.26 + fert * 0.16
+	score += clampf(float(thriving_bushes) / 3.0, 0.0, 1.0) * 0.22
+	score += clampf(float(living_trees) / 4.0, 0.0, 1.0) * 0.10
+	score += clampf(float(active_farms) / 2.0, 0.0, 1.0) * 0.18
+	score -= clampf(float(hostile_rivals) * 0.16, 0.0, 0.45)
+	return score
+
+
+func find_better_homeland(actor: Node) -> Dictionary:
+	if planet_terrain == null or actor == null or not is_instance_valid(actor):
+		return {}
+	var cur_home: Vector3 = actor.home_pos if actor.home_pos != Vector3.ZERO else actor.global_position
+	var cur_score := evaluate_habitability(cur_home, actor)
+
+	# 1. Social cohesion: follow a bonded companion (>= +35 trust) who already moved to better land
+	for other in npcs:
+		if other == actor or not is_instance_valid(other) or other.is_dead:
+			continue
+		if actor.get_relationship(other) >= 35.0 and other.home_pos != Vector3.ZERO:
+			var dist_homes := cur_home.distance_to(other.home_pos)
+			if dist_homes > 10.0:
+				var companion_score := evaluate_habitability(other.home_pos, actor)
+				if companion_score >= maxf(0.46, cur_score + 0.20):
+					if not find_path(actor.global_position, other.home_pos).is_empty():
+						return {
+							"pos": other.home_pos,
+							"biome": get_biome_at(other.home_pos),
+							"score": companion_score,
+						}
+
+	if cur_score >= 0.42:
+		return {}
+
+	var best_pos := Vector3.ZERO
+	var best_biome := "Temperate Grass"
+	var best_score := cur_score + 0.26
+	var cells := planet_terrain.get_cells()
+	for i in range(0, cells.size(), 9):
+		var c: Dictionary = cells[i]
+		if bool(c["is_water"]) or bool(c["blocked"]):
+			continue
+		if int(c.get("biome", 0)) == PlanetTerrain.Biome.ARID_DESERT:
+			continue
+		var pt: Vector3 = (c["dir"] as Vector3) * float(c["radius"])
+		if pt.distance_to(cur_home) < 10.0:
+			continue
+		var sc := evaluate_habitability(pt, actor)
+		if sc > best_score and not find_path(actor.global_position, pt).is_empty():
+			best_score = sc
+			best_pos = pt
+			best_biome = planet_terrain.get_biome_name(int(c.get("biome", 0)))
+
+	if best_pos == Vector3.ZERO:
+		return {}
+	return {"pos": best_pos, "biome": best_biome, "score": best_score}
+
+
+# --- Farming & Agriculture Plots ---
+
+func count_farm_plots_near(pos: Vector3, radius: float = 12.0) -> int:
+	var n := 0
+	var r2 := radius * radius
+	for fp in farm_plots:
+		if is_instance_valid(fp) and fp.global_position.distance_squared_to(pos) <= r2:
+			n += 1
+	return n
+
+
+func find_arable_plot_dir(near_pos: Vector3) -> Vector3:
+	if planet_terrain == null or farm_plots.size() >= MAX_FARM_PLOTS:
+		return Vector3.ZERO
+	var center := near_pos.normalized() if near_pos.length_squared() > 0.01 else Vector3.UP
+	var b := get_surface_basis(center)
+	var base_pt := get_surface_point(center)
+	var best_dir := Vector3.ZERO
+	var best_score := -1.0
+	for attempt in 16:
+		var ang := float(attempt) * TAU / 16.0
+		var dist := 3.2 + float(attempt % 3) * 1.4
+		var cand_dir := (base_pt + (b.x * cos(ang) + b.z * sin(ang)) * dist).normalized()
+		var ci := planet_terrain.get_cell_info(cand_dir)
+		if bool(ci["is_water"]) or bool(ci["blocked"]):
+			continue
+		if int(ci.get("biome", 0)) == PlanetTerrain.Biome.ARID_DESERT:
+			continue
+		var surf_pt := get_surface_point(cand_dir)
+		var blocked_prop := false
+		for fp in farm_plots:
+			if is_instance_valid(fp) and fp.global_position.distance_to(surf_pt) < 2.2:
+				blocked_prop = true
+				break
+		if not blocked_prop:
+			for bld in buildings:
+				if is_instance_valid(bld) and bld.global_position.distance_to(surf_pt) < 2.5:
+					blocked_prop = true
+					break
+		if not blocked_prop:
+			for t in trees:
+				if is_instance_valid(t) and t.global_position.distance_to(surf_pt) < 1.9:
+					blocked_prop = true
+					break
+		if blocked_prop:
+			continue
+		var sc := float(ci.get("moisture", 0.5)) * 0.55 + float(ci.get("fertility", 0.5)) * 0.45
+		if sc > best_score:
+			best_score = sc
+			best_dir = cand_dir
+	return best_dir
+
+
+func create_farm_plot(dir: Vector3, actor_name: String = "") -> FarmPlotEntity:
+	if farm_plots.size() >= MAX_FARM_PLOTS:
+		return null
+	var fp := FarmPlotEntity.new()
+	fp.name = "FarmPlot_%d" % _next_farm_id
+	_props_root.add_child(fp)
+	_place_on_planet(fp, dir.normalized(), float(_next_farm_id * 30))
+	fp.setup_plot(_next_farm_id, self, actor_name)
+	_next_farm_id += 1
+	farm_plots.append(fp)
+	colony_stats_changed.emit()
+	return fp
+
+
+func find_farm_plot_for(npc: Node, states: Array, max_dist: float = 14.0) -> FarmPlotEntity:
+	if npc == null or not is_instance_valid(npc):
+		return null
+	var best: FarmPlotEntity = null
+	var best_d2 := max_dist * max_dist
+	for fp in farm_plots:
+		if not is_instance_valid(fp):
+			continue
+		if not states.has(fp.state):
+			continue
+		if fp.claimed_by != null and is_instance_valid(fp.claimed_by) and fp.claimed_by != npc:
+			continue
+		var d2: float = (npc as Node3D).global_position.distance_squared_to(fp.global_position)
+		if d2 <= best_d2:
+			best_d2 = d2
+			best = fp
+	return best
 
 
 # --- Geological Mines ---

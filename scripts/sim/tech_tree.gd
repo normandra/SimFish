@@ -34,6 +34,15 @@ const TECH_DEFS: Array[Dictionary] = [
 		"desc": "Study seeds to replant trees & boost growth +40%",
 	},
 	{
+		"id": "agriculture",
+		"name": "Farming",
+		"era": "Stone Age",
+		"cost": 24.0,
+		"prereqs": ["silviculture"],
+		"study_object": "bush_or_tree",
+		"desc": "Till watered soil to sow, tend & harvest crops",
+	},
+	{
 		"id": "timber_framing",
 		"name": "Timber Carpentry",
 		"era": "Timber Age",
