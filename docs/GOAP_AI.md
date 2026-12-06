@@ -11,19 +11,26 @@ Colonists think and act autonomously using a **Goal-Oriented Action Planning (GO
 | `warmth` | `-1.10 / s` | `1.45x` | `HuddleForWarmthAction` (`+10.5/s`) -> `WarmUpAtFireAction` (`+16.5/s`) + passive Hearth aura |
 | `social` | `-0.85 / s` | `1.0x` | `ChatWithNpcAction` (`+15.0/s`, `+10.0/s` partner) |
 
-## Dawn-Era-to-Iron-Age Tech Tree (`scripts/sim/tech_tree.gd`)
+## Per-Human Local Knowledge Tree & Object Research (`scripts/sim/tech_tree.gd`)
 
-Simulation starts in **Dawn Era** (`Oog` & `Ada` as `Primitive`s with zero tools, zero fire, zero buildings, and `0.70x` bare-hands speed) immediately experimenting to invent **Discover Fire**:
+Simulation starts in **Dawn Era** (`Oog & Ada`, `Korg & Nara`, `Tuka & Luma` as `Primitive`s with zero tools, zero fire, zero buildings, and `0.70x` bare-hands speed). **Every villager maintains an independent `knowledge: TechTree`** — unlocking a technology on one person never shares it automatically across the planet. Instead, each villager experiments with **physical world objects** matching `study_object` via `ResearchTechAction` (`Study Object`), logging study discoveries on both the villager's and the studied object's History:
 
-| ID | Technology | Era | Cost (RP) | Prereqs | Unlocks / Bonus |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `fire_making` | Discover Fire | Fire Age | `14` | None | Unlocks `Campfire Hearth` & firelight |
-| `stone_tools` | Stone Knapping | Stone Age | `18` | `fire_making` | Stone Mining (`1.05x` speed), `Camp Stockpile`, `Primitive Shelter` |
-| `silviculture` | Seedcraft | Stone Age | `22` | `stone_tools` | `PlantSeedAction` + `+40%` tree/berry growth |
-| `timber_framing` | Timber Carpentry | Timber Age | `30` | `stone_tools` | `Timber Cottage`s & new villagers |
-| `deep_mining` | Deep Mining | Timber Age | `32` | `stone_tools` | Copper & Iron Ore excavation + deep seam prospecting |
-| `hearth_baking` | Hearth Baking | Timber Age | `34` | `timber_framing` | `Market Bakery` + `BakeAtMarketAction` |
-| `metallurgy` | Iron Smelting | Iron Age | `45` | `deep_mining`, `timber_framing` | `Village Forge` + `1.45x` iron tool speed |
+| ID | Technology | Era | Cost (RP) | Prereqs | Study Object | Unlocks / Bonus |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `fire_making` | Discover Fire | Fire Age | `14` | None | `tree` (`TreeEntity`) | `Campfire Hearth` & firelight |
+| `stone_tools` | Stone Knapping | Stone Age | `18` | `fire_making` | `stone_mine` (`MineNode`) | Stone Mining (`1.05x` speed), `Stone Axe`, `Camp Stockpile`, `Primitive Shelter` |
+| `silviculture` | Seedcraft | Stone Age | `22` | `stone_tools` | `bush_or_tree` (`BushEntity` / `TreeEntity`) | `PlantSeedAction` + `+40%` tree/berry growth when researched |
+| `timber_framing` | Timber Carpentry | Timber Age | `30` | `stone_tools` | `tree` (`TreeEntity`) | `Timber Cottage`s & new villagers |
+| `deep_mining` | Deep Mining | Timber Age | `32` | `stone_tools` | `ore_mine` (`MineNode`) | Copper & Iron Ore excavation + deep seam prospecting |
+| `hearth_baking` | Hearth Baking | Timber Age | `34` | `timber_framing` | `hearth_or_bush` (`Hearth` / `BushEntity`) | `Market Bakery` + `BakeAtMarketAction` |
+| `metallurgy` | Iron Smelting | Iron Age | `45` | `deep_mining`, `timber_framing` | `ore_mine` (`MineNode`) | `Village Forge`, `Iron Axe` & `1.45x` iron tool speed |
+
+## Emergent Knowledge Teaching & Trade (`TeachKnowledgeAction`)
+
+Knowledge spreads organically from human to human instead of globally:
+- **Friend Gift (`rel >= 28.0`)**: Knowledgeable adults walk up and teach an unknown prerequisite-met tech to a bonded friend for free, building mutual trust (`+12` / `+15`) and recording `"Taught ... (gift)"` / `"Learned ... (gift)"` in both histories.
+- **Food-for-Knowledge Trade (`-25.0 <= rel < 28.0`)**: Neutral neighbors or distant acquaintances with `personal_food >= 1` barter `1` pocket food in exchange for a lesson (`+14` mutual trust), allowing peaceful cross-group diffusion when hunger/scarcity makes knowledge valuable.
+- **Rival Refusal (`rel < -25.0`)**: Villagers never share or trade discoveries with bitter rivals.
 
 ## Geological Digging & Mining (`scripts/world/mine_node.gd`)
 
@@ -58,6 +65,5 @@ Tribal behavior is **never hardcoded** (there are no `tribe_id` or `faction_id` 
 
 ## Autonomous NPC Construction & Population Growth
 
-- Constructing buildings is **100% NPC-initiated** (players are pure observers with no Build menu). Once prerequisites are researched, adult camp villagers plan `Plan Construction` (`StakeBuildingAction`) to walk to the next plot and stake a construction site (`hearth`, `stockpile`, `tent_shelter`, `cottage`, `bakery`, `forge`), then gather materials and hammer it to completion (`BuildStructureAction`).
+- Constructing buildings is **100% NPC-initiated** (players are pure observers with no Build menu). Once an individual adult villager personally knows a building's prerequisite technology, they plan `Plan Construction` (`StakeBuildingAction`) to walk to the next plot and stake a construction site (`hearth`, `stockpile`, `tent_shelter`, `cottage`, `bakery`, `forge`), then gather materials and hammer it to completion (`BuildStructureAction`).
 - Completing `Primitive Shelter`s and `Timber Cottage`s adds camp bedrolls and recruits additional specialists alongside organic family reproduction (capped at `ColonyWorld.MAX_POPULATION = 14`).
-- Queue buildings via **Build** (`Campfire Hearth`, `Camp Stockpile`, `Primitive Shelter`, `Timber Cottage`, `Market Bakery`, `Village Forge`) or let villagers auto-stake milestones as techs unlock.

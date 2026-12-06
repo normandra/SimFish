@@ -192,11 +192,8 @@ func get_inspect_data() -> Dictionary:
 				stats.append("Food: %d | Wood: %d" % [_world_ref.food_stock, _world_ref.wood_stock])
 				stats.append("Stone: %d | Ore: %d" % [_world_ref.stone_stock, _world_ref.ore_stock])
 		"research_stone":
-			if _world_ref != null and _world_ref.tech_tree != null:
-				var tt: TechTree = _world_ref.tech_tree
-				bars.append({"label": "Tech", "value": tt.get_active_progress_ratio() * 100.0, "color": "blue"})
-				stats.append("Era: %s" % tt.get_era_name())
-				stats.append("Active: %s" % (tt.get_tech_def(tt.active_tech_id).get("name", "All Complete") if not tt.active_tech_id.is_empty() else "All Researched"))
+			if _world_ref != null:
+				stats.append("Highest Era: %s" % _world_ref.get_highest_era_name())
 		"cottage":
 			stats.append("Timber dwelling with warm beds")
 			stats.append("Lanterns illuminate at night")

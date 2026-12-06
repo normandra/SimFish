@@ -12,7 +12,8 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Fire Age",
 		"cost": 14.0,
 		"prereqs": [],
-		"desc": "Unlocks Campfire Hearth & firelight",
+		"study_object": "tree",
+		"desc": "Experiment with dry wood to spark Campfire Hearth",
 	},
 	{
 		"id": "stone_tools",
@@ -20,7 +21,8 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Stone Age",
 		"cost": 18.0,
 		"prereqs": ["fire_making"],
-		"desc": "Unlocks Stone Mining, Stockpile & Shelters",
+		"study_object": "stone_mine",
+		"desc": "Knap stone outcrops for Mining, Stockpile & Shelters",
 	},
 	{
 		"id": "silviculture",
@@ -28,7 +30,8 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Stone Age",
 		"cost": 22.0,
 		"prereqs": ["stone_tools"],
-		"desc": "Villagers plant seeds & +40% tree growth",
+		"study_object": "bush_or_tree",
+		"desc": "Study seeds to replant trees & boost growth +40%",
 	},
 	{
 		"id": "timber_framing",
@@ -36,7 +39,8 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Timber Age",
 		"cost": 30.0,
 		"prereqs": ["stone_tools"],
-		"desc": "Unlocks Timber Cottages & new villagers",
+		"study_object": "tree",
+		"desc": "Study timber joinery for Cottages",
 	},
 	{
 		"id": "deep_mining",
@@ -44,7 +48,8 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Timber Age",
 		"cost": 32.0,
 		"prereqs": ["stone_tools"],
-		"desc": "Unlocks Copper & Iron Ore excavation",
+		"study_object": "ore_mine",
+		"desc": "Prospect ore veins for Copper & Iron excavation",
 	},
 	{
 		"id": "hearth_baking",
@@ -52,7 +57,8 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Timber Age",
 		"cost": 34.0,
 		"prereqs": ["timber_framing"],
-		"desc": "Unlocks Market Bakery & bread baking",
+		"study_object": "hearth_or_bush",
+		"desc": "Combine fire & food to unlock Market Bakery",
 	},
 	{
 		"id": "metallurgy",
@@ -60,7 +66,8 @@ const TECH_DEFS: Array[Dictionary] = [
 		"era": "Iron Age",
 		"cost": 45.0,
 		"prereqs": ["deep_mining", "timber_framing"],
-		"desc": "Unlocks Village Forge & iron tools",
+		"study_object": "ore_mine",
+		"desc": "Smelt metal ore for Village Forge & iron tools",
 	},
 ]
 

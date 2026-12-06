@@ -604,31 +604,35 @@ func _refresh_world_bar() -> void:
 
 
 func _refresh_tech_panel() -> void:
-	if _world == null or _world.tech_tree == null:
+	if _world == null:
 		return
-	var tt := _world.tech_tree
-	_era_label.text = tt.get_era_name()
-	_active_tech_bar.value = tt.get_active_progress_ratio() * 100.0
+	_era_label.text = _world.get_highest_era_name()
+	var pop: int = _world.npcs.size()
+	var known_types := 0
 	var dark_ink := Color(0.24, 0.17, 0.11)
-	for entry in tt.get_all_techs():
+	for entry in TechTree.TECH_DEFS:
 		var tid: String = entry["id"]
 		if not _tech_rows.has(tid):
 			continue
 		var row_data: Dictionary = _tech_rows[tid]
 		var ico: TextureRect = row_data["icon"]
 		var lbl: Label = row_data["label"]
-		var pct := int(round(float(entry["progress"]) / float(entry["cost"]) * 100.0))
-		if bool(entry["unlocked"]):
+		var knowers: int = _world.count_npcs_knowing(tid)
+		if knowers > 0:
+			known_types += 1
+		var best_prog: float = _world.get_highest_progress_for(tid)
+		var pct := int(round(best_prog / float(entry["cost"]) * 100.0))
+		if pop > 0 and knowers >= pop:
 			ico.texture = ICON_CHECK
 			ico.modulate = Color(0.25, 0.65, 0.25)
-			lbl.text = "%s (Done)" % entry["name"]
+			lbl.text = "%s (%d/%d)" % [entry["name"], knowers, pop]
 			lbl.add_theme_color_override("font_color", Color(0.18, 0.45, 0.20))
-		elif bool(entry["active"]):
+		elif knowers > 0:
 			ico.texture = ICON_STAR
 			ico.modulate = Color(0.95, 0.72, 0.12)
-			lbl.text = "%s (%d%%)" % [entry["name"], pct]
+			lbl.text = "%s (%d/%d)" % [entry["name"], knowers, pop]
 			lbl.add_theme_color_override("font_color", Color(0.16, 0.10, 0.05))
-		elif bool(entry["available"]):
+		elif best_prog > 0.0:
 			ico.texture = ICON_BOOK
 			ico.modulate = Color(0.32, 0.24, 0.16)
 			lbl.text = "%s (%d%%)" % [entry["name"], pct]
@@ -636,8 +640,9 @@ func _refresh_tech_panel() -> void:
 		else:
 			ico.texture = ICON_LOCK
 			ico.modulate = Color(0.36, 0.28, 0.20)
-			lbl.text = "%s (Locked)" % entry["name"]
+			lbl.text = "%s (0/%d)" % [entry["name"], pop]
 			lbl.add_theme_color_override("font_color", Color(0.28, 0.21, 0.15))
+	_active_tech_bar.value = (float(known_types) / float(maxi(1, TechTree.TECH_DEFS.size()))) * 100.0
 
 
 func _icon_for_key(k: String) -> Texture2D:

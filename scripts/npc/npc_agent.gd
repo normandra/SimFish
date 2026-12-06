@@ -28,7 +28,8 @@ var warmth: float = 80.0
 var social: float = 76.0
 var carried_item: String = "" # "", "wood", "food", "stone", "ore"
 
-# Emergent relationships, lifecycle, pockets, and weapons (zero hardcoded tribes)
+# Emergent relationships, lifecycle, local knowledge, pockets, and weapons (zero hardcoded tribes)
+var knowledge: TechTree = TechTree.new()
 var relationships: Dictionary = {} # instance_id: int -> affinity float [-100..100]
 var age_days: float = 16.0
 var is_child: bool = false
@@ -304,12 +305,49 @@ func get_top_bonds_text() -> String:
 	return ", ".join(parts)
 
 
+func knows_tech(tech_id: String) -> bool:
+	return knowledge.is_unlocked(tech_id)
+
+
+func learn_tech(tech_id: String, reason: String = "") -> bool:
+	if knowledge.is_unlocked(tech_id):
+		return false
+	knowledge.unlock_tech(tech_id)
+	if not reason.is_empty():
+		record_history(reason, _world)
+	return knowledge.is_unlocked(tech_id)
+
+
+func get_work_speed_mult() -> float:
+	return knowledge.get_work_speed_mult()
+
+
+func get_known_tech_summary() -> String:
+	var names := PackedStringArray()
+	for td in TechTree.TECH_DEFS:
+		var tid: String = td["id"]
+		if knowledge.is_unlocked(tid):
+			names.append(str(td["name"]))
+	if names.is_empty():
+		return "None (Primitive)"
+	return ", ".join(names)
+
+
+func get_teachable_tech_for(student: Node) -> String:
+	if student == null or not is_instance_valid(student):
+		return ""
+	for td in TechTree.TECH_DEFS:
+		var tid: String = td["id"]
+		if knowledge.is_unlocked(tid) and not student.knows_tech(tid) and student.knowledge.can_research(tid):
+			return tid
+	return ""
+
+
 func get_desired_weapon_kind() -> String:
-	if _world != null and _world.tech_tree != null:
-		if _world.tech_tree.is_unlocked("metallurgy"):
-			return "iron_axe"
-		if _world.tech_tree.is_unlocked("stone_tools"):
-			return "stone_axe"
+	if knows_tech("metallurgy"):
+		return "iron_axe"
+	if knows_tech("stone_tools"):
+		return "stone_axe"
 	return "wood_club"
 
 
@@ -375,17 +413,17 @@ func get_history_entries(limit: int = 20) -> PackedStringArray:
 
 
 func get_inspect_data() -> Dictionary:
-	var carry_txt := "None"
+	var carry_txt := ""
 	match carried_item:
-		"wood": carry_txt = "Firewood / Timber"
-		"food": carry_txt = "Berries"
-		"stone": carry_txt = "Stone Block"
-		"ore": carry_txt = "Metal Ore"
+		"wood": carry_txt = " | Timber"
+		"food": carry_txt = " | Berries"
+		"stone": carry_txt = " | Stone"
+		"ore": carry_txt = " | Ore"
 	var stage_txt := "Child" if is_child else "Adult"
 	return {
 		"kind": "npc",
 		"title": npc_name,
-		"subtitle": "%s (%s)" % [profession, stage_txt],
+		"subtitle": "%s (%s • %s)" % [profession, stage_txt, knowledge.get_era_name()],
 		"icon_key": "colonist",
 		"bars": [
 			{"label": "Food", "value": hunger, "color": "green"},
@@ -396,8 +434,8 @@ func get_inspect_data() -> Dictionary:
 		"stats": [
 			"Goal: %s" % current_goal_name,
 			"Doing: %s" % current_action_name,
-			"Weapon: %s (Pwr %.1f)" % [get_weapon_display_name(), get_combat_power()],
-			"Pockets: %d food | Carry: %s" % [personal_food, carry_txt],
+			"Weapon: %s (%.1f) | Food: %d%s" % [get_weapon_display_name(), get_combat_power(), personal_food, carry_txt],
+			"Knows: %s" % get_known_tech_summary(),
 			"Bonds: %s" % get_top_bonds_text(),
 		],
 		"history": get_history_entries(20),
@@ -771,6 +809,7 @@ func _build_world_state() -> Dictionary:
 		"has_best_weapon": is_child or weapon_kind == get_desired_weapon_kind(),
 		"reproduced": false,
 		"shared_food": false,
+		"shared_knowledge": false,
 		"researched_tech": false,
 		"staked_building": false,
 		"built_progress": false,
@@ -864,18 +903,21 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			goals.append(GoapGoal.new("gather_wood_build", "Gather Timber", {"wood_stocked": true}, b_prio + 2.0))
 		else:
 			goals.append(GoapGoal.new("mine_build_mat", "Mine Stone / Ore", {"mineral_stocked": true}, b_prio + 2.0))
-	elif site == null and not is_child and is_local_to_camp and _world != null and not _world.pick_next_npc_building_type().is_empty():
+	elif site == null and not is_child and is_local_to_camp and _world != null and not _world.pick_next_npc_building_type(self).is_empty():
 		goals.append(GoapGoal.new("plan_building", "Plan Construction", {"staked_building": true}, 45.0))
+
+	if not is_child and _world != null and not ColonyActions.TeachKnowledgeAction.find_student_opportunity(self, _world).is_empty():
+		goals.append(GoapGoal.new("teach_knowledge", "Teach / Trade Idea", {"shared_knowledge": true}, 39.0))
 
 	match profession:
 		"Primitive":
-			if _world != null and not _world.tech_tree.active_tech_id.is_empty():
-				goals.append(GoapGoal.new("research_tech", "Invent / Research", {"researched_tech": true}, 40.0))
-			if _world != null and is_local_to_camp and _world.tech_tree.is_unlocked("fire_making"):
+			if not knowledge.active_tech_id.is_empty():
+				goals.append(GoapGoal.new("research_tech", "Study & Experiment", {"researched_tech": true}, 40.0))
+			if _world != null and is_local_to_camp and knows_tech("fire_making"):
 				goals.append(GoapGoal.new("gather_wood", "Gather Timber", {"wood_stocked": true}, 32.0))
 		"Woodcutter", "Lumberjack":
 			goals.append(GoapGoal.new("gather_wood", "Logging (Forest)", {"wood_stocked": true}, 37.0))
-			if _world != null and _world.tech_tree.is_unlocked("silviculture") and _world.count_living_trees() < 12:
+			if _world != null and knows_tech("silviculture") and _world.count_living_trees() < 12:
 				goals.append(GoapGoal.new("plant_tree", "Replant Forest", {"planted_seed": true}, 38.5))
 			goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, 33.0))
 		"Gatherer", "Forager":
@@ -890,7 +932,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			if _world != null and _world.is_building_completed("forge"):
 				var fp := 40.0 + (45.0 if _context_boost_goal == "forge_tools" else 0.0)
 				goals.append(GoapGoal.new("forge_tools", "Smithing (Forge)", {"worked_forge": true}, fp))
-			goals.append(GoapGoal.new("research_tech", "Study Technology", {"researched_tech": true}, 38.0))
+			goals.append(GoapGoal.new("research_tech", "Study Object", {"researched_tech": true}, 38.0))
 		"Baker":
 			if _world != null and _world.is_building_completed("bakery"):
 				goals.append(GoapGoal.new("bake_bread", "Baking (Market)", {"worked_bakery": true}, 39.0))
@@ -899,9 +941,9 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			goals.append(GoapGoal.new("stoke_fire", "Tend Hearth", {"fire_stocked": true}, 35.0))
 			goals.append(GoapGoal.new("research_tech", "Ponder Craft", {"researched_tech": true}, 33.0))
 
-	if _world != null and not _world.tech_tree.active_tech_id.is_empty():
+	if not knowledge.active_tech_id.is_empty():
 		var rp := 24.0 + (60.0 if _context_boost_goal == "research" else 0.0)
-		goals.append(GoapGoal.new("research_tech", "Research Tech", {"researched_tech": true}, rp))
+		goals.append(GoapGoal.new("research_tech", "Study Object", {"researched_tech": true}, rp))
 
 	if _context_boost_goal == "mine":
 		goals.append(GoapGoal.new("mine_vein", "Mine Resource", {"mineral_stocked": true}, 84.0))

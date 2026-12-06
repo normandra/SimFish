@@ -179,7 +179,7 @@ func _gui_input(event: InputEvent) -> void:
 			hovered_npc = hit
 			queue_redraw()
 			if hit != null:
-				hover_summary_changed.emit("%s (%s): %s" % [hit.npc_name, hit.get_weapon_display_name(), hit.get_top_bonds_text()])
+				hover_summary_changed.emit("%s (%s, %d tech): %s" % [hit.npc_name, hit.get_weapon_display_name(), hit.knowledge.unlocked.size(), hit.get_top_bonds_text()])
 			else:
 				hover_summary_changed.emit("Green: Bond | Red: Rival | Click: Inspect")
 

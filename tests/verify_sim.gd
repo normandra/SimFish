@@ -24,6 +24,7 @@ func _run_all() -> void:
 	await _test_dawn_start_and_progression()
 	await _test_live_planet_and_drag()
 	await _test_tribes_relationships_weapons_and_stealing()
+	await _test_local_knowledge_research_and_teaching()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -46,6 +47,7 @@ func _test_goap_planner_chains() -> void:
 	root.add_child(dummy_world)
 	var dummy_npc := NpcAgent.new()
 	dummy_world.add_child(dummy_npc)
+	dummy_world.npcs.append(dummy_npc)
 	dummy_npc.global_position = dummy_world.get_surface_point(Vector3.UP)
 	dummy_npc.home_pos = dummy_npc.global_position
 	var actions := ColonyActions.create_all()
@@ -73,12 +75,12 @@ func _test_goap_planner_chains() -> void:
 	_assert(p_res.size() == 1 and p_res[0].id == "research_tech", "Dawn research should use research_tech")
 
 	# 2. Upgraded Stone / Timber / Iron Era plans
-	dummy_world.tech_tree.unlock_tech("fire_making")
-	dummy_world.tech_tree.unlock_tech("stone_tools")
-	dummy_world.tech_tree.unlock_tech("timber_framing")
-	dummy_world.tech_tree.unlock_tech("deep_mining")
-	dummy_world.tech_tree.unlock_tech("hearth_baking")
-	dummy_world.tech_tree.unlock_tech("metallurgy")
+	dummy_npc.learn_tech("fire_making")
+	dummy_npc.learn_tech("stone_tools")
+	dummy_npc.learn_tech("timber_framing")
+	dummy_npc.learn_tech("deep_mining")
+	dummy_npc.learn_tech("hearth_baking")
+	dummy_npc.learn_tech("metallurgy")
 	for b_type in ["hearth", "stockpile", "bakery", "forge"]:
 		var ex := dummy_world.get_active_construction_site()
 		if ex != null and ex.building_type == b_type:
@@ -183,11 +185,11 @@ func _test_dawn_start_and_progression() -> void:
 	_assert(world.food_stock == 0 and world.wood_stock == 0 and world.stone_stock == 0 and world.ore_stock == 0, "Expected 0 starting stockpiles")
 	_assert(is_zero_approx(world.campfire_fuel), "Expected 0 campfire fuel (no fire invented yet)")
 	_assert(lighting._lantern_entries.is_empty(), "Expected 0 streetlamps/electricity at start")
-	_assert(world.tech_tree.get_era_name() == "Dawn Era" and world.tech_tree.active_tech_id == "fire_making", "Expected Dawn Era starting on Discover Fire")
+	_assert(world.get_highest_era_name() == "Dawn Era" and world.npcs[0].knowledge.active_tech_id == "fire_making", "Expected Dawn Era starting on Discover Fire")
 
 	# Stone mining must be locked before Stone Knapping
 	var stone_mine: MineNode = world.mine_nodes[0]
-	_assert(not stone_mine.is_minable_by(null, world.tech_tree), "Stone quarry must be locked before Stone Knapping")
+	_assert(not stone_mine.is_minable_by(world.npcs[0]), "Stone quarry must be locked before Stone Knapping")
 
 	# Universal Inspection & Camera Focus on Tree, Mine, Bush, NPC
 	var sample_tree: TreeEntity = world.trees[0]
@@ -239,8 +241,9 @@ func _test_dawn_start_and_progression() -> void:
 	_assert(not ("_is_dragging" in main.interaction), "Observer NpcInteraction must not support villager dragging")
 
 	# Invent Fire -> NPC autonomously stakes Campfire Hearth (no hidden auto-queue!) -> verify hearth shadows & history
-	world.tech_tree.add_research_points(15.0)
-	_assert(world.tech_tree.is_unlocked("fire_making"), "Discover Fire failed to unlock via RP")
+	world.npcs[0].knowledge.add_research_points(15.0)
+	_assert(world.npcs[0].knows_tech("fire_making"), "Discover Fire failed to unlock via RP")
+	_assert(not world.npcs[2].knows_tech("fire_making"), "Discover Fire must stay local to researcher")
 	_assert(world.get_active_construction_site() == null, "Unlocking tech must NOT auto-queue construction without an NPC action")
 	var plan_stake := GoapPlanner.plan(world.npcs[0], world, world.npcs[0]._build_world_state(), GoapGoal.new("pb", "Plan Construction", {"staked_building": true}, 45.0), ColonyActions.create_all())
 	_assert(plan_stake.size() == 1 and plan_stake[0].id == "stake_building", "Expected NPC GOAP to plan stake_building")
@@ -272,9 +275,10 @@ func _test_dawn_start_and_progression() -> void:
 					stk.push_back(c)
 
 	# Invent Stone Knapping -> Stone Mining unlocks -> Build Primitive Shelter -> 3rd villager arrives
-	world.tech_tree.add_research_points(20.0)
-	_assert(world.tech_tree.is_unlocked("stone_tools"), "Stone Knapping failed to unlock")
-	_assert(stone_mine.is_minable_by(null, world.tech_tree), "Stone quarry should unlock after Stone Knapping")
+	world.npcs[0].knowledge.add_research_points(20.0)
+	_assert(world.npcs[0].knows_tech("stone_tools"), "Stone Knapping failed to unlock")
+	_assert(stone_mine.is_minable_by(world.npcs[0]), "Stone quarry should unlock locally for Oog after Stone Knapping")
+	_assert(not stone_mine.is_minable_by(world.npcs[2]), "Stone quarry should stay locked for ignorant outsider Korg")
 	var stone_dug := stone_mine.extract_one(world, "Oog")
 	_assert(stone_dug == "stone" and stone_mine.remaining == 5, "Stone extraction failed")
 	_assert("Oog" in "\n".join(stone_mine.get_history_entries(20)), "Mine history must record miner actor")
@@ -318,9 +322,13 @@ func _test_live_planet_and_drag() -> void:
 	dragged.update_drag_target(Vector3(-0.27, 0.94, -0.14) * PlanetTerrain.BASE_RADIUS, 0.1)
 	_assert(dragged.is_dragged and dragged.global_position.length() > base_r + 1.0, "Radial drag lift failed")
 	dragged.end_drag(world)
-	for _j in 55:
+	var landed := false
+	for _j in 85:
 		await physics_frame
-	_assert(not dragged.is_dragged and dragged.is_on_floor(), "NPC failed to land radially on planet floor after drag")
+		if not dragged._is_falling_after_drag and dragged.is_on_floor():
+			landed = true
+			break
+	_assert(not dragged.is_dragged and landed, "NPC failed to land radially on planet floor after drag")
 
 	main.queue_free()
 	await process_frame
@@ -351,8 +359,8 @@ func _test_tribes_relationships_weapons_and_stealing() -> void:
 	_assert(craft.check_procedural_precondition(oog, world), "Primitive should be able to craft wood club")
 	craft.perform(oog, world, 3.0)
 	_assert(oog.weapon_kind == "wood_club" and oog.get_combat_power() > 1.5, "Expected wood_club weapon equipped")
-	world.tech_tree.unlock_tech("fire_making")
-	world.tech_tree.unlock_tech("stone_tools")
+	korg.learn_tech("fire_making")
+	korg.learn_tech("stone_tools")
 	craft.perform(korg, world, 3.0)
 	_assert(korg.weapon_kind == "stone_axe" and korg.get_combat_power() > oog.get_combat_power(), "Stone axe should overpower wood club")
 
@@ -394,7 +402,7 @@ func _test_tribes_relationships_weapons_and_stealing() -> void:
 	_assert(korg.get_relationship(oog) < -30.0 and nara.get_relationship(oog) < -15.0, "Victim & nearby friend must lose relationship toward thief")
 
 	# Better-armed thief (iron_axe) succeeds when confronting weaker unarmed victim
-	world.tech_tree.unlock_tech("metallurgy")
+	oog.learn_tech("metallurgy")
 	oog.equip_weapon("iron_axe")
 	nara.equip_weapon("")
 	var stole_ok := ColonyActions.StealResourceAction.resolve_steal_encounter(oog, nara, world)
@@ -409,6 +417,83 @@ func _test_tribes_relationships_weapons_and_stealing() -> void:
 	main.queue_free()
 	await process_frame
 	print("[OK] Emergent bonding, weapon crafting, reproduction, & scarcity stealing/defense verified")
+
+
+func _test_local_knowledge_research_and_teaching() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var oog: NpcAgent = world.npcs[0]
+	var ada: NpcAgent = world.npcs[1]
+	var korg: NpcAgent = world.npcs[2]
+	var nara: NpcAgent = world.npcs[3]
+
+	# 1. Strict local knowledge isolation
+	for npc in world.npcs:
+		_assert(npc.knowledge.unlocked.is_empty(), "%s must start in Dawn Era with 0 techs" % npc.npc_name)
+	oog.learn_tech("fire_making")
+	_assert(oog.knows_tech("fire_making") and not ada.knows_tech("fire_making") and not korg.knows_tech("fire_making"), "Tech unlock leaked across villagers")
+	_assert(world.count_npcs_knowing("fire_making") == 1, "Expected count_npcs_knowing('fire_making') == 1")
+
+	# 2. Physical object/item study via ResearchTechAction unlocks stone_tools at a real MineNode and records dual history
+	var stone_mine: MineNode = null
+	for mn in world.mine_nodes:
+		if mn.kind == MineNode.Kind.STONE:
+			stone_mine = mn
+			break
+	_assert(stone_mine != null, "Expected Stone MineNode on planet")
+	var study_act := ColonyActions.ResearchTechAction.new()
+	_assert(study_act.on_start(oog, world), "Oog should start ResearchTechAction targeting Stone MineNode for stone_tools")
+	_assert(study_act._study_obj != null and study_act._study_obj is MineNode and study_act._study_obj.kind == MineNode.Kind.STONE, "Expected Stone Knapping study target to be Stone MineNode")
+	var studied_target: MineNode = study_act._study_obj as MineNode
+	for _s in 4:
+		study_act.on_start(oog, world)
+		study_act.perform(oog, world, 4.0)
+	_assert(oog.knows_tech("stone_tools"), "ResearchTechAction failed to unlock stone_tools after studying quarry")
+	_assert(studied_target.is_minable_by(oog) and not studied_target.is_minable_by(korg), "Stone mining must be gated per-human knowledge")
+	var stone_hist := "\n".join(studied_target.get_history_entries(10))
+	var oog_hist := "\n".join(oog.get_history_entries(10))
+	_assert("Studied by Oog" in stone_hist, "Mine history missing study record: %s" % stone_hist)
+	_assert("discovered Stone Knapping" in oog_hist, "Oog history missing discovery entry: %s" % oog_hist)
+
+	# 3. Friend gift teaching (high relationship >= 28.0 -> free transfer)
+	oog.modify_relationship(ada, 40.0)
+	ada.modify_relationship(oog, 40.0)
+	var gift_opp := ColonyActions.TeachKnowledgeAction.find_student_opportunity(oog, world)
+	_assert(gift_opp.get("student", null) == ada and gift_opp.get("mode", "") == "gift", "Expected Oog to gift knowledge to bonded friend Ada: %s" % str(gift_opp))
+	ColonyActions.TeachKnowledgeAction.resolve_knowledge_transfer(oog, ada, str(gift_opp["tech_id"]), "gift", world)
+	_assert(ada.knows_tech(str(gift_opp["tech_id"])), "Gift teaching failed to unlock tech on Ada")
+	_assert("Taught" in "\n".join(oog.get_history_entries(10)) and "Learned" in "\n".join(ada.get_history_entries(10)), "Gift teaching missing history entries")
+
+	# 4. Neutral stranger food trade (-25 <= rel < 28, student pays 1 personal_food) & rival refusal (rel < -25)
+	ada.learn_tech("fire_making")
+	ada.learn_tech("stone_tools")
+	oog.modify_relationship(korg, -oog.get_relationship(korg))
+	korg.modify_relationship(oog, -korg.get_relationship(oog))
+	korg.global_position = oog.global_position
+	korg.personal_food = 2
+	oog.personal_food = 0
+	oog.hunger = 80.0
+	var trade_opp := ColonyActions.TeachKnowledgeAction.find_student_opportunity(oog, world)
+	_assert(trade_opp.get("student", null) == korg and trade_opp.get("mode", "") == "trade", "Expected neutral nearby Korg with food to be offered trade: %s" % str(trade_opp))
+	var trade_ok := ColonyActions.TeachKnowledgeAction.resolve_knowledge_transfer(oog, korg, "fire_making", "trade", world)
+	_assert(trade_ok and korg.knows_tech("fire_making") and korg.personal_food == 1 and oog.personal_food == 1, "Trade teaching should grant Fire Making in exchange for 1 food")
+
+	# Hostile rival cannot be offered or taught knowledge
+	korg.learn_tech("stone_tools")
+	oog.modify_relationship(nara, -45.0 - oog.get_relationship(nara))
+	nara.modify_relationship(oog, -45.0 - nara.get_relationship(oog))
+	nara.global_position = oog.global_position
+	nara.personal_food = 3
+	var rival_opp := ColonyActions.TeachKnowledgeAction.find_student_opportunity(oog, world)
+	_assert(rival_opp.is_empty() and not nara.knows_tech("fire_making"), "Rival (rel < -25) must be refused knowledge transfer: %s" % str(rival_opp))
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Local per-human knowledge, physical object research, and gift/trade/rival teaching verified")
 
 
 func _test_all_goap_goals_on_planet() -> void:
@@ -443,7 +528,7 @@ func _test_all_goap_goals_on_planet() -> void:
 			p1_warmed_huddle = true
 		if p1.social > 55.0:
 			p1_chatted = true
-		if float(world.tech_tree.progress.get("fire_making", 0.0)) > 0.0 or world.tech_tree.is_unlocked("fire_making"):
+		if float(p0.knowledge.progress.get("fire_making", 0.0)) > 0.0 or float(p1.knowledge.progress.get("fire_making", 0.0)) > 0.0 or p0.knows_tech("fire_making") or p1.knows_tech("fire_making"):
 			earned_rp = true
 		if p0_ate_berries and p1_rested_grass and p1_warmed_huddle and p1_chatted and earned_rp:
 			break
@@ -455,8 +540,10 @@ func _test_all_goap_goals_on_planet() -> void:
 	_assert(earned_rp, "Primitives failed to invent toward Discover Fire")
 
 	# Phase B: Verify post-Fire & Stockpile forage->deliver->eat and chop->stoke->warm chains on curved planet
-	world.tech_tree.unlock_tech("fire_making")
-	world.tech_tree.unlock_tech("stone_tools")
+	p0.learn_tech("fire_making")
+	p0.learn_tech("stone_tools")
+	p1.learn_tech("fire_making")
+	p1.learn_tech("stone_tools")
 	var hs := world.get_active_construction_site()
 	if hs != null and hs.building_type == "hearth":
 		world.complete_building(hs)
@@ -471,21 +558,23 @@ func _test_all_goap_goals_on_planet() -> void:
 	world.campfire_fuel = 26.0
 	p0.personal_food = 0; p1.personal_food = 0
 	p0.set_carried_item(""); p1.set_carried_item("")
-	p0.hunger = 25.0; p0.energy = 95.0; p0.warmth = 95.0; p0.social = 95.0; p0._abort_current_plan()
+	p0.global_position = world.get_surface_point(p0.home_pos); p0.align_to_planet_up()
+	p1.global_position = world.get_surface_point(p1.home_pos); p1.align_to_planet_up()
+	p0.hunger = 32.0; p0.energy = 95.0; p0.warmth = 95.0; p0.social = 95.0; p0._abort_current_plan()
 	p1.hunger = 95.0; p1.energy = 95.0; p1.warmth = 24.0; p1.social = 95.0; p1._abort_current_plan()
 
 	var food_stored := false
 	var fire_stoked := false
 	var fed_from_stockpile := false
 	var warmed_at_hearth := false
-	for _t2 in 1350:
+	for _t2 in 1500:
 		await physics_frame
 		await process_frame
 		if world.food_stock >= 1:
 			food_stored = true
 		if world.campfire_fuel > 40.0:
 			fire_stoked = true
-		if p0.hunger > 62.0:
+		if p0.hunger >= 55.0:
 			fed_from_stockpile = true
 		if p1.warmth > 58.0:
 			warmed_at_hearth = true

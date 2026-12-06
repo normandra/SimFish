@@ -248,7 +248,7 @@ func step(delta: float, sim_scale: float) -> void:
 		campfire_fuel = maxf(0.0, campfire_fuel - 0.50 * sim_dt)
 		_sync_campfire_logs()
 
-	var growth_mult := tech_tree.get_growth_mult()
+	var growth_mult := 1.40 if any_npc_knows("silviculture") else 1.0
 	var tree_snapshot := trees.duplicate()
 	for t in tree_snapshot:
 		if is_instance_valid(t):
@@ -333,21 +333,109 @@ func get_active_construction_site() -> BuildingEntity:
 	return null
 
 
-func can_queue_building(building_type: String) -> bool:
+func count_npcs_knowing(tech_id: String) -> int:
+	var n := 0
+	for npc in npcs:
+		if is_instance_valid(npc) and npc.has_method("knows_tech") and npc.knows_tech(tech_id):
+			n += 1
+	return n
+
+
+func any_npc_knows(tech_id: String) -> bool:
+	return count_npcs_knowing(tech_id) > 0
+
+
+func get_highest_era_name() -> String:
+	var best_rank := 0
+	var best_era := "Dawn Era"
+	var ranks := {"Dawn Era": 0, "Fire Age": 1, "Stone Age": 2, "Timber Age": 3, "Iron Age": 4}
+	for npc in npcs:
+		if is_instance_valid(npc) and npc.get("knowledge") != null:
+			var era: String = npc.knowledge.get_era_name()
+			var r: int = int(ranks.get(era, 0))
+			if r > best_rank:
+				best_rank = r
+				best_era = era
+	return best_era
+
+
+func get_highest_progress_for(tech_id: String) -> float:
+	var best := 0.0
+	for npc in npcs:
+		if is_instance_valid(npc) and npc.get("knowledge") != null:
+			best = maxf(best, float(npc.knowledge.progress.get(tech_id, 0.0)))
+	return best
+
+
+func find_study_object_for(npc: Node, study_kind: String) -> Node3D:
+	if npc == null or not is_instance_valid(npc):
+		return null
+	var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+	var best: Node3D = null
+	var best_d := INF
+
+	if study_kind == "tree" or study_kind == "bush_or_tree":
+		for t in trees:
+			if is_instance_valid(t) and t.stage != TreeEntity.Stage.STUMP:
+				var d := anchor.distance_squared_to(t.global_position)
+				if d < best_d:
+					best_d = d
+					best = t
+	if study_kind == "bush_or_tree" or study_kind == "hearth_or_bush":
+		for b in bushes:
+			if is_instance_valid(b):
+				var d := anchor.distance_squared_to(b.global_position)
+				if d < best_d:
+					best_d = d
+					best = b
+	if study_kind == "hearth_or_bush":
+		for bld in buildings:
+			if is_instance_valid(bld) and bld.building_type == "hearth" and bld.state == BuildingEntity.State.COMPLETED:
+				var d := anchor.distance_squared_to(bld.global_position)
+				if d < best_d:
+					best_d = d
+					best = bld
+	if study_kind == "stone_mine" or study_kind == "ore_mine":
+		for mn in mine_nodes:
+			if not is_instance_valid(mn) or mn.remaining <= 0:
+				continue
+			if study_kind == "stone_mine" and mn.kind != MineNode.Kind.STONE:
+				continue
+			if study_kind == "ore_mine" and mn.kind == MineNode.Kind.STONE:
+				continue
+			var d := anchor.distance_squared_to(mn.global_position)
+			if d < best_d:
+				best_d = d
+				best = mn
+		if best == null:
+			for mn in mine_nodes:
+				if is_instance_valid(mn) and mn.remaining > 0:
+					var d := anchor.distance_squared_to(mn.global_position)
+					if d < best_d:
+						best_d = d
+						best = mn
+	return best
+
+
+func can_queue_building(building_type: String, actor: Node = null) -> bool:
 	var bd := get_building_def(building_type)
 	if bd.is_empty():
 		return false
 	var req: String = bd["req_tech"]
-	if not req.is_empty() and not tech_tree.is_unlocked(req):
-		return false
+	if not req.is_empty():
+		if actor != null and is_instance_valid(actor) and actor.has_method("knows_tech"):
+			if not actor.knows_tech(req):
+				return false
+		elif not any_npc_knows(req) and not tech_tree.is_unlocked(req):
+			return false
 	return count_buildings_of_type(building_type) < int(bd["max_count"])
 
 
-func pick_next_npc_building_type() -> String:
+func pick_next_npc_building_type(actor: Node = null) -> String:
 	if get_active_construction_site() != null:
 		return ""
 	for b_type in ["hearth", "stockpile", "tent_shelter", "cottage", "bakery", "forge"]:
-		if can_queue_building(b_type):
+		if can_queue_building(b_type, actor):
 			return b_type
 	return ""
 
@@ -1270,7 +1358,8 @@ func complete_mine_dig(mine_id: int, npc: Node) -> String:
 	if mn == null:
 		return "stone"
 	var actor: String = npc.npc_name if npc != null and is_instance_valid(npc) else ""
-	return mn.extract_one(self, actor)
+	var knows_deep := npc != null and is_instance_valid(npc) and npc.has_method("knows_tech") and bool(npc.knows_tech("deep_mining"))
+	return mn.extract_one(self, actor, knows_deep)
 
 
 func release_mine(mine_id: int, npc: Node) -> void:

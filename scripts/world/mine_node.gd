@@ -117,11 +117,18 @@ func _sync_visuals() -> void:
 			_chunks[i].visible = remaining > 0 and ratio > thresh
 
 
-func is_minable_by(npc: Node, tech_tree: TechTree) -> bool:
+func is_minable_by(npc: Node, fallback_tt: TechTree = null) -> bool:
 	if remaining <= 0:
 		return false
-	if not required_tech.is_empty() and tech_tree != null and not tech_tree.is_unlocked(required_tech):
-		return false
+	if not required_tech.is_empty():
+		if npc != null and is_instance_valid(npc) and npc.has_method("knows_tech"):
+			if not npc.knows_tech(required_tech):
+				return false
+		elif fallback_tt != null:
+			if not fallback_tt.is_unlocked(required_tech):
+				return false
+		else:
+			return false
 	return claimed_by == null or not is_instance_valid(claimed_by) or claimed_by == npc
 
 
@@ -129,7 +136,7 @@ func get_item_kind() -> String:
 	return "stone" if kind == Kind.STONE else "ore"
 
 
-func extract_one(world: Node, actor_name: String = "") -> String:
+func extract_one(world: Node, actor_name: String = "", actor_knows_deep: bool = false) -> String:
 	var item_kind := get_item_kind()
 	remaining = maxi(0, remaining - 1)
 	times_mined += 1
@@ -144,8 +151,11 @@ func extract_one(world: Node, actor_name: String = "") -> String:
 		VfxFactory.spawn_burst(world.get_vfx_root(), global_position + up * 0.55, "chop" if item_kind == "stone" else "stoke")
 		PhysicsProps.spawn_dropped_mineral(world.get_props_root(), global_position, item_kind)
 
-	# Digging out a surface granite outcrop with Deep Mining unlocked exposes a deeper Copper seam
-	if remaining <= 0 and kind == Kind.STONE and not prospected_deeper and world != null and world.tech_tree.is_unlocked("deep_mining"):
+	# Digging out a surface granite outcrop with Deep Mining knowledge exposes a deeper Copper seam
+	var knows_deep := actor_knows_deep
+	if not knows_deep and actor_name.is_empty() and world != null and world.has_method("any_npc_knows"):
+		knows_deep = bool(world.any_npc_knows("deep_mining"))
+	if remaining <= 0 and kind == Kind.STONE and not prospected_deeper and knows_deep:
 		prospected_deeper = true
 		kind = Kind.COPPER
 		formation_name = "Uncovered Copper Seam"

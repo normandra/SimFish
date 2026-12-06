@@ -22,6 +22,7 @@ static func create_all() -> Array[GoapAction]:
 		StakeBuildingAction.new(),
 		BuildStructureAction.new(),
 		PlantSeedAction.new(),
+		TeachKnowledgeAction.new(),
 		WarmUpAtFireAction.new(),
 		HuddleForWarmthAction.new(),
 		SleepAtBedAction.new(),
@@ -178,7 +179,7 @@ class ForageFoodAction extends GoapAction:
 			_vfx_cd = 0.9
 			var bp: Vector3 = world.get_bush_pos(_bush_id)
 			VfxFactory.spawn_burst(world.get_vfx_root(), bp + bp.normalized() * 0.55, "forage")
-		if _elapsed >= 3.0 / maxf(1.0, world.tech_tree.get_work_speed_mult() * 0.85):
+		if _elapsed >= 3.0 / maxf(1.0, float(npc.get_work_speed_mult()) * 0.85):
 			world.complete_bush_forage(_bush_id, npc)
 			npc.set_carried_item("food")
 			npc.record_history("Foraged berries", world)
@@ -272,7 +273,7 @@ class ChopWoodAction extends GoapAction:
 			_vfx_cd = 0.75
 			var tp: Vector3 = world.get_tree_pos(_tree_id)
 			VfxFactory.spawn_burst(world.get_vfx_root(), tp + tp.normalized() * 0.9, "chop")
-		var dur: float = 3.4 / float(world.tech_tree.get_work_speed_mult())
+		var dur: float = 3.4 / float(npc.get_work_speed_mult())
 		if _elapsed >= dur:
 			world.complete_tree_chop(_tree_id, npc)
 			npc.set_carried_item("wood")
@@ -377,17 +378,17 @@ class MineResourceAction extends GoapAction:
 	func check_procedural_precondition(npc: Node, world: Node) -> bool:
 		return world != null and world.has_available_mine(npc)
 
-	func _preferred_kind(world: Node) -> String:
+	func _preferred_kind(npc: Node, world: Node) -> String:
 		var site: BuildingEntity = world.get_active_construction_site()
-		if site != null and site.needs_material() == "ore" and world.tech_tree.is_unlocked("deep_mining"):
+		if site != null and site.needs_material() == "ore" and npc.knows_tech("deep_mining"):
 			return "ore"
-		if world.tech_tree.is_unlocked("deep_mining") and world.ore_stock < 3:
+		if npc.knows_tech("deep_mining") and world.ore_stock < 3:
 			return "ore"
 		return "stone"
 
 	func get_target_position(npc: Node, world: Node) -> Vector3:
 		if _mine_id == -1:
-			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(world))
+			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(npc, world))
 		if _mine_id == -1:
 			return npc.global_position
 		return world.get_mine_pos(_mine_id)
@@ -396,7 +397,7 @@ class MineResourceAction extends GoapAction:
 		_elapsed = 0.0
 		_vfx_cd = 0.3
 		if _mine_id == -1:
-			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(world))
+			_mine_id = world.claim_nearest_mine(npc.global_position, npc, _preferred_kind(npc, world))
 		return _mine_id != -1
 
 	func perform(npc: Node, world: Node, delta: float) -> int:
@@ -407,7 +408,7 @@ class MineResourceAction extends GoapAction:
 			var mp: Vector3 = world.get_mine_pos(_mine_id)
 			VfxFactory.spawn_burst(world.get_vfx_root(), mp + mp.normalized() * 0.75, "stoke")
 		var hard: float = world.get_mine_hardness(_mine_id)
-		var dur: float = (2.6 + hard * 1.4) / float(world.tech_tree.get_work_speed_mult())
+		var dur: float = (2.6 + hard * 1.4) / float(npc.get_work_speed_mult())
 		if _elapsed >= dur:
 			var kind: String = world.complete_mine_dig(_mine_id, npc)
 			npc.set_carried_item(kind)
@@ -466,52 +467,75 @@ class DeliverMineralAction extends GoapAction:
 class ResearchTechAction extends GoapAction:
 	var _elapsed: float = 0.0
 	var _vfx_cd: float = 0.0
+	var _study_obj: Node3D = null
 
 	func _init() -> void:
 		id = "research_tech"
-		display_name = "Experiment / Study"
+		display_name = "Study Object"
 		cost = 1.6
-		interaction_range = 1.85
+		interaction_range = 2.15
 		preconditions = {}
 		effects = {"researched_tech": true}
 
-	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
-		if world == null or world.tech_tree == null:
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.get("knowledge") == null:
 			return false
-		var tid: String = world.tech_tree.active_tech_id
-		return not tid.is_empty() and world.tech_tree.can_research(tid)
+		var tid: String = npc.knowledge.active_tech_id
+		return not tid.is_empty() and npc.knowledge.can_research(tid)
+
+	func _resolve_study_object(npc: Node, world: Node) -> Node3D:
+		if world == null or npc == null or npc.get("knowledge") == null:
+			return null
+		var tid: String = npc.knowledge.active_tech_id
+		var td: Dictionary = npc.knowledge.get_tech_def(tid)
+		var sk: String = str(td.get("study_object", "tree"))
+		return world.find_study_object_for(npc, sk)
 
 	func get_target_position(npc: Node, world: Node) -> Vector3:
-		var anchor: Vector3 = world.research_pos
-		if npc.home_pos != Vector3.ZERO and npc.home_pos.distance_to(world.research_pos) > 9.0:
-			anchor = npc.home_pos
+		if _study_obj == null or not is_instance_valid(_study_obj):
+			_study_obj = _resolve_study_object(npc, world)
+		if _study_obj != null and is_instance_valid(_study_obj):
+			return world.get_surface_point(_study_obj.global_position)
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else world.research_pos
 		var b: Basis = world.get_surface_basis(anchor)
 		return world.get_surface_point(anchor + b.z * 1.25)
 
-	func on_start(_npc: Node, world: Node) -> bool:
+	func on_start(npc: Node, world: Node) -> bool:
 		_elapsed = 0.0
 		_vfx_cd = 0.35
-		return not world.tech_tree.active_tech_id.is_empty()
+		if _study_obj == null or not is_instance_valid(_study_obj):
+			_study_obj = _resolve_study_object(npc, world)
+		var tid: String = npc.knowledge.active_tech_id
+		return not tid.is_empty() and npc.knowledge.can_research(tid)
 
 	func perform(npc: Node, world: Node, delta: float) -> int:
 		_elapsed += delta
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.95
-			var up: Vector3 = npc.global_position.normalized()
-			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.05, "social")
+			var fx_pos: Vector3 = _study_obj.global_position if (_study_obj != null and is_instance_valid(_study_obj)) else npc.global_position
+			var up: Vector3 = fx_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), fx_pos + up * 1.05, "social")
 		if _elapsed >= 3.2:
-			var cur_tid: String = world.tech_tree.active_tech_id
-			var cur_def: Dictionary = world.tech_tree.get_tech_def(cur_tid)
+			var cur_tid: String = npc.knowledge.active_tech_id
+			var cur_def: Dictionary = npc.knowledge.get_tech_def(cur_tid)
 			var cur_name: String = str(cur_def.get("name", cur_tid))
-			var unlocked_id: String = world.tech_tree.add_research_points(6.5)
+			var obj_label: String = _study_obj.name if (_study_obj != null and is_instance_valid(_study_obj)) else "Nature"
+			var unlocked_id: String = npc.knowledge.add_research_points(6.5)
 			if not unlocked_id.is_empty():
-				var udef: Dictionary = world.tech_tree.get_tech_def(unlocked_id)
-				npc.record_history("Discovered %s!" % str(udef.get("name", unlocked_id)), world)
+				var udef: Dictionary = npc.knowledge.get_tech_def(unlocked_id)
+				var uname: String = str(udef.get("name", unlocked_id))
+				npc.record_history("Studied %s & discovered %s!" % [obj_label, uname], world)
+				if _study_obj != null and is_instance_valid(_study_obj) and _study_obj.has_method("record_history"):
+					_study_obj.record_history("Studied by %s (discovered %s!)" % [npc.npc_name, uname], world)
 			elif not cur_name.is_empty():
-				npc.record_history("Researched %s" % cur_name, world)
+				npc.record_history("Studied %s (%s)" % [obj_label, cur_name], world)
+			_study_obj = null
 			return Status.COMPLETED
 		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_study_obj = null
 
 	func get_active_anim() -> String:
 		return "interact-right"
@@ -536,19 +560,19 @@ class StakeBuildingAction extends GoapAction:
 		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
 		if anchor.distance_to(world.campfire_pos) > 12.0:
 			return false
-		return not str(world.pick_next_npc_building_type()).is_empty()
+		return not str(world.pick_next_npc_building_type(npc)).is_empty()
 
-	func get_target_position(_npc: Node, world: Node) -> Vector3:
+	func get_target_position(npc: Node, world: Node) -> Vector3:
 		if _building_type.is_empty():
-			_building_type = world.pick_next_npc_building_type()
+			_building_type = world.pick_next_npc_building_type(npc)
 		if _building_type.is_empty():
 			return world.campfire_pos
 		return world.get_next_plot_pos(_building_type)
 
-	func on_start(_npc: Node, world: Node) -> bool:
+	func on_start(npc: Node, world: Node) -> bool:
 		_elapsed = 0.0
 		_vfx_cd = 0.25
-		_building_type = world.pick_next_npc_building_type()
+		_building_type = world.pick_next_npc_building_type(npc)
 		return not _building_type.is_empty()
 
 	func perform(npc: Node, world: Node, delta: float) -> int:
@@ -562,7 +586,7 @@ class StakeBuildingAction extends GoapAction:
 			var pt: Vector3 = world.get_next_plot_pos(_building_type)
 			VfxFactory.spawn_burst(world.get_vfx_root(), pt + pt.normalized() * 0.75, "chop")
 		if _elapsed >= 1.8:
-			if world.get_active_construction_site() == null and world.can_queue_building(_building_type):
+			if world.get_active_construction_site() == null and world.can_queue_building(_building_type, npc):
 				var site: BuildingEntity = world.queue_building(_building_type, npc.npc_name)
 				if site != null:
 					npc.record_history("Staked %s site" % site.display_name, world)
@@ -660,8 +684,8 @@ class PlantSeedAction extends GoapAction:
 		preconditions = {}
 		effects = {"planted_seed": true}
 
-	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
-		return world != null and world.tech_tree.is_unlocked("silviculture") and world.count_living_trees() < 12
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		return world != null and npc != null and npc.knows_tech("silviculture") and world.count_living_trees() < 12
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		if _target == Vector3.ZERO:
@@ -1477,3 +1501,131 @@ class StealResourceAction extends GoapAction:
 
 	func get_active_anim() -> String:
 		return "attack-melee-right"
+
+
+class TeachKnowledgeAction extends GoapAction:
+	var _student: Node = null
+	var _tech_id: String = ""
+	var _mode: String = ""
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "teach_knowledge"
+		display_name = "Teach / Trade Idea"
+		cost = 1.6
+		interaction_range = 2.0
+		preconditions = {}
+		effects = {"shared_knowledge": true}
+
+	static func find_student_opportunity(teacher: Node, world: Node) -> Dictionary:
+		if world == null or teacher == null or teacher.is_child:
+			return {}
+		var best: Dictionary = {}
+		var best_score := -INF
+		for student in world.npcs:
+			if student == teacher or not is_instance_valid(student) or student.is_dragged:
+				continue
+			var tid: String = teacher.get_teachable_tech_for(student)
+			if tid.is_empty():
+				continue
+			var d: float = teacher.global_position.distance_to(student.global_position)
+			if d > 11.5:
+				continue
+			var rel: float = teacher.get_relationship(student)
+			if rel < -25.0:
+				continue
+			var mode := ""
+			var score := 0.0
+			if rel >= 28.0:
+				mode = "gift"
+				score = 60.0 + rel - d * 2.0
+			elif student.personal_food >= 1 and (teacher.hunger < 82.0 or teacher.personal_food < 2):
+				mode = "trade"
+				score = 50.0 + (100.0 - teacher.hunger) * 0.4 - d * 1.5
+			else:
+				continue
+			if score > best_score:
+				best_score = score
+				best = {"student": student, "tech_id": tid, "mode": mode}
+		return best
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		return not find_student_opportunity(npc, world).is_empty()
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _student == null or not is_instance_valid(_student):
+			var opp := find_student_opportunity(npc, world)
+			_student = opp.get("student", null)
+			_tech_id = str(opp.get("tech_id", ""))
+			_mode = str(opp.get("mode", ""))
+		return _student.global_position if _student != null else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.3
+		var opp := find_student_opportunity(npc, world)
+		if opp.is_empty():
+			_student = null
+			return false
+		_student = opp["student"]
+		_tech_id = str(opp["tech_id"])
+		_mode = str(opp["mode"])
+		return _student != null and not _tech_id.is_empty()
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _student == null or not is_instance_valid(_student) or _student.is_dragged:
+			return Status.FAILED
+		_elapsed += delta
+		_vfx_cd -= delta
+		npc.face_toward(_student.global_position, delta)
+		_student.face_toward(npc.global_position, delta)
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.85
+			var mid: Vector3 = (npc.global_position + _student.global_position) * 0.5
+			VfxFactory.spawn_burst(world.get_vfx_root(), mid + mid.normalized() * 0.95, "social")
+		if _elapsed >= 2.2:
+			var ok := resolve_knowledge_transfer(npc, _student, _tech_id, _mode, world)
+			_student = null
+			_tech_id = ""
+			_mode = ""
+			return Status.COMPLETED if ok else Status.FAILED
+		return Status.RUNNING
+
+	static func resolve_knowledge_transfer(teacher: Node, student: Node, tid: String, mode: String, world: Node) -> bool:
+		if teacher == null or student == null or not is_instance_valid(student):
+			return false
+		if student.knows_tech(tid) or not teacher.knows_tech(tid):
+			return false
+		var td: Dictionary = teacher.knowledge.get_tech_def(tid)
+		var t_name: String = str(td.get("name", tid))
+		if mode == "trade":
+			if student.personal_food < 1:
+				return false
+			student.personal_food -= 1
+			if teacher.hunger < 70.0:
+				teacher.hunger = minf(100.0, teacher.hunger + 42.0)
+			else:
+				teacher.personal_food = mini(3, teacher.personal_food + 1)
+			student.learn_tech(tid)
+			teacher.modify_relationship(student, 14.0)
+			student.modify_relationship(teacher, 14.0)
+			teacher.record_history("Traded %s to %s for food" % [t_name, student.npc_name], world)
+			student.record_history("Traded food to %s for %s" % [teacher.npc_name, t_name], world)
+			return true
+		elif mode == "gift":
+			student.learn_tech(tid)
+			teacher.modify_relationship(student, 12.0)
+			student.modify_relationship(teacher, 15.0)
+			teacher.record_history("Taught %s to %s (gift)" % [t_name, student.npc_name], world)
+			student.record_history("Learned %s from %s (gift)" % [t_name, teacher.npc_name], world)
+			return true
+		return false
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_student = null
+		_tech_id = ""
+		_mode = ""
+
+	func get_active_anim() -> String:
+		return "interact-right" if _mode == "trade" else "emote-yes"
