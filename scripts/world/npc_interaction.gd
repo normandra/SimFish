@@ -123,7 +123,7 @@ func _process(delta: float) -> void:
 func _raycast_inspectable(screen_pos: Vector2) -> Node3D:
 	var cam := rts_camera.camera
 	var from := cam.project_ray_origin(screen_pos)
-	var to := from + cam.project_ray_normal(screen_pos) * 120.0
+	var to := from + cam.project_ray_normal(screen_pos) * 145.0
 	var space := get_world_3d().direct_space_state
 
 	# Layer 2: Villagers (priority)
@@ -154,13 +154,13 @@ func _raycast_planet_surface(screen_pos: Vector2) -> Vector3:
 	var cam := rts_camera.camera
 	var from := cam.project_ray_origin(screen_pos)
 	var dir := cam.project_ray_normal(screen_pos)
-	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 120.0, 1)
+	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 145.0, 1)
 	query.collide_with_areas = false
 	query.collide_with_bodies = true
 	var result := get_world_3d().direct_space_state.intersect_ray(query)
 	if not result.is_empty():
 		return result["position"] as Vector3
-	var r := 11.5
+	var r := PlanetTerrain.BASE_RADIUS
 	var b := from.dot(dir)
 	var c := from.length_squared() - r * r
 	var disc := b * b - c

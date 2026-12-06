@@ -1,12 +1,12 @@
 # GOAP AI, Tech Tree & Ecology
 
-Colonists think and act autonomously using a **Goal-Oriented Action Planning (GOAP)** loop (`scripts/ai/` & `scripts/npc/npc_agent.gd`) while bootstrapping a wild planet from **2 bare-handed primitives** up to an Iron Age village.
+Colonists think and act autonomously using a **Goal-Oriented Action Planning (GOAP)** loop (`scripts/ai/` & `scripts/npc/npc_agent.gd`) while bootstrapping a wild planet from **3 distanced pairs (6 bare-handed primitives)** into emergent tribal groups, families, and Iron Age settlements.
 
 ## Colonist Needs (`0..100`)
 
 | Need | Decay Rate (1x) | Night Multiplier | Dawn Recovery -> Upgraded Recovery |
 | :--- | :--- | :--- | :--- |
-| `hunger` | `-1.20 / s` | `1.0x` | `EatWildBerriesAction` (`+52`) -> `EatFromPantryAction` (`+58`) |
+| `hunger` | `-1.20 / s` | `1.0x` | `EatWildBerriesAction` (`+52` & `+1` pocket) / `EatPocketFoodAction` (`+48`) / `StealResourceAction` (`+50`) -> `EatFromPantryAction` (`+58`) |
 | `energy` | `-0.95 / s` | `1.45x` | `SleepOnGroundAction` (`+10.5/s`) -> `SleepAtBedAction` (`+14.0/s` / `+17.5/s` in Cottage) |
 | `warmth` | `-1.10 / s` | `1.45x` | `HuddleForWarmthAction` (`+10.5/s`) -> `WarmUpAtFireAction` (`+16.5/s`) + passive Hearth aura |
 | `social` | `-0.85 / s` | `1.0x` | `ChatWithNpcAction` (`+15.0/s`, `+10.0/s` partner) |
@@ -37,7 +37,23 @@ Simulation starts in **Dawn Era** (`Oog` & `Ada` as `Primitive`s with zero tools
 - Mature & Ancient trees disperse natural `SEED` `TreeEntity` sprouts (`generation + 1`) onto nearby fertile, unblocked soil; felling a mature tree turns it into a decomposing `STUMP` and drops 1–2 seeds.
 - Berry bushes track discrete fruit counts (`0..4`), `age_days`, and continuous regrowth scaled by soil fertility.
 
+## Emergent Relationships, Reproduction, Weapons & Scarcity Stealing
+
+Tribal behavior is **never hardcoded** (there are no `tribe_id` or `faction_id` fields anywhere in the codebase); instead, it emerges naturally from spatial localization and base simulation rules:
+
+- **Per-Character Relationships (`-100..+100`)**:
+  - Passive proximity within `4.8m` gently builds familiarity (`+0.75/s` up to `+48`) among people living together.
+  - `ChatWithNpcAction` (`+16.0`) and `HuddleForWarmthAction` (`+10.0`) deepen mutual trust.
+  - Sharing surplus pocket berries (`ShareFoodAction`) lifts bonds (`+14..+18`).
+- **Reproduction & Child Lifecycle (`ReproduceAction`)**:
+  - Healthy, rested adult pairs with mutual affinity `>= 55.0` reproduce (up to `ColonyWorld.MAX_POPULATION = 14`), spawning a smaller child villager (`0.66x` growing smoothly into `1.0x` adult) with strong inherited parent/companion bonds (`+70` parents, `+30` family friends).
+- **Weapon Crafting (`CraftWeaponAction`)**:
+  - Villagers equip visual Kenney weapons scaling with tech: `Wood Club` (Power `1.65`) -> `Stone Axe` (`stone_tools`, Power `2.35`) -> `Iron Axe` (`metallurgy`, Power `3.25`). Seeing hostile (`<= -18`) neighbors boosts priority on crafting better weapons.
+- **Scarcity-Driven Stealing & Collective Defense (`StealResourceAction`)**:
+  - When a hungry character has zero pocket berries and no ripe local bushes within `9.5m`, `StealResourceAction` scores potential food-carrying targets strongly toward **lowest relationship** (refusing to target companions `>= 25.0` unless starving `< 8.0`).
+  - Combat power + nearby allies (`<= 5.5m` with `rel >= 25.0`, `+0.45` each) determines whether the thief succeeds or is **repelled**, and theft triggers steep negative relationship penalties on both the victim (`-45.0`) and witnesses loyal to the victim (`-24.0`).
+
 ## Multi-Stage Construction & Population Growth
 
-- Constructing `Primitive Shelter`s and `Timber Cottage`s adds camp bedrolls and recruits up to 3 new tribe members (`Urist` / `Miner`, `Mina` / `Gatherer`, `Bram` / `Tinkerer`) so the colony grows organically from **2 to 5 villagers**.
+- Constructing `Primitive Shelter`s and `Timber Cottage`s adds camp bedrolls and recruits additional specialists alongside organic family reproduction (capped at `ColonyWorld.MAX_POPULATION = 14`).
 - Queue buildings via **Build** (`Campfire Hearth`, `Camp Stockpile`, `Primitive Shelter`, `Timber Cottage`, `Market Bakery`, `Village Forge`) or let villagers auto-stake milestones as techs unlock.

@@ -6,6 +6,9 @@ const SHADER_RING := preload("res://shaders/selection_ring.gdshader")
 const PROP_LOG := preload("res://assets/kenney/survival-kit/tree-log-small.glb")
 const PROP_FOOD := preload("res://assets/kenney/food-kit/apple.glb")
 const PROP_STONE := preload("res://assets/kenney/survival-kit/resource-stone.glb")
+const WEAPON_CLUB := preload("res://assets/kenney/survival-kit/tree-log-small.glb")
+const WEAPON_STONE_AXE := preload("res://assets/kenney/survival-kit/tool-axe.glb")
+const WEAPON_IRON_AXE := preload("res://assets/kenney/survival-kit/tool-axe-upgraded.glb")
 
 const MOVE_SPEED: float = 2.65
 const GRAVITY: float = 22.0
@@ -21,6 +24,15 @@ var energy: float = 82.0
 var warmth: float = 80.0
 var social: float = 76.0
 var carried_item: String = "" # "", "wood", "food", "stone", "ore"
+
+# Emergent relationships, lifecycle, pockets, and weapons (zero hardcoded tribes)
+var relationships: Dictionary = {} # instance_id: int -> affinity float [-100..100]
+var age_days: float = 16.0
+var is_child: bool = false
+var repro_cooldown: float = 22.0
+var personal_food: int = 0
+var weapon_kind: String = "" # "", "wood_club", "stone_axe", "iron_axe"
+var home_pos: Vector3 = Vector3.ZERO
 
 # GOAP runtime state
 var current_goal_name: String = "Idle"
@@ -56,11 +68,13 @@ var _visual_root: Node3D
 var _anim_player: AnimationPlayer
 var _current_anim: String = ""
 var _carried_node: Node3D
+var _weapon_node: Node3D
 var _ring_mesh: MeshInstance3D
 var _ring_mat: ShaderMaterial
 var _is_selected: bool = false
 var _is_hovered: bool = false
 var _world: Node
+var _rel_tick_acc: float = 0.0
 
 
 func setup(p_name: String, p_profession: String, p_scene: PackedScene, p_world: Node, seed_offset: float) -> void:
@@ -123,6 +137,15 @@ func _ready() -> void:
 	_carried_node.name = "CarriedProp"
 	_carried_node.position = Vector3(0.28, 0.62, 0.24)
 	_visual_root.add_child(_carried_node)
+
+	_weapon_node = Node3D.new()
+	_weapon_node.name = "EquippedWeapon"
+	_weapon_node.position = Vector3(-0.34, 0.54, 0.18)
+	_visual_root.add_child(_weapon_node)
+
+	if home_pos == Vector3.ZERO:
+		home_pos = global_position
+	apply_age_scale()
 
 	_setup_selection_ring()
 	_actions = ColonyActions.create_all()
@@ -215,6 +238,118 @@ func set_carried_item(item_kind: String) -> void:
 		_carried_node.add_child(st_mesh)
 
 
+func get_age_scale() -> float:
+	if not is_child:
+		return 1.0
+	return lerpf(0.66, 1.0, clampf(age_days / 6.0, 0.0, 1.0))
+
+
+func apply_age_scale() -> void:
+	if is_instance_valid(_visual_root):
+		_visual_root.scale = Vector3.ONE * get_age_scale()
+
+
+func get_relationship(other: Node) -> float:
+	if other == null or not is_instance_valid(other):
+		return 0.0
+	return float(relationships.get(other.get_instance_id(), 0.0))
+
+
+func modify_relationship(other: Node, delta_val: float) -> void:
+	if other == null or not is_instance_valid(other) or other == self:
+		return
+	var oid: int = other.get_instance_id()
+	var cur: float = float(relationships.get(oid, 0.0))
+	relationships[oid] = clampf(cur + delta_val, -100.0, 100.0)
+
+
+func get_lowest_relationship() -> float:
+	if _world == null:
+		return 0.0
+	var lowest := 0.0
+	for other in _world.npcs:
+		if other == self or not is_instance_valid(other):
+			continue
+		var r: float = get_relationship(other)
+		if r < lowest:
+			lowest = r
+	return lowest
+
+
+func get_top_bonds_text() -> String:
+	if _world == null:
+		return "None yet"
+	var entries: Array[Dictionary] = []
+	for other in _world.npcs:
+		if other == self or not is_instance_valid(other):
+			continue
+		var val: float = get_relationship(other)
+		if absf(val) >= 4.0:
+			entries.append({"name": other.npc_name, "val": val, "abs": absf(val)})
+	if entries.is_empty():
+		return "Neutral strangers"
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["abs"]) > float(b["abs"])
+	)
+	var parts: PackedStringArray = PackedStringArray()
+	for i in mini(2, entries.size()):
+		var v: int = roundi(float(entries[i]["val"]))
+		var sign_str := "+" if v >= 0 else ""
+		parts.append("%s %s%d" % [str(entries[i]["name"]), sign_str, v])
+	return ", ".join(parts)
+
+
+func get_desired_weapon_kind() -> String:
+	if _world != null and _world.tech_tree != null:
+		if _world.tech_tree.is_unlocked("metallurgy"):
+			return "iron_axe"
+		if _world.tech_tree.is_unlocked("stone_tools"):
+			return "stone_axe"
+	return "wood_club"
+
+
+func equip_weapon(kind: String) -> void:
+	weapon_kind = kind
+	if not is_instance_valid(_weapon_node):
+		return
+	for c in _weapon_node.get_children():
+		c.queue_free()
+	var mesh_inst: Node3D = null
+	if kind == "wood_club":
+		mesh_inst = WEAPON_CLUB.instantiate()
+		mesh_inst.scale = Vector3.ONE * 0.72
+		mesh_inst.rotation_degrees = Vector3(12, 0, -22)
+	elif kind == "stone_axe":
+		mesh_inst = WEAPON_STONE_AXE.instantiate()
+		mesh_inst.scale = Vector3.ONE * 1.35
+		mesh_inst.rotation_degrees = Vector3(25, -20, -15)
+	elif kind == "iron_axe":
+		mesh_inst = WEAPON_IRON_AXE.instantiate()
+		mesh_inst.scale = Vector3.ONE * 1.45
+		mesh_inst.rotation_degrees = Vector3(25, -20, -15)
+	if mesh_inst != null:
+		if _world != null and _world.has_method("apply_stylized_materials"):
+			_world.apply_stylized_materials(mesh_inst)
+		_weapon_node.add_child(mesh_inst)
+
+
+func get_weapon_display_name() -> String:
+	match weapon_kind:
+		"wood_club": return "Wood Club"
+		"stone_axe": return "Stone Axe"
+		"iron_axe": return "Iron Axe"
+	return "Bare Hands"
+
+
+func get_combat_power() -> float:
+	var base_pwr := 1.0
+	match weapon_kind:
+		"wood_club": base_pwr = 1.65
+		"stone_axe": base_pwr = 2.35
+		"iron_axe": base_pwr = 3.25
+	return base_pwr * (0.6 if is_child else 1.0)
+
+
 func get_inspect_data() -> Dictionary:
 	var carry_txt := "None"
 	match carried_item:
@@ -222,10 +357,11 @@ func get_inspect_data() -> Dictionary:
 		"food": carry_txt = "Berries"
 		"stone": carry_txt = "Stone Block"
 		"ore": carry_txt = "Metal Ore"
+	var stage_txt := "Child" if is_child else "Adult"
 	return {
 		"kind": "npc",
 		"title": npc_name,
-		"subtitle": profession,
+		"subtitle": "%s (%s)" % [profession, stage_txt],
 		"icon_key": "colonist",
 		"bars": [
 			{"label": "Food", "value": hunger, "color": "green"},
@@ -236,8 +372,9 @@ func get_inspect_data() -> Dictionary:
 		"stats": [
 			"Goal: %s" % current_goal_name,
 			"Doing: %s" % current_action_name,
-			"Plan: %s" % ("-" if planned_action_names.is_empty() else " -> ".join(planned_action_names)),
-			"Carrying: %s" % carry_txt,
+			"Weapon: %s (Pwr %.1f)" % [get_weapon_display_name(), get_combat_power()],
+			"Pockets: %d food | Carry: %s" % [personal_food, carry_txt],
+			"Bonds: %s" % get_top_bonds_text(),
 		],
 	}
 
@@ -292,7 +429,7 @@ func begin_drag() -> void:
 
 func update_drag_target(target_world_pos: Vector3, delta: float) -> void:
 	var dir := target_world_pos.normalized() if target_world_pos.length_squared() > 0.01 else Vector3.UP
-	var surf_r := 11.5
+	var surf_r := PlanetTerrain.BASE_RADIUS
 	if _world != null:
 		surf_r = _world.get_surface_radius(dir)
 	var desired := dir * (surf_r + 1.85)
@@ -347,12 +484,13 @@ func end_drag(world: Node) -> void:
 # --- Simulation Step ---
 
 func step(delta: float, sim_scale: float) -> void:
+	var base_sc := get_age_scale()
 	if _squash_t > 0.0:
 		_squash_t = maxf(0.0, _squash_t - delta * 4.5)
 		var s := sin(_squash_t * PI)
-		_visual_root.scale = Vector3(1.0 + s * 0.18, 1.0 - s * 0.22, 1.0 + s * 0.18)
+		_visual_root.scale = Vector3(1.0 + s * 0.18, 1.0 - s * 0.22, 1.0 + s * 0.18) * base_sc
 	else:
-		_visual_root.scale = Vector3.ONE
+		_visual_root.scale = Vector3.ONE * base_sc
 
 	if is_dragged:
 		return
@@ -384,6 +522,7 @@ func step(delta: float, sim_scale: float) -> void:
 		_anim_player.speed_scale = minf(2.0, sim_scale)
 
 	_tick_needs(sim_dt)
+	_tick_lifecycle_and_bonds(sim_dt)
 	if _context_boost_timer > 0.0:
 		_context_boost_timer -= sim_dt
 		if _context_boost_timer <= 0.0:
@@ -397,7 +536,7 @@ func step(delta: float, sim_scale: float) -> void:
 
 func _tick_needs(sim_dt: float) -> void:
 	var night_mult := 1.45 if (_world != null and _world.lighting.is_night()) else 1.0
-	var is_eating := _active_action != null and (_active_action.id == "eat_pantry" or _active_action.id == "eat_wild_berries") and _action_started
+	var is_eating := _active_action != null and (_active_action.id in ["eat_pantry", "eat_wild_berries", "eat_pocket", "steal_food"]) and _action_started
 	var is_sleeping_now := is_sleeping()
 
 	if not is_eating:
@@ -416,6 +555,29 @@ func _tick_needs(sim_dt: float) -> void:
 		warmth = maxf(0.0, warmth - 1.10 * night_mult * sim_dt)
 
 	social = maxf(0.0, social - 0.85 * sim_dt)
+
+
+func _tick_lifecycle_and_bonds(sim_dt: float) -> void:
+	age_days += sim_dt * 0.25
+	if is_child and age_days >= 6.0:
+		is_child = false
+		apply_age_scale()
+	repro_cooldown = maxf(0.0, repro_cooldown - sim_dt)
+
+	if _world == null:
+		return
+	_rel_tick_acc += sim_dt
+	if _rel_tick_acc < 0.5:
+		return
+	var step_t := _rel_tick_acc
+	_rel_tick_acc = 0.0
+	for other in _world.npcs:
+		if other == self or not is_instance_valid(other) or other.is_dragged:
+			continue
+		if global_position.distance_squared_to(other.global_position) <= 4.8 * 4.8:
+			var cur: float = get_relationship(other)
+			if cur >= -10.0 and cur < 48.0:
+				modify_relationship(other, 0.75 * step_t)
 
 
 func _tick_goap(sim_dt: float) -> void:
@@ -579,6 +741,10 @@ func _build_world_state() -> Dictionary:
 		"has_wood": carried_item == "wood",
 		"has_food_item": carried_item == "food",
 		"has_mineral": carried_item == "stone" or carried_item == "ore",
+		"has_pocket_food": personal_food > 0,
+		"has_best_weapon": is_child or weapon_kind == get_desired_weapon_kind(),
+		"reproduced": false,
+		"shared_food": false,
 		"researched_tech": false,
 		"built_progress": false,
 		"planted_seed": false,
@@ -616,7 +782,9 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 	if social < 68.0 or _context_boost_goal == "socialize":
 		goals.append(GoapGoal.new("socialize", "Socialize", {"is_lonely": false}, social_prio))
 
-	if _world != null and _world.has_food_storage() and (_world.food_stock < 4 or carried_item == "food" or _context_boost_goal == "stock_food"):
+	var is_local_to_camp := _world == null or home_pos.distance_to(_world.campfire_pos) <= 12.0
+
+	if _world != null and is_local_to_camp and _world.has_food_storage() and (_world.food_stock < 4 or carried_item == "food" or _context_boost_goal == "stock_food"):
 		var stock_prio := 42.0 - float(_world.food_stock) * 5.0
 		if carried_item == "food":
 			stock_prio += 35.0
@@ -624,7 +792,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 			stock_prio += 55.0
 		goals.append(GoapGoal.new("stock_food", "Stock Food", {"pantry_stocked": true}, maxf(18.0, stock_prio)))
 
-	if _world != null and _world.is_building_completed("hearth") and (_world.campfire_fuel < 52.0 or carried_item == "wood" or _context_boost_goal == "stoke_fire"):
+	if _world != null and is_local_to_camp and _world.is_building_completed("hearth") and (_world.campfire_fuel < 52.0 or carried_item == "wood" or _context_boost_goal == "stoke_fire"):
 		var fire_prio: float = (55.0 - float(_world.campfire_fuel)) * 0.85
 		if carried_item == "wood":
 			fire_prio += 38.0
@@ -639,9 +807,28 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 	if carried_item == "stone" or carried_item == "ore":
 		goals.append(GoapGoal.new("deliver_mineral_carry", "Store Minerals", {"has_mineral": false}, 42.0))
 
+	# Emergent group care, weapon crafting, and reproduction
+	if personal_food >= 2 and _world != null:
+		for other in _world.npcs:
+			if other != self and is_instance_valid(other) and not other.is_dragged:
+				if other.hunger < 55.0 and get_relationship(other) >= 25.0 and global_position.distance_to(other.global_position) < 7.5:
+					goals.append(GoapGoal.new("share_food", "Share Food", {"shared_food": true}, 44.0))
+					break
+
+	if not is_child and weapon_kind != get_desired_weapon_kind():
+		var w_prio := 26.0 + (24.0 if get_lowest_relationship() <= -18.0 else 0.0)
+		goals.append(GoapGoal.new("craft_weapon", "Craft Weapon", {"has_best_weapon": true}, w_prio))
+
+	if not is_child and repro_cooldown <= 0.0 and hunger >= 55.0 and energy >= 48.0 and _world != null and _world.npcs.size() < ColonyWorld.MAX_POPULATION:
+		for other in _world.npcs:
+			if other != self and is_instance_valid(other) and not other.is_child and not other.is_dragged:
+				if get_relationship(other) >= 55.0 and other.get_relationship(self) >= 55.0 and other.repro_cooldown <= 0.0 and global_position.distance_to(other.global_position) <= 9.5:
+					goals.append(GoapGoal.new("reproduce", "Start Family", {"reproduced": true}, 41.0))
+					break
+
 	# Construction pipeline
 	var site: BuildingEntity = _world.get_active_construction_site() if _world != null else null
-	if site != null:
+	if site != null and (_context_boost_goal == "build" or home_pos.distance_to(site.global_position) <= 12.0):
 		var b_prio := 46.0 + (45.0 if _context_boost_goal == "build" else 0.0)
 		var need := site.needs_material()
 		if site.has_all_materials() or _world.has_material(need, 1) or carried_item == need:
@@ -655,7 +842,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 		"Primitive":
 			if _world != null and not _world.tech_tree.active_tech_id.is_empty():
 				goals.append(GoapGoal.new("research_tech", "Invent / Research", {"researched_tech": true}, 40.0))
-			if _world != null and _world.tech_tree.is_unlocked("fire_making"):
+			if _world != null and is_local_to_camp and _world.tech_tree.is_unlocked("fire_making"):
 				goals.append(GoapGoal.new("gather_wood", "Gather Timber", {"wood_stocked": true}, 32.0))
 		"Woodcutter", "Lumberjack":
 			goals.append(GoapGoal.new("gather_wood", "Logging (Forest)", {"wood_stocked": true}, 37.0))

@@ -2,12 +2,18 @@ class_name PlanetTerrain
 extends StaticBody3D
 ## Watertight 6-face Cube-Sphere Voxel Planet with Kenney voxel-pack atlas, baked AO, AStar3D, and Jolt trimesh collider.
 
-const FACE_RES: int = 12
-const BASE_RADIUS: float = 11.5
+const FACE_RES: int = 14
+const BASE_RADIUS: float = 15.0
 const STEP_H: float = 0.55
-const WATER_RADIUS: float = 11.18
+const WATER_RADIUS: float = 14.65
 const MIN_ELEV: int = -1 # seabed
 const MAX_ELEV: int = 2
+
+const SPAWN_CLEARING_DIRS: Array[Vector3] = [
+	Vector3(0.0, 1.0, 0.0), # Clearing 0: North Cap
+	Vector3(0.86, 0.42, 0.28), # Clearing 1: Eastern Temperate Plateau (normalized on read)
+	Vector3(-0.78, 0.36, -0.51), # Clearing 2: Western Highland Meadow (normalized on read)
+]
 
 const ATLAS_COLS: int = 4
 const ATLAS_ROWS: int = 3
@@ -55,7 +61,7 @@ const FACE_BASES := [
 	{"n": Vector3(0, 0, -1), "u": Vector3(-1, 0, 0), "v": Vector3(0, -1, 0)},
 ]
 
-var _cells: Array[Dictionary] = [] # 6 * 12 * 12 = 864 cells
+var _cells: Array[Dictionary] = [] # 6 * 14 * 14 = 1176 cells
 var _astar: AStar3D = AStar3D.new()
 var _mesh_instance: MeshInstance3D
 var _collider: CollisionShape3D
@@ -126,7 +132,7 @@ func _generate_planet_cells() -> void:
 				var blocked := false
 
 				# North Cap Clearing & Surrounding Natural Biomes
-				if d_center.y > 0.72:
+				if d_center.y > 0.76:
 					var vx := d_center.x
 					var vz := d_center.z
 					var r_pole := Vector2(vx, vz).length()
@@ -155,24 +161,39 @@ func _generate_planet_cells() -> void:
 						elev = 0
 						tile = Tile.GRASS_TOP
 				else:
-					# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, & rocky ridges
-					var h_val := _fbm_sphere(d_center)
-					if h_val < 0.34:
-						elev = -1
-						tile = Tile.SAND
-						is_water = true
-					elif h_val < 0.42:
-						elev = 0
-						tile = Tile.SAND
-					elif h_val < 0.66:
+					# Check secondary habitable clearings for distanced primitive pairs
+					var clearing_dot := maxf(
+						d_center.dot(SPAWN_CLEARING_DIRS[1].normalized()),
+						d_center.dot(SPAWN_CLEARING_DIRS[2].normalized())
+					)
+					if clearing_dot > 0.89:
 						elev = 0
 						tile = Tile.GRASS_TOP
-					elif h_val < 0.80:
-						elev = 1
-						tile = Tile.GRASS_TOP if _hash_dir(d_center) > 0.22 else Tile.ROCK_MOSS
+						is_water = false
+					elif clearing_dot > 0.84:
+						var rim_hash := _hash_dir(d_center * 3.0)
+						elev = 1 if rim_hash > 0.68 else 0
+						tile = Tile.ROCK_MOSS if (elev == 1 and rim_hash > 0.82) else Tile.GRASS_TOP
+						is_water = false
 					else:
-						elev = 2
-						tile = Tile.ROCK_MOSS if _hash_dir(d_center * 2.0) > 0.35 else Tile.STONE
+						# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, & rocky ridges
+						var h_val := _fbm_sphere(d_center)
+						if h_val < 0.30:
+							elev = -1
+							tile = Tile.SAND
+							is_water = true
+						elif h_val < 0.39:
+							elev = 0
+							tile = Tile.SAND
+						elif h_val < 0.66:
+							elev = 0
+							tile = Tile.GRASS_TOP
+						elif h_val < 0.80:
+							elev = 1
+							tile = Tile.GRASS_TOP if _hash_dir(d_center) > 0.22 else Tile.ROCK_MOSS
+						else:
+							elev = 2
+							tile = Tile.ROCK_MOSS if _hash_dir(d_center * 2.0) > 0.35 else Tile.STONE
 
 				var idx := _cell_idx(f, iu, iv)
 				_cells[idx] = {
@@ -211,12 +232,12 @@ func _find_neighbors_for_cell(cell_id: int) -> Array[int]:
 	var c: Dictionary = _cells[cell_id]
 	var d: Vector3 = c["dir"]
 	var res: Array[int] = []
-	# Neighboring cells on a FACE_RES=12 cube-sphere have angular separation ~0.14..0.22 rad
+	# Neighboring cells on a FACE_RES=14 cube-sphere
 	for i in _cells.size():
 		if i == cell_id:
 			continue
 		var dot_val: float = d.dot(_cells[i]["dir"])
-		if dot_val > 0.968: # cos(~14.5 deg) catches 4 orthogonal neighbors across cube seams too
+		if dot_val > 0.976: # catches orthogonal neighbors across cube seams too
 			res.append(i)
 	return res
 
@@ -241,7 +262,7 @@ func _build_nav_graph() -> void:
 				continue
 			var c_b: Dictionary = _cells[j]
 			var dot_val: float = d_a.dot(c_b["dir"])
-			if dot_val > 0.968:
+			if dot_val > 0.976:
 				var de: int = absi(elev_a - int(c_b["elev"]))
 				if de <= 1:
 					_astar.connect_points(i, j, true)
@@ -451,7 +472,7 @@ func _neighbor_across_edge(f: int, iu: int, iv: int, du: int, dv: int, ea: Vecto
 func _corner_ao(corner_dir: Vector3, elev: int) -> float:
 	var higher_cnt := 0
 	for c in _cells:
-		if int(c["elev"]) > elev and corner_dir.dot(c["dir"]) > 0.985:
+		if int(c["elev"]) > elev and corner_dir.dot(c["dir"]) > 0.988:
 			higher_cnt += 1
 			if higher_cnt >= 3:
 				break

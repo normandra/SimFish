@@ -47,6 +47,7 @@ var _drag_hint_label: Label
 var _clock_btn: Button
 var _fire_label: Label
 var _food_label: Label
+var _pop_label: Label
 var _wood_label: Label
 var _stone_label: Label
 var _ore_label: Label
@@ -191,10 +192,14 @@ func _build_status_panel(parent: Control) -> void:
 	_help_button.pressed.connect(func() -> void: _toggle_left_drawer("help"))
 	row1.add_child(_help_button)
 
-	# Row 2: Wood, Stone, Ore, Tech Button, Build Button
+	# Row 2: Pop, Wood, Stone, Ore, Tech Button, Build Button
 	var row2 := HBoxContainer.new()
-	row2.add_theme_constant_override("separation", 5)
+	row2.add_theme_constant_override("separation", 3)
 	vbox.add_child(row2)
+
+	var pop_chip := _make_stat_chip(ICON_COLONIST, "6", Color(1.0, 0.88, 0.56))
+	_pop_label = pop_chip["label"]
+	row2.add_child(pop_chip["box"])
 
 	var wood_chip := _make_stat_chip(ICON_WOOD, "0", Color(0.86, 0.68, 0.44))
 	_wood_label = wood_chip["label"]
@@ -218,7 +223,7 @@ func _build_status_panel(parent: Control) -> void:
 	_tech_btn.icon = ICON_BOOK
 	_tech_btn.expand_icon = true
 	_tech_btn.add_theme_constant_override("icon_max_width", 14)
-	_tech_btn.custom_minimum_size = Vector2(64, 26)
+	_tech_btn.custom_minimum_size = Vector2(58, 26)
 	_tech_btn.focus_mode = Control.FOCUS_NONE
 	_tech_btn.add_theme_font_size_override("font_size", 12)
 	_tech_btn.pressed.connect(func() -> void: _toggle_left_drawer("tech"))
@@ -230,7 +235,7 @@ func _build_status_panel(parent: Control) -> void:
 	_build_btn.icon = ICON_WRENCH
 	_build_btn.expand_icon = true
 	_build_btn.add_theme_constant_override("icon_max_width", 14)
-	_build_btn.custom_minimum_size = Vector2(64, 26)
+	_build_btn.custom_minimum_size = Vector2(60, 26)
 	_build_btn.focus_mode = Control.FOCUS_NONE
 	_build_btn.add_theme_font_size_override("font_size", 12)
 	_build_btn.pressed.connect(func() -> void: _toggle_left_drawer("build"))
@@ -381,7 +386,7 @@ func _build_help_panel(parent: Control) -> void:
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.custom_minimum_size = Vector2(200, 0)
 	body.add_theme_font_size_override("font_size", 12)
-	body.text = "Wheel: Planet Zoom | WASD/Right-Drag: Orbit\nQ / E: Roll | Space: Pause\nClick Anything: Inspect (Tree, Mine, Villager)\nDouble-Click or F: Focus Camera\nDrag Villager: Move & Reprioritize"
+	body.text = "Wheel: Planet Zoom | WASD/Right-Drag: Orbit\nQ / E: Roll | Space: Pause\nClick Anything: Inspect Bonds, Weapons, Trees\nDouble-Click or F: Focus Camera\nDistanced pairs bond, raise families & raid in scarcity"
 	vbox.add_child(body)
 
 
@@ -567,6 +572,7 @@ func _refresh_world_bar() -> void:
 	if _world.lighting != null:
 		_clock_btn.text = _world.lighting.get_time_string()
 	_fire_label.text = ("%d%%" % int(round(_world.campfire_fuel))) if _world.is_building_completed("hearth") else "--"
+	_pop_label.text = "%d" % _world.npcs.size()
 	_food_label.text = "%d" % _world.food_stock
 	_wood_label.text = "%d" % _world.wood_stock
 	_stone_label.text = "%d" % _world.stone_stock

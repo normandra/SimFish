@@ -2,7 +2,7 @@ class_name VillageLighting
 extends Node3D
 ## Dynamic planetary lighting driven by an actual 3D orbiting Sun, real terminator geometry, and 4096px orthogonal shadows.
 
-const ORBIT_RADIUS: float = 85.0
+const ORBIT_RADIUS: float = 96.0
 const SUN_RADIUS: float = 6.5
 const ORBIT_PERIOD_SECONDS: float = 120.0
 const ORBIT_AXIS_U: Vector3 = Vector3(1.0, 0.0, 0.0)
@@ -184,8 +184,8 @@ func _setup_atmosphere_halo() -> void:
 	var halo := MeshInstance3D.new()
 	halo.name = "PlanetAtmosphereHalo"
 	var sphere := SphereMesh.new()
-	sphere.radius = 14.1
-	sphere.height = 28.2
+	sphere.radius = 18.2
+	sphere.height = 36.4
 	sphere.radial_segments = 64
 	sphere.rings = 32
 	halo.mesh = sphere
@@ -220,8 +220,8 @@ func register_cloud_material(_mat: ShaderMaterial) -> void:
 
 func set_camera_distance(cam_dist: float) -> void:
 	if is_instance_valid(_sun_light):
-		var zoom_t := clampf((cam_dist - 17.5) / 16.0, 0.0, 1.0)
-		_sun_light.directional_shadow_max_distance = clampf(cam_dist + lerpf(6.0, 13.5, zoom_t), 23.0, 88.0)
+		var zoom_t := clampf((cam_dist - 21.5) / 20.0, 0.0, 1.0)
+		_sun_light.directional_shadow_max_distance = clampf(cam_dist + lerpf(7.5, 16.5, zoom_t), 28.0, 96.0)
 
 
 func bind_campfire(campfire_node: Node3D) -> void:

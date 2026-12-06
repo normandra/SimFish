@@ -1,15 +1,21 @@
 extends Node3D
-## Root controller for SimFish: 2-person Dawn Era primitive start scaling organically through Stone, Timber, and Iron Ages.
+## Root controller for SimFish: distanced primitive pairs building relationships, weapons, families, and emergent scarcity conflicts.
 
-const COLONIST_SPECS := [
-	{"name": "Oog", "profession": "Primitive", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "dir": Vector3(-0.08, 0.99, -0.06)},
-	{"name": "Ada", "profession": "Primitive", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "dir": Vector3(0.08, 0.99, 0.06)},
+const PAIR_NAMES_AND_MODELS := [
+	{"name": "Oog", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "clearing": 0, "side": -1.1},
+	{"name": "Ada", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "clearing": 0, "side": 1.1},
+	{"name": "Korg", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "clearing": 1, "side": -1.1},
+	{"name": "Nara", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "clearing": 1, "side": 1.1},
+	{"name": "Tuka", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "clearing": 2, "side": -1.1},
+	{"name": "Luma", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "clearing": 2, "side": 1.1},
 ]
+
+const CHILD_NAMES := ["Bram", "Kira", "Dorn", "Sora", "Milo", "Vex", "Tala", "Orin", "Zuri", "Niko"]
 
 const RECRUIT_SPECS := [
 	{"name": "Urist", "profession": "Miner", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb")},
 	{"name": "Mina", "profession": "Gatherer", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb")},
-	{"name": "Bram", "profession": "Tinkerer", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb")},
+	{"name": "Hal", "profession": "Tinkerer", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb")},
 ]
 
 var world: ColonyWorld
@@ -20,6 +26,7 @@ var sim_speed: float = 1.0
 var _last_nonzero_speed: float = 1.0
 var _npcs_root: Node3D
 var _recruit_idx: int = 0
+var _child_idx: int = 0
 
 
 func _ready() -> void:
@@ -39,6 +46,7 @@ func _ready() -> void:
 
 	_spawn_colonists()
 	world.villager_spawn_requested.connect(_on_villager_spawn_requested)
+	world.child_born_requested.connect(_on_child_born_requested)
 
 	hud = ColonyHud.new()
 	hud.name = "ColonyHud"
@@ -60,9 +68,13 @@ func _spawn_colonists() -> void:
 	_npcs_root.name = "Colonists"
 	add_child(_npcs_root)
 
-	for i in COLONIST_SPECS.size():
-		var spec: Dictionary = COLONIST_SPECS[i]
-		_create_npc(spec["name"], spec["profession"], spec["scene"], spec["dir"], float(i + 1))
+	for i in PAIR_NAMES_AND_MODELS.size():
+		var spec: Dictionary = PAIR_NAMES_AND_MODELS[i]
+		var c_dir: Vector3 = PlanetTerrain.SPAWN_CLEARING_DIRS[int(spec["clearing"])].normalized()
+		var c_basis: Basis = world.get_surface_basis(c_dir)
+		var spawn_dir := (c_dir * PlanetTerrain.BASE_RADIUS + c_basis.x * float(spec["side"])).normalized()
+		var npc := _create_npc(str(spec["name"]), "Primitive", spec["scene"], spawn_dir, float(i + 1))
+		npc.home_pos = world.get_surface_point(c_dir)
 
 
 func _create_npc(p_name: String, p_prof: String, p_scene: PackedScene, p_dir: Vector3, seed_off: float) -> NpcAgent:
@@ -73,13 +85,14 @@ func _create_npc(p_name: String, p_prof: String, p_scene: PackedScene, p_dir: Ve
 	var dir: Vector3 = p_dir.normalized()
 	npc.global_position = world.get_surface_point(dir) + dir * 0.06
 	npc.global_basis = world.get_surface_basis(dir)
+	npc.home_pos = npc.global_position
 	world.npcs.append(npc)
 	npc.start_working_immediately()
 	return npc
 
 
 func _on_villager_spawn_requested(spawn_dir: Vector3, role: String) -> void:
-	if world.npcs.size() >= 5 or _recruit_idx >= RECRUIT_SPECS.size():
+	if world.npcs.size() >= ColonyWorld.MAX_POPULATION or _recruit_idx >= RECRUIT_SPECS.size():
 		return
 	var spec: Dictionary = RECRUIT_SPECS[_recruit_idx]
 	_recruit_idx += 1
@@ -87,6 +100,44 @@ func _on_villager_spawn_requested(spawn_dir: Vector3, role: String) -> void:
 	var npc := _create_npc(spec["name"], chosen_role, spec["scene"], spawn_dir, float(world.npcs.size() + 1))
 	var up := npc.global_position.normalized()
 	VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.0, "social")
+
+
+func _on_child_born_requested(parent_a: Node, parent_b: Node) -> void:
+	if world.npcs.size() >= ColonyWorld.MAX_POPULATION:
+		return
+	if not is_instance_valid(parent_a) or not is_instance_valid(parent_b):
+		return
+	var c_name: String = CHILD_NAMES[_child_idx % CHILD_NAMES.size()]
+	var spec: Dictionary = PAIR_NAMES_AND_MODELS[(_child_idx + 1) % PAIR_NAMES_AND_MODELS.size()]
+	_child_idx += 1
+	var pa := parent_a as Node3D
+	var pb := parent_b as Node3D
+	var mid_dir: Vector3 = ((pa.global_position + pb.global_position) * 0.5).normalized()
+	var child := _create_npc(c_name, parent_a.profession, spec["scene"], mid_dir, float(world.npcs.size() + 1))
+	child.is_child = true
+	child.age_days = 0.0
+	child.home_pos = parent_a.home_pos
+	child.hunger = 82.0
+	child.energy = 85.0
+	child.warmth = 85.0
+	child.social = 90.0
+	child.apply_age_scale()
+
+	# Organic kinship: child bonds strongly with parents and warmly with parents' close companions
+	child.modify_relationship(parent_a, 70.0)
+	child.modify_relationship(parent_b, 70.0)
+	parent_a.modify_relationship(child, 70.0)
+	parent_b.modify_relationship(child, 70.0)
+	for other in world.npcs:
+		if other == child or other == parent_a or other == parent_b or not is_instance_valid(other):
+			continue
+		if parent_a.get_relationship(other) >= 35.0 or parent_b.get_relationship(other) >= 35.0:
+			child.modify_relationship(other, 30.0)
+			other.modify_relationship(child, 30.0)
+
+	var up := child.global_position.normalized()
+	VfxFactory.spawn_burst(world.get_vfx_root(), child.global_position + up * 0.95, "social")
+	world.colony_stats_changed.emit()
 
 
 func _process(delta: float) -> void:

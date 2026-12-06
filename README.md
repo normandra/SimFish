@@ -7,19 +7,20 @@ A minimalist, high-craft 3D Dwarf-Fortress-inspired mini-colony simulation proto
 
 ## Features
 
-- **Ultra-Minimalist Dawn Era Start**: Begin on an untouched wild grassy planet with **only 2 primitive people (`Oog` and `Ada`)**, zero tools, zero fire, zero stockpiles, zero buildings, and zero streetlamps/electricity. They survive on wild berries, grass rest, and body warmth while experimenting to invent **Fire** (`Discover Fire`) first.
-- **Tech Tree & Civilization Progression**: Advance from `Dawn Era` -> `Fire Age` -> `Stone Age` -> `Timber Age` -> `Iron Age` (`Discover Fire`, `Stone Knapping`, `Seedcraft`, `Timber Carpentry`, `Deep Mining`, `Hearth Baking`, `Iron Smelting`). Building `Primitive Shelter`s and `Timber Cottage`s attracts new tribe members (`2` -> `5` villagers).
-- **Universal Entity Inspection & Camera Focus**: Left-click **anything** — Villagers, Trees, Berry Bushes, Stone/Copper/Iron Mine Veins, Construction Sites, or Completed Buildings — to inspect live data, and double-click or press `F` to focus the camera on it.
+- **Ultra-Minimalist Multi-Pair Dawn Era Start**: Begin on an enlarged (`R=15.0`, `FACE_RES=14`) wild grassy planet with **3 distanced pairs (6 primitives total: `Oog & Ada`, `Korg & Nara`, `Tuka & Luma`)**, zero tools, zero fire, zero stockpiles, zero buildings, and zero streetlamps/electricity. Each pair starts in its own local clearing with berries, trees, and stone outcrops.
+- **Emergent Tribal Dynamics (Zero Hardcoded Factions)**: Living and interacting nearby builds organic per-character **Relationships (`-100..+100`)**; bonded pairs **reproduce** (spawning growing child villagers with kinship bonds); villagers **craft weapons** (`Wood Club` -> `Stone Axe` -> `Iron Axe`) for deterrence and raiding; and during **scarcity**, desperate villagers **steal food** from low-relationship outsiders rather than trusted companions, triggering collective defense and trust fallout.
+- **Tech Tree & Civilization Progression**: Advance from `Dawn Era` -> `Fire Age` -> `Stone Age` -> `Timber Age` -> `Iron Age` (`Discover Fire`, `Stone Knapping`, `Seedcraft`, `Timber Carpentry`, `Deep Mining`, `Hearth Baking`, `Iron Smelting`). Both reproduction and housing scale population organically up to `14` villagers.
+- **Universal Entity Inspection & Camera Focus**: Left-click **anything** — Villagers (viewing Weapon, Power, Pockets, & Bonds), Trees, Berry Bushes, Stone/Copper/Iron Mine Veins, Construction Sites, or Completed Buildings — to inspect live data, and double-click or press `F` to focus the camera on it.
 - **Realistic Tree & Berry Ecology**: Trees (`TreeEntity`) grow from `Sprout` (`SEED`) -> `Sapling` -> `Mature` -> `Ancient` -> decaying `Stump` based on per-cell `soil_fertility` & `moisture`, naturally dispersing seeds onto valid fertile soil across the planet.
 - **Geological Digging & Mining (`MineNode`)**: Surface Stone quarries unlock with `Stone Knapping`, while `Deep Mining` unlocks Copper & Iron Ore excavation and deeper copper seam prospecting.
 - **Multi-Stage Construction**: Queue `Campfire Hearth`, `Camp Stockpile`, `Primitive Shelter`, `Timber Cottage`, `Market Bakery`, and `Village Forge` from the Build menu (or let villagers unlock and stake milestones automatically).
-- **Dynamic 3D Orbiting Sun & 4096px Orthogonal Shadows**: An actual 3D glowing Sun on a `85.0m` tilted orbit drives simultaneous day, twilight, night, and crisp `4096x4096` shadows across the planet globe.
+- **Dynamic 3D Orbiting Sun & 4096px Orthogonal Shadows**: An actual 3D glowing Sun on a `96.0m` tilted orbit drives simultaneous day, twilight, night, and crisp `4096x4096` shadows across the planet globe.
 
 ## Controls
 
 | Input | Action |
 | :--- | :--- |
-| `Mouse Wheel` / Trackpad pinch | Zoom in / out centered on the planet (`17.5m` to `68.0m`) |
+| `Mouse Wheel` / Trackpad pinch | Zoom in / out centered on the planet (`21.5m` to `78.0m`) |
 | `WASD` / `Arrow Keys` / `Right-Drag` / `Middle-Drag` | Orbit camera 360° around the planet center |
 | `Q` / `E` | Roll camera smoothly around view axis |
 | `Left-Click` anything | Select & inspect Villager, Tree, Bush, Mine Vein, or Building |

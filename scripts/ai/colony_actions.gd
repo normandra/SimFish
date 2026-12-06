@@ -6,7 +6,10 @@ extends RefCounted
 static func create_all() -> Array[GoapAction]:
 	return [
 		EatFromPantryAction.new(),
+		EatPocketFoodAction.new(),
 		EatWildBerriesAction.new(),
+		StealResourceAction.new(),
+		ShareFoodAction.new(),
 		ForageFoodAction.new(),
 		DeliverFoodAction.new(),
 		ChopWoodAction.new(),
@@ -14,6 +17,7 @@ static func create_all() -> Array[GoapAction]:
 		StokeCampfireAction.new(),
 		MineResourceAction.new(),
 		DeliverMineralAction.new(),
+		CraftWeaponAction.new(),
 		ResearchTechAction.new(),
 		BuildStructureAction.new(),
 		PlantSeedAction.new(),
@@ -22,6 +26,7 @@ static func create_all() -> Array[GoapAction]:
 		SleepAtBedAction.new(),
 		SleepOnGroundAction.new(),
 		ChatWithNpcAction.new(),
+		ReproduceAction.new(),
 		WorkAtForgeAction.new(),
 		BakeAtMarketAction.new(),
 		WanderCampAction.new(),
@@ -40,8 +45,11 @@ class EatFromPantryAction extends GoapAction:
 		preconditions = {"camp_has_food": true}
 		effects = {"is_hungry": false}
 
-	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
-		return world != null and world.has_food_storage()
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or not world.has_food_storage():
+			return false
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+		return anchor.distance_to(world.pantry_pos) <= 12.0
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		var b: Basis = world.get_surface_basis(world.pantry_pos)
@@ -84,11 +92,16 @@ class EatWildBerriesAction extends GoapAction:
 		effects = {"is_hungry": false}
 
 	func check_procedural_precondition(npc: Node, world: Node) -> bool:
-		return world != null and not world.has_food_storage() and world.has_available_bush(npc)
+		if world == null or npc == null:
+			return false
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+		var has_local_pantry: bool = world.has_food_storage() and anchor.distance_to(world.pantry_pos) <= 12.0
+		return (not has_local_pantry) and world.has_nearby_bush(anchor, 10.5, npc)
 
 	func get_target_position(npc: Node, world: Node) -> Vector3:
 		if _bush_id == -1:
-			_bush_id = world.claim_nearest_bush(npc.global_position, npc)
+			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+			_bush_id = world.claim_nearest_bush_within(anchor, 10.5, npc)
 		if _bush_id == -1:
 			return npc.global_position
 		return world.get_bush_pos(_bush_id)
@@ -97,7 +110,8 @@ class EatWildBerriesAction extends GoapAction:
 		_elapsed = 0.0
 		_vfx_cd = 0.3
 		if _bush_id == -1:
-			_bush_id = world.claim_nearest_bush(npc.global_position, npc)
+			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+			_bush_id = world.claim_nearest_bush_within(anchor, 10.5, npc)
 		return _bush_id != -1
 
 	func perform(npc: Node, world: Node, delta: float) -> int:
@@ -110,6 +124,7 @@ class EatWildBerriesAction extends GoapAction:
 		if _elapsed >= 2.8:
 			world.complete_bush_forage(_bush_id, npc)
 			npc.hunger = minf(100.0, npc.hunger + 52.0)
+			npc.personal_food = mini(3, npc.personal_food + 1)
 			_bush_id = -1
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -187,8 +202,11 @@ class DeliverFoodAction extends GoapAction:
 		preconditions = {"has_food_item": true}
 		effects = {"camp_has_food": true, "pantry_stocked": true, "has_food_item": false}
 
-	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
-		return world != null and world.has_food_storage()
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or not world.has_food_storage():
+			return false
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+		return anchor.distance_to(world.pantry_pos) <= 12.0
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		var b: Basis = world.get_surface_basis(world.pantry_pos)
@@ -452,22 +470,25 @@ class ResearchTechAction extends GoapAction:
 		var tid: String = world.tech_tree.active_tech_id
 		return not tid.is_empty() and world.tech_tree.can_research(tid)
 
-	func get_target_position(_npc: Node, world: Node) -> Vector3:
-		var b: Basis = world.get_surface_basis(world.research_pos)
-		return world.get_surface_point(world.research_pos + b.z * 1.25)
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		var anchor: Vector3 = world.research_pos
+		if npc.home_pos != Vector3.ZERO and npc.home_pos.distance_to(world.research_pos) > 9.0:
+			anchor = npc.home_pos
+		var b: Basis = world.get_surface_basis(anchor)
+		return world.get_surface_point(anchor + b.z * 1.25)
 
 	func on_start(_npc: Node, world: Node) -> bool:
 		_elapsed = 0.0
 		_vfx_cd = 0.35
 		return not world.tech_tree.active_tech_id.is_empty()
 
-	func perform(_npc: Node, world: Node, delta: float) -> int:
+	func perform(npc: Node, world: Node, delta: float) -> int:
 		_elapsed += delta
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.95
-			var up: Vector3 = world.research_pos.normalized()
-			VfxFactory.spawn_burst(world.get_vfx_root(), world.research_pos + up * 1.1, "social")
+			var up: Vector3 = npc.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.05, "social")
 		if _elapsed >= 3.2:
 			world.tech_tree.add_research_points(6.5)
 			return Status.COMPLETED
@@ -625,6 +646,7 @@ class WarmUpAtFireAction extends GoapAction:
 
 class HuddleForWarmthAction extends GoapAction:
 	var _elapsed: float = 0.0
+	var _partner: Node = null
 
 	func _init() -> void:
 		id = "huddle_warmth"
@@ -637,22 +659,48 @@ class HuddleForWarmthAction extends GoapAction:
 	func check_procedural_precondition(_npc: Node, world: Node) -> bool:
 		return world != null and (not world.is_building_completed("hearth") or world.campfire_fuel <= 8.0)
 
-	func get_target_position(npc: Node, world: Node) -> Vector3:
+	func _find_warmth_partner(npc: Node, world: Node) -> Node:
+		var best: Node = null
+		var best_score := -INF
 		for other in world.npcs:
-			if other != npc and is_instance_valid(other) and not other.is_dragged:
-				return world.get_surface_point(other.global_position)
-		return world.campfire_pos
+			if other == npc or not is_instance_valid(other) or other.is_dragged:
+				continue
+			var rel: float = npc.get_relationship(other)
+			if rel < -10.0:
+				continue
+			var d: float = npc.global_position.distance_to(other.global_position)
+			var score: float = rel * 0.4 - d * 2.0
+			if score > best_score:
+				best_score = score
+				best = other
+		return best
 
-	func on_start(_npc: Node, _world: Node) -> bool:
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _partner == null or not is_instance_valid(_partner):
+			_partner = _find_warmth_partner(npc, world)
+		if _partner != null:
+			return world.get_surface_point(_partner.global_position)
+		return npc.home_pos if npc.home_pos != Vector3.ZERO else world.campfire_pos
+
+	func on_start(npc: Node, world: Node) -> bool:
 		_elapsed = 0.0
+		if _partner == null or not is_instance_valid(_partner):
+			_partner = _find_warmth_partner(npc, world)
 		return true
 
 	func perform(npc: Node, _world: Node, delta: float) -> int:
 		_elapsed += delta
-		npc.warmth = minf(100.0, npc.warmth + 10.5 * delta)
-		if _elapsed >= 3.2 or npc.warmth >= 82.0:
+		npc.warmth = minf(100.0, npc.warmth + 12.5 * delta)
+		if _elapsed >= 3.5 or npc.warmth >= 82.0:
+			if _partner != null and is_instance_valid(_partner) and npc.global_position.distance_to(_partner.global_position) <= 3.2:
+				npc.modify_relationship(_partner, 10.0)
+				_partner.modify_relationship(npc, 10.0)
+			_partner = null
 			return Status.COMPLETED
 		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_partner = null
 
 	func get_active_anim() -> String:
 		return "sit"
@@ -731,8 +779,9 @@ class SleepOnGroundAction extends GoapAction:
 	func get_target_position(npc: Node, world: Node) -> Vector3:
 		if _spot == Vector3.ZERO:
 			var ang := float(npc.get_instance_id() % 360) * 0.017453
-			var b: Basis = world.get_surface_basis(world.campfire_pos)
-			_spot = world.get_surface_point(world.campfire_pos + (b.x * cos(ang) + b.z * sin(ang)) * 2.1)
+			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else world.campfire_pos
+			var b: Basis = world.get_surface_basis(anchor)
+			_spot = world.get_surface_point(anchor + (b.x * cos(ang) + b.z * sin(ang)) * 1.9)
 		return _spot
 
 	func on_start(_npc: Node, _world: Node) -> bool:
@@ -780,15 +829,21 @@ class ChatWithNpcAction extends GoapAction:
 		if world == null:
 			return null
 		var best: Node = null
-		var best_dist := INF
+		var best_score := -INF
 		for other in world.npcs:
 			if other == npc or not is_instance_valid(other):
 				continue
 			if other.is_dragged or other.is_sleeping():
 				continue
-			var d: float = npc.global_position.distance_squared_to(other.global_position)
-			if d < best_dist:
-				best_dist = d
+			var d: float = npc.global_position.distance_to(other.global_position)
+			if d > 11.0:
+				continue
+			var rel: float = npc.get_relationship(other)
+			if rel < -15.0:
+				continue
+			var score: float = rel * 0.35 - d * 1.5
+			if score > best_score:
+				best_score = score
 				best = other
 		return best
 
@@ -809,18 +864,20 @@ class ChatWithNpcAction extends GoapAction:
 	func perform(npc: Node, world: Node, delta: float) -> int:
 		if _partner == null or not is_instance_valid(_partner) or _partner.is_dragged:
 			return Status.FAILED
-		if npc.global_position.distance_to(_partner.global_position) > 3.8:
+		if npc.global_position.distance_to(_partner.global_position) > 4.5:
 			return Status.FAILED
 		_elapsed += delta
 		_vfx_cd -= delta
 		npc.face_toward(_partner.global_position, delta)
-		npc.social = minf(100.0, npc.social + 15.0 * delta)
-		_partner.social = minf(100.0, _partner.social + 10.0 * delta)
+		npc.social = minf(100.0, npc.social + 18.0 * delta)
+		_partner.social = minf(100.0, _partner.social + 12.0 * delta)
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 1.15
 			var mid: Vector3 = (npc.global_position + _partner.global_position) * 0.5
 			VfxFactory.spawn_burst(world.get_vfx_root(), mid + mid.normalized() * 1.15, "social")
 		if _elapsed >= 3.2 or npc.social >= 92.0:
+			npc.modify_relationship(_partner, 16.0)
+			_partner.modify_relationship(npc, 16.0)
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -925,18 +982,19 @@ class WanderCampAction extends GoapAction:
 		preconditions = {}
 		effects = {"patrolled": true}
 
-	func get_target_position(_npc: Node, world: Node) -> Vector3:
+	func get_target_position(npc: Node, world: Node) -> Vector3:
 		if _target == Vector3.ZERO:
-			var b: Basis = world.get_surface_basis(world.campfire_pos)
+			var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else world.campfire_pos
+			var b: Basis = world.get_surface_basis(anchor)
 			for _attempt in 10:
 				var angle := randf_range(0.0, TAU)
-				var r := randf_range(2.2, 5.2)
-				var cand: Vector3 = world.campfire_pos + (b.x * cos(angle) + b.z * sin(angle)) * r
+				var r := randf_range(2.0, 5.0)
+				var cand: Vector3 = anchor + (b.x * cos(angle) + b.z * sin(angle)) * r
 				if world != null and not world.is_water_at_dir(cand):
 					_target = world.get_surface_point(cand)
 					break
 			if _target == Vector3.ZERO:
-				_target = world.get_surface_point(world.campfire_pos + b.x * 2.2)
+				_target = world.get_surface_point(anchor + b.x * 1.8)
 		return _target
 
 	func on_start(_npc: Node, _world: Node) -> bool:
@@ -955,3 +1013,368 @@ class WanderCampAction extends GoapAction:
 
 	func get_active_anim() -> String:
 		return "idle"
+
+
+class EatPocketFoodAction extends GoapAction:
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "eat_pocket"
+		display_name = "Eat Rations"
+		cost = 0.6
+		interaction_range = 999.0
+		preconditions = {"has_pocket_food": true}
+		effects = {"is_hungry": false}
+
+	func check_procedural_precondition(npc: Node, _world: Node) -> bool:
+		return npc != null and npc.personal_food > 0
+
+	func get_target_position(npc: Node, _world: Node) -> Vector3:
+		return npc.global_position
+
+	func on_start(npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.2
+		return npc.personal_food > 0
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.8
+			var up: Vector3 = npc.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 0.8, "eat")
+		if _elapsed >= 1.6:
+			if npc.personal_food <= 0:
+				return Status.FAILED
+			npc.personal_food -= 1
+			npc.hunger = minf(100.0, npc.hunger + 48.0)
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func get_active_anim() -> String:
+		return "interact-right"
+
+
+class ShareFoodAction extends GoapAction:
+	var _recipient: Node = null
+	var _elapsed: float = 0.0
+
+	func _init() -> void:
+		id = "share_food"
+		display_name = "Share Food"
+		cost = 1.1
+		interaction_range = 1.9
+		preconditions = {}
+		effects = {"shared_food": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		return npc != null and npc.personal_food >= 2 and _find_hungry_friend(npc, world) != null
+
+	func _find_hungry_friend(npc: Node, world: Node) -> Node:
+		if world == null:
+			return null
+		var best: Node = null
+		var best_score := -INF
+		for other in world.npcs:
+			if other == npc or not is_instance_valid(other) or other.is_dragged:
+				continue
+			var rel: float = npc.get_relationship(other)
+			if rel < 25.0 or other.hunger >= 55.0:
+				continue
+			var d: float = npc.global_position.distance_to(other.global_position)
+			if d > 8.0:
+				continue
+			var score: float = rel - d * 2.0 + (60.0 - other.hunger)
+			if score > best_score:
+				best_score = score
+				best = other
+		return best
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _recipient == null or not is_instance_valid(_recipient):
+			_recipient = _find_hungry_friend(npc, world)
+		return _recipient.global_position if _recipient != null else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_recipient = _find_hungry_friend(npc, world)
+		return _recipient != null and npc.personal_food >= 2
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _recipient == null or not is_instance_valid(_recipient) or _recipient.is_dragged:
+			return Status.FAILED
+		_elapsed += delta
+		npc.face_toward(_recipient.global_position, delta)
+		if _elapsed >= 1.2:
+			if npc.personal_food <= 0:
+				return Status.FAILED
+			npc.personal_food -= 1
+			_recipient.hunger = minf(100.0, _recipient.hunger + 48.0)
+			npc.modify_relationship(_recipient, 14.0)
+			_recipient.modify_relationship(npc, 18.0)
+			var mid: Vector3 = (npc.global_position + _recipient.global_position) * 0.5
+			VfxFactory.spawn_burst(world.get_vfx_root(), mid + mid.normalized() * 0.9, "social")
+			_recipient = null
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_recipient = null
+
+	func get_active_anim() -> String:
+		return "pick-up"
+
+
+class CraftWeaponAction extends GoapAction:
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+	var _craft_pos: Vector3 = Vector3.ZERO
+
+	func _init() -> void:
+		id = "craft_weapon"
+		display_name = "Craft Weapon"
+		cost = 1.8
+		interaction_range = 1.9
+		preconditions = {}
+		effects = {"has_best_weapon": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.is_child:
+			return false
+		return npc.weapon_kind != npc.get_desired_weapon_kind()
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _craft_pos == Vector3.ZERO:
+			var desired: String = npc.get_desired_weapon_kind()
+			if desired == "iron_axe" and world.is_building_completed("forge") and npc.home_pos.distance_to(world.forge_pos) <= 12.0:
+				var b: Basis = world.get_surface_basis(world.forge_pos)
+				_craft_pos = world.get_surface_point(world.forge_pos - b.x * 1.4)
+			else:
+				var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else world.campfire_pos
+				var best_tree_pos: Vector3 = Vector3.ZERO
+				var best_d := 11.0 * 11.0
+				for t in world.trees:
+					if is_instance_valid(t) and t.stage != TreeEntity.Stage.STUMP:
+						var d: float = anchor.distance_squared_to(t.global_position)
+						if d < best_d:
+							best_d = d
+							best_tree_pos = t.global_position
+				_craft_pos = best_tree_pos if best_tree_pos != Vector3.ZERO else anchor
+		return _craft_pos
+
+	func on_start(npc: Node, _world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.25
+		return npc.weapon_kind != npc.get_desired_weapon_kind()
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		_elapsed += delta
+		_vfx_cd -= delta
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.75
+			var up: Vector3 = npc.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 0.85, "chop")
+		if _elapsed >= 2.6:
+			var desired: String = npc.get_desired_weapon_kind()
+			npc.equip_weapon(desired)
+			_craft_pos = Vector3.ZERO
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_craft_pos = Vector3.ZERO
+
+	func get_active_anim() -> String:
+		return "attack-melee-right"
+
+
+class ReproduceAction extends GoapAction:
+	var _partner: Node = null
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "reproduce"
+		display_name = "Raise Child"
+		cost = 1.5
+		interaction_range = 1.9
+		preconditions = {}
+		effects = {"reproduced": true}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.is_child or npc.repro_cooldown > 0.0:
+			return false
+		if world.npcs.size() >= ColonyWorld.MAX_POPULATION:
+			return false
+		return _find_bonded_partner(npc, world) != null
+
+	func _find_bonded_partner(npc: Node, world: Node) -> Node:
+		if world == null:
+			return null
+		var best: Node = null
+		var best_rel := 54.9
+		for other in world.npcs:
+			if other == npc or not is_instance_valid(other) or other.is_child or other.is_dragged:
+				continue
+			if other.repro_cooldown > 0.0 or other.hunger < 50.0 or other.energy < 42.0:
+				continue
+			if npc.global_position.distance_to(other.global_position) > 9.5:
+				continue
+			var r1: float = npc.get_relationship(other)
+			var r2: float = other.get_relationship(npc)
+			if r1 >= 55.0 and r2 >= 55.0 and r1 > best_rel:
+				best_rel = r1
+				best = other
+		return best
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _partner == null or not is_instance_valid(_partner):
+			_partner = _find_bonded_partner(npc, world)
+		return _partner.global_position if _partner != null else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.3
+		_partner = _find_bonded_partner(npc, world)
+		return _partner != null
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _partner == null or not is_instance_valid(_partner) or _partner.is_dragged:
+			return Status.FAILED
+		_elapsed += delta
+		_vfx_cd -= delta
+		npc.face_toward(_partner.global_position, delta)
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.85
+			var mid: Vector3 = (npc.global_position + _partner.global_position) * 0.5
+			VfxFactory.spawn_burst(world.get_vfx_root(), mid + mid.normalized() * 1.1, "social")
+		if _elapsed >= 2.5:
+			npc.repro_cooldown = 55.0
+			_partner.repro_cooldown = 55.0
+			npc.modify_relationship(_partner, 12.0)
+			_partner.modify_relationship(npc, 12.0)
+			world.request_child_birth(npc, _partner)
+			_partner = null
+			return Status.COMPLETED
+		return Status.RUNNING
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_partner = null
+
+	func get_active_anim() -> String:
+		return "emote-yes"
+
+
+class StealResourceAction extends GoapAction:
+	var _target_npc: Node = null
+	var _elapsed: float = 0.0
+	var _vfx_cd: float = 0.0
+
+	func _init() -> void:
+		id = "steal_food"
+		display_name = "Steal Food"
+		cost = 3.5
+		interaction_range = 1.95
+		preconditions = {}
+		effects = {"is_hungry": false}
+
+	func check_procedural_precondition(npc: Node, world: Node) -> bool:
+		if world == null or npc == null or npc.personal_food > 0 or npc.hunger >= 52.0:
+			return false
+		var anchor: Vector3 = npc.home_pos if npc.home_pos != Vector3.ZERO else npc.global_position
+		if world.has_food_storage() and world.food_stock > 0 and anchor.distance_to(world.pantry_pos) <= 12.0:
+			return false
+		if world.has_nearby_bush(anchor, 10.5, npc):
+			return false
+		return find_steal_target(npc, world) != null
+
+	static func find_steal_target(npc: Node, world: Node) -> Node:
+		if world == null or npc == null:
+			return null
+		var best: Node = null
+		var best_score := -INF
+		for other in world.npcs:
+			if other == npc or not is_instance_valid(other) or other.is_dragged:
+				continue
+			if other.personal_food <= 0 and other.carried_item != "food":
+				continue
+			var rel: float = npc.get_relationship(other)
+			# Strongly protects companions/family; only desperate starvation overrides high affinity
+			if rel >= 25.0 and npc.hunger >= 8.0:
+				continue
+			var d: float = npc.global_position.distance_to(other.global_position)
+			var pwr_diff: float = npc.get_combat_power() - other.get_combat_power()
+			var score: float = (100.0 - rel * 1.6) + pwr_diff * 18.0 - d * 0.45
+			if score > best_score:
+				best_score = score
+				best = other
+		return best
+
+	func get_target_position(npc: Node, world: Node) -> Vector3:
+		if _target_npc == null or not is_instance_valid(_target_npc):
+			_target_npc = find_steal_target(npc, world)
+		return _target_npc.global_position if _target_npc != null else npc.global_position
+
+	func on_start(npc: Node, world: Node) -> bool:
+		_elapsed = 0.0
+		_vfx_cd = 0.25
+		_target_npc = find_steal_target(npc, world)
+		return _target_npc != null
+
+	func perform(npc: Node, world: Node, delta: float) -> int:
+		if _target_npc == null or not is_instance_valid(_target_npc) or _target_npc.is_dragged:
+			return Status.FAILED
+		if _target_npc.personal_food <= 0 and _target_npc.carried_item != "food":
+			return Status.FAILED
+		_elapsed += delta
+		_vfx_cd -= delta
+		npc.face_toward(_target_npc.global_position, delta)
+		_target_npc.face_toward(npc.global_position, delta)
+		if _vfx_cd <= 0.0:
+			_vfx_cd = 0.55
+			var mid: Vector3 = (npc.global_position + _target_npc.global_position) * 0.5
+			VfxFactory.spawn_burst(world.get_vfx_root(), mid + mid.normalized() * 0.9, "stoke")
+		if _elapsed >= 1.5:
+			var outcome: bool = resolve_steal_encounter(npc, _target_npc, world)
+			_target_npc = null
+			return Status.COMPLETED if outcome else Status.FAILED
+		return Status.RUNNING
+
+	static func resolve_steal_encounter(thief: Node, victim: Node, world: Node) -> bool:
+		var thief_pwr: float = thief.get_combat_power() + 0.15
+		var victim_pwr: float = victim.get_combat_power()
+		# Emergent group solidarity: nearby allies of the victim help defend!
+		for witness in world.npcs:
+			if witness == thief or witness == victim or not is_instance_valid(witness) or witness.is_dragged:
+				continue
+			var w_rel: float = witness.get_relationship(victim)
+			var w_dist: float = witness.global_position.distance_to(victim.global_position)
+			if w_dist <= 5.5 and w_rel >= 25.0:
+				victim_pwr += 0.45
+			if w_dist <= 7.5 and w_rel >= 20.0:
+				witness.modify_relationship(thief, -24.0)
+				thief.modify_relationship(witness, -12.0)
+
+		victim.modify_relationship(thief, -45.0)
+		thief.modify_relationship(victim, -22.0)
+
+		var up: Vector3 = victim.global_position.normalized()
+		if thief_pwr >= victim_pwr:
+			if victim.personal_food > 0:
+				victim.personal_food -= 1
+			elif victim.carried_item == "food":
+				victim.set_carried_item("")
+			thief.hunger = minf(100.0, thief.hunger + 50.0)
+			VfxFactory.spawn_burst(world.get_vfx_root(), victim.global_position + up * 0.95, "chop")
+			return true
+		else:
+			VfxFactory.spawn_burst(world.get_vfx_root(), thief.global_position + up * 0.95, "land")
+			return false
+
+	func on_abort(_npc: Node, _world: Node) -> void:
+		_target_npc = null
+
+	func get_active_anim() -> String:
+		return "attack-melee-right"

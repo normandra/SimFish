@@ -23,6 +23,7 @@ func _run_all() -> void:
 	await _test_camera_solar_and_shadows()
 	await _test_dawn_start_and_progression()
 	await _test_live_planet_and_drag()
+	await _test_tribes_relationships_weapons_and_stealing()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -45,6 +46,8 @@ func _test_goap_planner_chains() -> void:
 	root.add_child(dummy_world)
 	var dummy_npc := NpcAgent.new()
 	dummy_world.add_child(dummy_npc)
+	dummy_npc.global_position = dummy_world.get_surface_point(Vector3.UP)
+	dummy_npc.home_pos = dummy_npc.global_position
 	var actions := ColonyActions.create_all()
 
 	# 1. Dawn Era bare-hands plans (zero buildings)
@@ -54,6 +57,7 @@ func _test_goap_planner_chains() -> void:
 		"is_cold": true,
 		"camp_has_food": false,
 		"has_food_item": false,
+		"has_pocket_food": false,
 		"camp_fire_low": true,
 		"has_wood": false,
 		"has_mineral": false,
@@ -114,7 +118,7 @@ func _test_camera_solar_and_shadows() -> void:
 
 	var cam: RtsCamera = main.rts_camera
 	_assert(cam.global_position.distance_to(Vector3.ZERO) < 0.001, "RtsCamera must pivot on planet center")
-	for z in [RtsCamera.MIN_ZOOM, 26.5, RtsCamera.MAX_ZOOM]:
+	for z in [RtsCamera.MIN_ZOOM, 33.5, RtsCamera.MAX_ZOOM]:
 		cam.set_overview_zoom(z)
 		await process_frame
 		_assert(is_zero_approx(cam.camera.position.x) and is_zero_approx(cam.camera.position.y), "Camera offset non-zero at zoom %.1f" % z)
@@ -163,8 +167,14 @@ func _test_dawn_start_and_progression() -> void:
 	var cam: RtsCamera = main.rts_camera
 	var lighting: VillageLighting = world.lighting
 
-	# Assert true ultra-minimalist Dawn Era start
-	_assert(world.npcs.size() == 2, "Expected 2 primitive people at start, got %d" % world.npcs.size())
+	# Assert true ultra-minimalist Dawn Era start with 3 distanced primitive pairs (6 people total)
+	_assert(PlanetTerrain.BASE_RADIUS == 15.0 and PlanetTerrain.FACE_RES == 14, "Expected enlarged planet (R=15.0, FACE_RES=14)")
+	_assert(world.npcs.size() == 6, "Expected 6 primitive people (3 distanced pairs) at start, got %d" % world.npcs.size())
+	var pair_0_dist: float = world.npcs[0].global_position.distance_to(world.npcs[1].global_position)
+	var pair_0_2_dist: float = world.npcs[0].global_position.distance_to(world.npcs[2].global_position)
+	var pair_2_4_dist: float = world.npcs[2].global_position.distance_to(world.npcs[4].global_position)
+	_assert(pair_0_dist < 3.5, "Pair 0 partners should start near each other (%.2f)" % pair_0_dist)
+	_assert(pair_0_2_dist > 10.0 and pair_2_4_dist > 10.0, "Pairs must start well distanced (%.1f, %.1f)" % [pair_0_2_dist, pair_2_4_dist])
 	_assert(world.buildings.is_empty(), "Expected 0 prebuilt buildings at Dawn Era start")
 	_assert(world.bed_slots.is_empty(), "Expected 0 prebuilt bedrolls at Dawn Era start")
 	_assert(world.food_stock == 0 and world.wood_stock == 0 and world.stone_stock == 0 and world.ore_stock == 0, "Expected 0 starting stockpiles")
@@ -241,12 +251,12 @@ func _test_dawn_start_and_progression() -> void:
 	shelter.add_work(105.0)
 	world.complete_building(shelter)
 	await process_frame
-	_assert(world.npcs.size() == 3, "Expected 3rd villager to join after Primitive Shelter completed (got %d)" % world.npcs.size())
+	_assert(world.npcs.size() == 7, "Expected 7th villager to join after Primitive Shelter completed (got %d)" % world.npcs.size())
 	_assert(world.bed_slots.size() >= 2, "Expected camp bedrolls after completing Primitive Shelter")
 
 	main.queue_free()
 	await process_frame
-	print("[OK] 2-person Dawn start, Fire invention, hearth shadow check, Stone mining, and shelter recruitment verified")
+	print("[OK] Multi-pair Dawn start, Fire invention, hearth shadow check, Stone mining, and shelter recruitment verified")
 
 
 func _test_live_planet_and_drag() -> void:
@@ -256,11 +266,12 @@ func _test_live_planet_and_drag() -> void:
 	await process_frame
 
 	var world: ColonyWorld = main.world
-	_assert(world != null and world.npcs.size() == 2, "Expected 2 starting primitives")
-	_assert(world.planet_terrain != null and world.planet_terrain.vertex_count > 2000, "PlanetTerrain mesh missing")
+	_assert(world != null and world.npcs.size() == 6, "Expected 6 starting primitives across 3 pairs")
+	_assert(world.planet_terrain != null and world.planet_terrain.vertex_count > 3000, "PlanetTerrain mesh missing")
 
-	var far_path := world.find_path(Vector3(0, 11.5, 0), Vector3(0, -11.5, 0))
-	_assert(far_path.size() > 5, "Expected global AStar3D path across planet faces")
+	var far_path := world.find_path(Vector3(0, PlanetTerrain.BASE_RADIUS, 0), Vector3(0, -PlanetTerrain.BASE_RADIUS, 0))
+	var cross_pair_path := world.find_path(world.npcs[0].global_position, world.npcs[2].global_position)
+	_assert(far_path.size() > 5 and cross_pair_path.size() > 5, "Expected global AStar3D path across planet faces & clearings")
 
 	for npc in world.npcs:
 		_assert(npc.current_action_name != "Idle" and npc.current_action_name != "Thinking...", "Primitive %s should start working: %s" % [npc.npc_name, npc.current_action_name])
@@ -269,7 +280,7 @@ func _test_live_planet_and_drag() -> void:
 	var dragged: NpcAgent = world.npcs[0]
 	var base_r := dragged.global_position.length()
 	dragged.begin_drag()
-	dragged.update_drag_target(Vector3(-0.27, 0.94, -0.14) * 11.5, 0.1)
+	dragged.update_drag_target(Vector3(-0.27, 0.94, -0.14) * PlanetTerrain.BASE_RADIUS, 0.1)
 	_assert(dragged.is_dragged and dragged.global_position.length() > base_r + 1.0, "Radial drag lift failed")
 	dragged.end_drag(world)
 	for _j in 55:
@@ -278,7 +289,85 @@ func _test_live_planet_and_drag() -> void:
 
 	main.queue_free()
 	await process_frame
-	print("[OK] Untouched PlanetTerrain, radial Jolt drag-drop, and 2-primitive active start verified")
+	print("[OK] Enlarged PlanetTerrain, cross-clearing A*, radial Jolt drag-drop, and 6-primitive start verified")
+
+
+func _test_tribes_relationships_weapons_and_stealing() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	var world: ColonyWorld = main.world
+	var oog: NpcAgent = world.npcs[0]
+	var ada: NpcAgent = world.npcs[1]
+	var korg: NpcAgent = world.npcs[2]
+	var nara: NpcAgent = world.npcs[3]
+
+	# 1. Proximity bonding organically increases pair relationship without hardcoded tribes
+	for _i in 6:
+		oog._rel_tick_acc = 0.5
+		oog._tick_lifecycle_and_bonds(0.05)
+	_assert(oog.get_relationship(ada) >= 2.0, "Proximity should build relationship with nearby companion")
+	_assert(is_zero_approx(oog.get_relationship(korg)), "Distant stranger should remain neutral (0.0)")
+
+	# 2. Weapon crafting progression (Wood Club -> Stone Axe -> Iron Axe)
+	var craft := ColonyActions.CraftWeaponAction.new()
+	_assert(craft.check_procedural_precondition(oog, world), "Primitive should be able to craft wood club")
+	craft.perform(oog, world, 3.0)
+	_assert(oog.weapon_kind == "wood_club" and oog.get_combat_power() > 1.5, "Expected wood_club weapon equipped")
+	world.tech_tree.unlock_tech("fire_making")
+	world.tech_tree.unlock_tech("stone_tools")
+	craft.perform(korg, world, 3.0)
+	_assert(korg.weapon_kind == "stone_axe" and korg.get_combat_power() > oog.get_combat_power(), "Stone axe should overpower wood club")
+
+	# 3. Reproduction between bonded pair spawns child villager with strong kinship bonds
+	oog.modify_relationship(ada, 65.0)
+	ada.modify_relationship(oog, 65.0)
+	oog.repro_cooldown = 0.0
+	ada.repro_cooldown = 0.0
+	oog.hunger = 80.0; ada.hunger = 80.0
+	oog.energy = 80.0; ada.energy = 80.0
+	var repro := ColonyActions.ReproduceAction.new()
+	_assert(repro.on_start(oog, world), "Bonded healthy pair should start ReproduceAction")
+	repro.perform(oog, world, 3.0)
+	await process_frame
+	_assert(world.npcs.size() == 7, "Reproduction should spawn 7th child villager (got %d)" % world.npcs.size())
+	var child: NpcAgent = world.npcs[6]
+	_assert(child.is_child and child.get_relationship(oog) >= 50.0 and child.get_relationship(ada) >= 50.0, "Child should bond with both parents")
+
+	# 4. Emergent scarcity-driven stealing: target low-relationship outsider, never close companion
+	for b in world.bushes:
+		b.berries_count = 0
+		b.regrow_progress = 0.0
+		b._sync_berry_visuals()
+	world.food_stock = 0
+	oog.personal_food = 0
+	oog.hunger = 25.0
+	ada.personal_food = 2
+	korg.personal_food = 2
+	nara.personal_food = 1
+
+	var chosen_target: Node = ColonyActions.StealResourceAction.find_steal_target(oog, world)
+	_assert(chosen_target != null and chosen_target != ada, "Scarcity stealing must target low-relationship outsider, never bonded companion Ada!")
+
+	# Armed Korg (stone_axe) + friend Nara nearby should repel weaker Oog (wood_club)
+	korg.modify_relationship(nara, 60.0)
+	nara.modify_relationship(korg, 60.0)
+	var repelled := not ColonyActions.StealResourceAction.resolve_steal_encounter(oog, korg, world)
+	_assert(repelled, "Armed defender with friend should repel weaker thief")
+	_assert(korg.get_relationship(oog) < -30.0 and nara.get_relationship(oog) < -15.0, "Victim & nearby friend must lose relationship toward thief")
+
+	# Better-armed thief (iron_axe) succeeds when confronting weaker unarmed victim
+	world.tech_tree.unlock_tech("metallurgy")
+	oog.equip_weapon("iron_axe")
+	nara.equip_weapon("")
+	var stole_ok := ColonyActions.StealResourceAction.resolve_steal_encounter(oog, nara, world)
+	_assert(stole_ok and nara.personal_food == 0 and oog.hunger > 60.0, "Armed thief should successfully steal food from unarmed outsider")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Emergent bonding, weapon crafting, reproduction, & scarcity stealing/defense verified")
 
 
 func _test_all_goap_goals_on_planet() -> void:
@@ -302,7 +391,7 @@ func _test_all_goap_goals_on_planet() -> void:
 	var p1_chatted := false
 	var earned_rp := false
 
-	for _t in 850:
+	for _t in 1150:
 		await physics_frame
 		await process_frame
 		if p0.hunger > 62.0:
@@ -337,8 +426,15 @@ func _test_all_goap_goals_on_planet() -> void:
 		world.complete_building(ss)
 	elif world.can_queue_building("stockpile"):
 		world.complete_building(world.queue_building("stockpile"))
+	world._auto_build_timer = 99.0
+	var active_site := world.get_active_construction_site()
+	if active_site != null:
+		world.buildings.erase(active_site)
+		active_site.queue_free()
 	world.food_stock = 0
-	world.campfire_fuel = 18.0
+	world.campfire_fuel = 26.0
+	p0.personal_food = 0; p1.personal_food = 0
+	p0.set_carried_item(""); p1.set_carried_item("")
 	p0.hunger = 25.0; p0.energy = 95.0; p0.warmth = 95.0; p0.social = 95.0; p0._abort_current_plan()
 	p1.hunger = 95.0; p1.energy = 95.0; p1.warmth = 24.0; p1.social = 95.0; p1._abort_current_plan()
 
@@ -346,7 +442,7 @@ func _test_all_goap_goals_on_planet() -> void:
 	var fire_stoked := false
 	var fed_from_stockpile := false
 	var warmed_at_hearth := false
-	for _t2 in 950:
+	for _t2 in 1350:
 		await physics_frame
 		await process_frame
 		if world.food_stock >= 1:
@@ -360,8 +456,8 @@ func _test_all_goap_goals_on_planet() -> void:
 		if food_stored and fire_stoked and fed_from_stockpile and warmed_at_hearth:
 			break
 
-	_assert(food_stored and fed_from_stockpile, "Upgraded Forage->Deliver->Eat failed on planet")
-	_assert(fire_stoked and warmed_at_hearth, "Upgraded Chop->Stoke->Warm failed on planet")
+	_assert(food_stored and fed_from_stockpile, "Upgraded Forage->Deliver->Eat failed on planet (stored=%s fed=%s h=%.1f stock=%d act=%s)" % [str(food_stored), str(fed_from_stockpile), p0.hunger, world.food_stock, p0.current_action_name])
+	_assert(fire_stoked and warmed_at_hearth, "Upgraded Chop->Stoke->Warm failed on planet (stoked=%s warmed=%s w=%.1f fuel=%.1f act=%s)" % [str(fire_stoked), str(warmed_at_hearth), p1.warmth, world.campfire_fuel, p1.current_action_name])
 
 	main.queue_free()
 	await process_frame

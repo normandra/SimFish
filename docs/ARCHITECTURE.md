@@ -5,25 +5,25 @@ SimFish is structured as a minimal, self-contained Godot 4.7.2 (`GL Compatibilit
 ## Directory Layout
 
 - `scenes/main.tscn` — Root scene attaching `scripts/main.gd`.
-- `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), universal inspection/focus, tech/build commands, spawning 2 primitive starters (`Oog` & `Ada`) and welcoming new recruits as shelters/cottages complete.
+- `scripts/main.gd` — Orchestrates `ColonyWorld`, `RtsCamera`, `NpcInteraction`, `ColonyHud`, simulation speed (`0x`, `1x`, `2x`), universal inspection/focus, tech/build commands, spawning 3 distanced primitive pairs (`Oog & Ada`, `Korg & Nara`, `Tuka & Luma`) across 3 habitable clearings, plus handling organic child births (`_on_child_born_requested`) and shelter recruitment.
 - `scripts/sim/`
   - `tech_tree.gd` (`TechTree`) — Tracks the 7-tech progression (`fire_making`, `stone_tools`, `silviculture`, `timber_framing`, `deep_mining`, `hearth_baking`, `metallurgy`) starting in `"Dawn Era"` with `0.70x` bare-hands work speed.
 - `scripts/world/`
-  - `planet_terrain.gd` — Watertight 6-face Cube-Sphere voxel planet (`FACE_RES = 12`, `BASE_RADIUS = 11.5`, `STEP_H = 0.55`, `WATER_RADIUS = 11.18`), natural untouched `GRASS_TOP` North Cap clearing, global `AStar3D` cross-face navigation (`find_path`), per-cell soil `fertility`/`moisture` queries (`get_cell_info`), baked Voxel AO (`COLOR.a`), spherical ocean mesh (`cast_shadow = OFF`), and Jolt `create_trimesh_shape()` collider.
+  - `planet_terrain.gd` — Watertight 6-face Cube-Sphere voxel planet (`FACE_RES = 14`, `BASE_RADIUS = 15.0`, `STEP_H = 0.55`, `WATER_RADIUS = 14.65`), 3 carved habitable grassy clearings (`SPAWN_CLEARING_DIRS`) connected by land bridges, global `AStar3D` cross-face navigation (`find_path`), per-cell soil `fertility`/`moisture` queries (`get_cell_info`), baked Voxel AO (`COLOR.a`), spherical ocean mesh (`cast_shadow = OFF`), and Jolt `create_trimesh_shape()` collider.
   - `inspectable_entity.gd` (`InspectableEntity`) — Base `Node3D` providing physics layer `16` raycast colliders (`inspect_owner` metadata), ground selection/hover shader rings, and `get_inspect_data()`.
   - `tree_entity.gd` (`TreeEntity`) — Full ecological lifecycle (`SEED` -> `SAPLING` -> `MATURE` -> `ANCIENT` -> `STUMP` decay) with per-cell fertility/moisture growth and natural seed dispersal.
   - `bush_entity.gd` (`BushEntity`) — Ecological berry shrubs with discrete fruit count and soil-fertility regrowth.
   - `mine_node.gd` (`MineNode`) — Excavatable `STONE` (`stone_tools` required), `COPPER`, and `IRON` (`deep_mining` required) veins with deeper `COPPER` seam prospecting on granite exhaustion.
   - `building_entity.gd` (`BuildingEntity`) — Multi-stage buildings with scaffold/signpost phase (`UNDER_CONSTRUCTION`), material delivery (`wood`, `stone`, `ore`), hammer work progress, and completed visual roots.
-  - `village_lighting.gd` — Floating-origin tilted orbit (`ORBIT_RADIUS = 85.0`) around a real 3D Sun (`SunBody` + `SunCorona` + `OrbitTrack`), `sun_world_dir` global uniform, `4096x4096` `SHADOW_ORTHOGONAL` `SunKeyLight`, geometric terminator practicals, and `post_grade.gdshader`.
-  - `colony_world.gd` — Initializes the untouched Dawn clearing (`food/wood/stone/ore = 0`, `campfire_fuel = 0`, zero prebuilt structures/bedrolls/lanterns), geological mines, living trees/bushes, 6-building `BUILDING_DEFS` progression pipeline, and `villager_spawn_requested` signal.
+  - `village_lighting.gd` — Floating-origin tilted orbit (`ORBIT_RADIUS = 96.0`) around a real 3D Sun (`SunBody` + `SunCorona` + `OrbitTrack`), `sun_world_dir` global uniform, `4096x4096` `SHADOW_ORTHOGONAL` `SunKeyLight`, geometric terminator practicals, `18.2m` atmosphere halo, and `post_grade.gdshader`.
+  - `colony_world.gd` — Initializes the untouched Dawn clearings (`food/wood/stone/ore = 0`, `campfire_fuel = 0`, zero prebuilt structures/bedrolls/lanterns), local clearing forests/berries/stone outcrops, geological mines, `6`-building `BUILDING_DEFS` progression pipeline, `child_born_requested` / `villager_spawn_requested` signals, and `MAX_POPULATION = 14`.
   - `vfx_factory.gd` — Radial `CPUParticles3D` bursts, hearth/chimney smoke, spherical `NightFireflies`, and contact shadows.
   - `physics_props.gd` — Jolt `RadialBody` (`RigidBody3D` with `gravity_scale = 0.0` + inward planet gravity) dropped logs, food, stone, and ore chunks.
   - `npc_interaction.gd` — Prioritized Jolt raycast selection across Layer `2` (`NpcAgent`) and Layer `16` (`InspectableEntity`), double-click camera focus, and villager drag-and-drop.
 - `scripts/ai/`
-  - `goap_goal.gd`, `goap_action.gd`, `goap_planner.gd`, `colony_actions.gd` — Forward Dijkstra GOAP planner and 20 actions covering Dawn-Era bare-hands survival (`EatWildBerriesAction`, `SleepOnGroundAction`, `HuddleForWarmthAction`) plus upgraded Fire, Stone, Timber, and Iron Age work.
-- `scripts/npc/npc_agent.gd` — Jolt `CharacterBody3D` colonist applying radial gravity, tangent surface locomotion, radial ledge jumping, needs decay, GOAP planning, carried `wood`/`food`/`stone`/`ore`, and `get_inspect_data()`.
-- `scripts/camera/rts_camera.gd` — Planet-centered quaternion orbital camera (`Vector3.ZERO` pivot, zoom `17.5..68.0`).
+  - `goap_goal.gd`, `goap_action.gd`, `goap_planner.gd`, `colony_actions.gd` — Forward Dijkstra GOAP planner and 25 actions covering Dawn-Era bare-hands survival (`EatWildBerriesAction`, `EatPocketFoodAction`, `SleepOnGroundAction`, `HuddleForWarmthAction`), emergent social/group actions (`CraftWeaponAction`, `ReproduceAction`, `ShareFoodAction`, `StealResourceAction`), and upgraded Fire/Stone/Timber/Iron work.
+- `scripts/npc/npc_agent.gd` — Jolt `CharacterBody3D` colonist applying radial gravity, tangent surface locomotion, radial ledge jumping, needs decay, GOAP planning, organic `relationships` (`-100..+100`) with zero hardcoded tribe IDs, child/adult growth lifecycle, weapon equipping (`wood_club`, `stone_axe`, `iron_axe`), `personal_food` pockets, carried props, and `get_inspect_data()`.
+- `scripts/camera/rts_camera.gd` — Planet-centered quaternion orbital camera (`Vector3.ZERO` pivot, zoom `21.5..78.0`).
 - `scripts/ui/`
   - `kenney_theme_builder.gd`, `colony_hud.gd` — 100% Kenney RPG UI (`CanvasLayer` `layer = 2`), 2-row compact StatusPanel, 7-tech Tech Tree drawer, 6-building Build drawer, and Universal Inspector.
 - `tests/verify_sim.gd` — Automated headless verification suite.

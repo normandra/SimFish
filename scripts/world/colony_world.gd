@@ -4,6 +4,7 @@ extends Node3D
 
 signal colony_stats_changed
 signal villager_spawn_requested(spawn_dir: Vector3, role: String)
+signal child_born_requested(parent_a: Node, parent_b: Node)
 
 const SHADER_FOLIAGE := preload("res://shaders/foliage_wind.gdshader")
 const SHADER_PROP := preload("res://shaders/stylized_prop.gdshader")
@@ -52,7 +53,8 @@ const FOOD_SCENES: Array[PackedScene] = [
 ]
 
 const MAX_FOOD_STOCK: int = 12
-const MAX_TREES: int = 48
+const MAX_TREES: int = 64
+const MAX_POPULATION: int = 14
 
 const BUILDING_DEFS: Array[Dictionary] = [
 	{
@@ -180,13 +182,13 @@ func _ready() -> void:
 func get_surface_point(dir: Vector3) -> Vector3:
 	if planet_terrain != null:
 		return planet_terrain.get_surface_point(dir)
-	return dir.normalized() * 11.5
+	return dir.normalized() * PlanetTerrain.BASE_RADIUS
 
 
 func get_surface_radius(dir: Vector3) -> float:
 	if planet_terrain != null:
 		return planet_terrain.get_surface_radius(dir)
-	return 11.5
+	return PlanetTerrain.BASE_RADIUS
 
 
 func get_surface_basis(dir: Vector3, yaw_rad: float = 0.0) -> Basis:
@@ -298,7 +300,7 @@ func _spawn_bedrolls_near(base_dir: Vector3, count: int) -> void:
 			return
 		var idx := bed_slots.size()
 		var off := (b.x * (0.95 if i == 0 else 1.25)) + (b.z * (-0.45 if i == 0 else 0.45))
-		var slot_dir := (n * 11.5 + off).normalized()
+		var slot_dir := (n * PlanetTerrain.BASE_RADIUS + off).normalized()
 		var slot_root := Node3D.new()
 		slot_root.name = "BedSlot_%d" % idx
 		_props_root.add_child(slot_root)
@@ -428,8 +430,8 @@ func complete_building(site: BuildingEntity) -> void:
 			apply_stylized_materials(tent_m)
 			_add_static_box_collider(site, Vector3(1.6, 1.5, 1.6), Vector3(0.0, 0.75, 0.0))
 			_spawn_bedrolls_near(site.plot_dir, 2)
-			if npcs.size() < 5:
-				villager_spawn_requested.emit(site.plot_dir, "Miner" if npcs.size() == 2 else "Gatherer")
+			if npcs.size() < MAX_POPULATION:
+				villager_spawn_requested.emit(site.plot_dir, "Miner")
 		"stockpile":
 			stockpile_pos = site.global_position
 			if not is_building_completed("bakery"):
@@ -464,8 +466,8 @@ func complete_building(site: BuildingEntity) -> void:
 		"cottage":
 			_populate_cottage_visuals(site)
 			_spawn_bedrolls_near(site.plot_dir, 2)
-			if npcs.size() < 5:
-				villager_spawn_requested.emit(site.plot_dir, "Tinkerer" if npcs.size() >= 3 else "Gatherer")
+			if npcs.size() < MAX_POPULATION:
+				villager_spawn_requested.emit(site.plot_dir, "Tinkerer")
 		"bakery":
 			_populate_bakery_visuals(site)
 		"forge":
@@ -678,6 +680,41 @@ func _build_ecological_forest_and_berries() -> void:
 		b.setup_bush(idx, 3 + (idx % 2), float(ci["fertility"]), self)
 		bushes.append(b)
 
+	# Local forests & berry patches around the two distant clearings (no central tribe privilege)
+	var next_bush_id := bushes.size()
+	for c_idx in [1, 2]:
+		var c_dir: Vector3 = PlanetTerrain.SPAWN_CLEARING_DIRS[c_idx].normalized()
+		var basis_c: Basis = get_surface_basis(c_dir)
+		var center_pt: Vector3 = c_dir * PlanetTerrain.BASE_RADIUS
+		var tree_offsets := [
+			{"off": basis_c.x * 4.4 - basis_c.z * 2.8, "sp": "Oak", "stg": TreeEntity.Stage.MATURE},
+			{"off": -basis_c.x * 4.2 - basis_c.z * 3.1, "sp": "Pine", "stg": TreeEntity.Stage.ANCIENT},
+			{"off": basis_c.x * 2.2 - basis_c.z * 4.9, "sp": "Wildwood", "stg": TreeEntity.Stage.MATURE},
+			{"off": -basis_c.x * 2.5 + basis_c.z * 4.7, "sp": "Oak", "stg": TreeEntity.Stage.SAPLING},
+		]
+		for td in tree_offsets:
+			var t_dir: Vector3 = (center_pt + (td["off"] as Vector3)).normalized()
+			if not is_water_at_dir(t_dir):
+				_spawn_tree(t_dir, str(td["sp"]), int(td["stg"]), 1, 2.80)
+
+		var bush_offsets := [
+			basis_c.x * 3.4 + basis_c.z * 2.6,
+			-basis_c.x * 3.8 + basis_c.z * 1.9,
+			basis_c.z * 4.1 - basis_c.x * 0.8,
+		]
+		for b_off in bush_offsets:
+			var b_dir: Vector3 = (center_pt + b_off).normalized()
+			if is_water_at_dir(b_dir):
+				continue
+			var b_ent := BushEntity.new()
+			b_ent.name = "BerryBush_%d" % next_bush_id
+			_props_root.add_child(b_ent)
+			_place_on_planet(b_ent, b_dir, next_bush_id * 53.0)
+			var ci_b := planet_terrain.get_cell_info(b_dir)
+			b_ent.setup_bush(next_bush_id, 3 + (next_bush_id % 2), float(ci_b["fertility"]), self)
+			bushes.append(b_ent)
+			next_bush_id += 1
+
 
 func count_living_trees() -> int:
 	var n := 0
@@ -694,9 +731,10 @@ func _is_valid_seed_spot(world_pt: Vector3) -> bool:
 		return false
 	if float(ci["fertility"]) < 0.45:
 		return false
-	# Protect North Cap village plaza & build plots from wild tree encroachment
-	if world_pt.distance_to(Vector3.UP * 11.5) < 4.8:
-		return false
+	# Protect all 3 spawn clearings from wild tree encroachment
+	for c_dir in PlanetTerrain.SPAWN_CLEARING_DIRS:
+		if world_pt.distance_to(c_dir.normalized() * PlanetTerrain.BASE_RADIUS) < 4.5:
+			return false
 	for t in trees:
 		if is_instance_valid(t) and t.global_position.distance_to(world_pt) < 2.0:
 			return false
@@ -763,6 +801,25 @@ func _build_geological_mines() -> void:
 		mn.setup_mine(idx, int(ms["kind"]), ms["name"], int(ms["depth"]), int(ms["amt"]), self)
 		mine_nodes.append(mn)
 
+	var next_mine_id := mine_nodes.size()
+	for c_idx in [1, 2]:
+		var c_dir: Vector3 = PlanetTerrain.SPAWN_CLEARING_DIRS[c_idx].normalized()
+		var basis_c: Basis = get_surface_basis(c_dir)
+		var center_pt: Vector3 = c_dir * PlanetTerrain.BASE_RADIUS
+		var local_stones := [
+			{"off": -basis_c.x * 4.8 - basis_c.z * 0.6, "name": "Plateau Granite %d" % c_idx},
+			{"off": basis_c.x * 4.9 + basis_c.z * 0.5, "name": "Highland Limestone %d" % c_idx},
+		]
+		for ls in local_stones:
+			var m_dir: Vector3 = (center_pt + (ls["off"] as Vector3)).normalized()
+			var mn2 := MineNode.new()
+			mn2.name = "MineNode_%d" % next_mine_id
+			_props_root.add_child(mn2)
+			_place_on_planet(mn2, m_dir, float(next_mine_id * 47))
+			mn2.setup_mine(next_mine_id, MineNode.Kind.STONE, str(ls["name"]), 1, 6, self)
+			mine_nodes.append(mn2)
+			next_mine_id += 1
+
 
 func _build_far_planet_scenery() -> void:
 	var cells := planet_terrain.get_cells()
@@ -816,12 +873,12 @@ func _build_orbiting_clouds() -> void:
 	puff_mesh.radial_segments = 12
 	puff_mesh.rings = 8
 
-	for i in 8:
-		var ang := float(i) * TAU / 8.0
+	for i in 10:
+		var ang := float(i) * TAU / 10.0
 		var lat := sin(float(i) * 1.7) * 0.42
 		var dir := Vector3(cos(ang) * cos(lat), sin(lat) + 0.25, sin(ang) * cos(lat)).normalized()
 		var cloud := Node3D.new()
-		cloud.position = dir * 15.2
+		cloud.position = dir * 19.4
 		cloud.basis = get_surface_basis(dir, float(i) * 0.9)
 		_cloud_ring.add_child(cloud)
 
@@ -1134,6 +1191,34 @@ func has_available_bush(npc: Node) -> bool:
 		if is_instance_valid(b) and b.is_harvestable(npc):
 			return true
 	return false
+
+
+func has_nearby_bush(pos: Vector3, max_dist: float, npc: Node) -> bool:
+	var max_d2 := max_dist * max_dist
+	for b in bushes:
+		if is_instance_valid(b) and b.is_harvestable(npc) and pos.distance_squared_to(b.global_position) <= max_d2:
+			return true
+	return false
+
+
+func claim_nearest_bush_within(from_pos: Vector3, max_dist: float, npc: Node) -> int:
+	var best: BushEntity = null
+	var best_dist := max_dist * max_dist
+	for b in bushes:
+		if is_instance_valid(b) and b.is_harvestable(npc):
+			var d := from_pos.distance_squared_to(b.global_position)
+			if d <= best_dist:
+				best_dist = d
+				best = b
+	if best != null:
+		best.claimed_by = npc
+		return best.bush_id
+	return -1
+
+
+func request_child_birth(parent_a: Node, parent_b: Node) -> void:
+	if npcs.size() < MAX_POPULATION:
+		child_born_requested.emit(parent_a, parent_b)
 
 
 # --- Mine Vein Reservations ---

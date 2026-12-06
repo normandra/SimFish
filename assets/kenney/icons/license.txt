@@ -1,14 +1,22 @@
+	
 
-###############################################################################
+	Board Game Icons (1.1)
 
-	Game icon pack by Kenney Vleugels (www.kenney.nl)
+	Created/distributed by Kenney (www.kenney.nl)
+	Creation date: 22-07-2024
 
 			------------------------------
 
-			        License (CC0)
-	       http://creativecommons.org/publicdomain/zero/1.0/
+	License: (Creative Commons Zero, CC0)
+	http://creativecommons.org/publicdomain/zero/1.0/
 
-	You may use these graphics in personal and commercial projects.
-	Credit (Kenney or www.kenney.nl) would be nice but is not mandatory.
+	This content is free to use in personal, educational and commercial projects.
+	Support us by crediting Kenney or www.kenney.nl (this is not mandatory)
 
-###############################################################################
+			------------------------------
+
+	Donate:   http://support.kenney.nl
+	Patreon:  http://patreon.com/kenney/
+
+	Follow on Twitter for updates:
+	http://twitter.com/KenneyNL
