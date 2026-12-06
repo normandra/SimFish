@@ -14,14 +14,13 @@ Hierarchy: `RtsCamera (Node3D fixed at Vector3.ZERO, quaternion = _curr_rot)` ->
 - **Prioritized Dual-Layer Raycast**: Casts Layer `2` (`NpcAgent`, `145.0m` range) first, then Layer `16` (`InspectableEntity` pick colliders carrying `inspect_owner` metadata).
 - **Selection & Hover Rings**: Highlights hovered entities (teal) and selected entities (gold) using tangent-aligned `selection_ring.gdshader` quads; double-click or press `F` to follow/focus.
 
-## Minimalist Kenney Observer HUD (`scripts/ui/colony_hud.gd`)
+## Translucent Minimalist Observer HUD (`scripts/ui/colony_hud.gd` & `kenney_theme_builder.gd`)
 
-- Styled 100% with Kenney assets (`ui-pack-rpg-expansion`, `game-icons`, `board-game-icons`, and `Kenney Future Narrow.ttf`) on `CanvasLayer` `layer = 2`.
-- **2-Row Compact `StatusPanel`**:
-  - Row 1: Orbit Clock (`+4h`), Hearth Fuel % (`--` until Hearth built), Food stock, Speed (`Pause`, `1x`, `2x`), Help `?`.
-  - Row 2: `Pop`, `Wood`, `Stone`, `Ore` counters + read-only **Tech** & interactive **Bonds** drawer toggles.
-- **Collapsible Drawers (`TechPanel`, `RelationshipGraphPanel`, `HelpPanel`)**:
-  - Read-only `10`-tech census rows displaying highest Era reached across the planet, discovered-tech progress bar, and per-tech knower counts (`knowers/pop`, e.g. `2/6`).
-  - **Human & Wildlife Relationship Graph (`RelationshipGraphView`)**: Elliptical node-and-edge canvas plotting humans (plus wildlife `Deer`, `Rabbit`, `Fox`, `Wolf` when **Fauna** is toggled on in the header) with green affinity edges, crimson hostility edges, numeric midpoint pills, hover edge highlighting + directional bond summary, and click-to-inspect / double-click-to-focus.
-  - All drawers stay `<= 268px` wide and mutually exclusive with `InspectorPanel` on narrow (`< 680px`) mobile screens down to `360x640`.
-- **Universal `InspectorPanel` (Top-Right)**: Dynamically renders entity icons, progress bars (`Needs`, `Tree Growth & Hydration`, `Crop Growth & Hydration`, `Fish Stock`, `Vehicle Cargo/Durability`, `Mine Reserves & Hardness`, `Build Progress`, `Memorial Age`), live stat readouts, and a scrollable **`History`** chronicle (`[D1 15:21] ...`, newest-first up to `40` stored events per object), alongside Focus (`F`) and Close (`Esc`) buttons.
+- Styled with a clean dark warm-espresso translucent `StyleBoxFlat` theme (`ThemeDB.fallback_font` mixed-case typography + Kenney vector/pixel icons) on `CanvasLayer` `layer = 2`, intentionally omitting gathered-resource counters to minimize text clutter.
+- **Compact Adaptive `StatusPanel`**:
+  - Single-row bar (`>= 520px`) wrapping into two neat groups (`< 520px`) containing the Orbit Clock (`+4h`), living human population chip, Speed controls (`Pause`, `1x`, `2x`), **History**, **Bonds**, and **Controls (`?`)** toggles.
+- **Collapsible Drawers (`HistoryPanel`, `RelationshipGraphPanel`, `HelpPanel`)**:
+  - **World History Highlights (`HistoryPanel`)**: Displays the planet's chronological milestone feed (`ColonyWorld.world_history`: dawn awakening, discoveries, births, construction, crafting, lessons, migrations, wildlife hunts, conflicts, deaths) with color-coded category icons and click-to-inspect / click-to-focus navigation onto live subjects.
+  - **Human & Wildlife Relationship Graph (`RelationshipGraphView`)**: Elliptical node-and-edge canvas plotting humans (plus wildlife `Deer`, `Rabbit`, `Fox`, `Wolf` when **Fauna** is toggled on in the header) with emerald affinity edges, coral rivalry edges, numeric midpoint pills, hover edge highlighting, and click-to-inspect / double-click-to-focus.
+  - All drawers stay `<= 276px` wide, cap scroll heights cleanly on short landscape (`1075x496`), and remain mutually exclusive with `InspectorPanel` on narrow (`< 680px`) viewports down to `360x640`.
+- **Decluttered `InspectorPanel` (Top-Right)**: Dynamically renders entity icons, slim progress bars (`Needs`, `Tree Growth & Hydration`, `Crop Growth & Hydration`, `Fish Stock`, `Vehicle Cargo/Durability`, `Mine Reserves & Hardness`, `Build Progress`, `Memorial Age`), concise contextual stat lines (hiding empty weapon/tech/bond noise), and a scrollable **`Recent History`** chronicle (`[D1 15:21] ...`), alongside Focus (`F`) and Close (`Esc`) buttons.

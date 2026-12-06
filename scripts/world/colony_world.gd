@@ -6,6 +6,7 @@ signal colony_stats_changed
 signal villager_spawn_requested(spawn_dir: Vector3, role: String)
 signal child_born_requested(parent_a: Node, parent_b: Node)
 signal npc_died(npc: Node, cairn: Node)
+signal world_history_updated
 
 const SHADER_FOLIAGE := preload("res://shaders/foliage_wind.gdshader")
 const SHADER_PROP := preload("res://shaders/stylized_prop.gdshader")
@@ -58,6 +59,7 @@ const MAX_TREES: int = 64
 const MAX_FARM_PLOTS: int = 12
 const MAX_ANIMALS: int = 16
 const MAX_POPULATION: int = 14
+const MAX_WORLD_HISTORY: int = 60
 
 const BUILDING_DEFS: Array[Dictionary] = [
 	{
@@ -162,6 +164,8 @@ var _next_farm_id: int = 0
 var _next_fish_id: int = 0
 var _next_vehicle_id: int = 0
 var _next_animal_id: int = 0
+var world_history: Array[Dictionary] = []
+var world_history_version: int = 0
 
 
 func _ready() -> void:
@@ -204,6 +208,27 @@ func get_timestamp() -> String:
 	if lighting != null:
 		return lighting.get_timestamp_string()
 	return "D1 15:21"
+
+
+func record_world_event(category: String, summary: String, subject: Node = null) -> void:
+	world_history.append({
+		"time": get_timestamp(),
+		"category": category,
+		"text": summary,
+		"subject_ref": weakref(subject) if subject != null else null,
+	})
+	while world_history.size() > MAX_WORLD_HISTORY:
+		world_history.remove_at(0)
+	world_history_version += 1
+	world_history_updated.emit()
+
+
+func get_world_history(limit: int = 30) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var stop_idx := maxi(0, world_history.size() - limit)
+	for i in range(world_history.size() - 1, stop_idx - 1, -1):
+		out.append(world_history[i])
+	return out
 
 
 func get_surface_point(dir: Vector3) -> Vector3:
@@ -576,8 +601,10 @@ func complete_building(site: BuildingEntity, actor_name: String = "") -> void:
 	site._sync_state_visuals()
 	if not actor_name.is_empty():
 		site.record_history("Completed by %s" % actor_name, self)
+		record_world_event("build", "%s built %s" % [actor_name, site.display_name], site)
 	else:
 		site.record_history("Construction completed", self)
+		record_world_event("build", "%s completed" % site.display_name, site)
 
 	match site.building_type:
 		"hearth":
@@ -1025,6 +1052,7 @@ func handle_npc_death(npc: Node, cause: String = "old age") -> CairnEntity:
 	_place_on_planet(cairn, dead_dir, float(cairns.size() * 37))
 	cairn.setup_cairn(npc, cause, self)
 	cairns.append(cairn)
+	record_world_event("death", "%s died of %s" % [npc.npc_name, cause], cairn)
 
 	VfxFactory.spawn_burst(get_vfx_root(), dead_pos + dead_dir * 0.75, "chop")
 

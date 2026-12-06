@@ -64,16 +64,17 @@ func get_node_layout() -> Array[Dictionary]:
 
 
 func _draw() -> void:
+	var draw_font := ThemeDB.fallback_font
 	var layout := get_node_layout()
 	if layout.is_empty():
 		draw_string(
-			FONT_KENNEY,
+			draw_font,
 			Vector2(12.0, size.y * 0.5),
 			"No humans",
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1,
 			12,
-			Color(0.32, 0.24, 0.16)
+			Color(0.76, 0.74, 0.70)
 		)
 		return
 
@@ -97,38 +98,38 @@ func _draw() -> void:
 
 			if max_abs < 3.0:
 				if is_incident:
-					draw_line(pos_a, pos_b, Color(0.45, 0.38, 0.30, 0.28), 1.0, true)
+					draw_line(pos_a, pos_b, Color(0.84, 0.80, 0.74, 0.24), 1.0, true)
 				continue
 
 			var strength := clampf(max_abs / 85.0, 0.0, 1.0)
-			var alpha := 0.90 if (focus_npc == null or is_incident) else 0.22
+			var alpha := 0.92 if (focus_npc == null or is_incident) else 0.24
 			var col: Color
 			if avg_r >= 55.0:
-				col = Color(0.14, 0.72, 0.34, alpha)
+				col = Color(0.30, 0.86, 0.52, alpha)
 			elif avg_r >= 0.0:
-				col = Color(0.28, 0.62, 0.24, alpha)
+				col = Color(0.42, 0.78, 0.44, alpha)
 			else:
-				col = Color(0.84, 0.22, 0.20, alpha)
+				col = Color(0.94, 0.36, 0.36, alpha)
 
-			var width := lerpf(1.5, 4.2, strength)
+			var width := lerpf(1.5, 4.0, strength)
 			draw_line(pos_a, pos_b, col, width, true)
 
 			if (max_abs >= 12.0 or is_incident) and alpha > 0.4:
 				var mid := (pos_a + pos_b) * 0.5
 				var val_i := roundi(avg_r)
 				var txt := "%s%d" % ["+" if val_i >= 0 else "", val_i]
-				var pill_sz := Vector2(28.0, 14.0)
+				var pill_sz := Vector2(28.0, 15.0)
 				var pill_rect := Rect2(mid - pill_sz * 0.5, pill_sz)
-				draw_rect(pill_rect, Color(0.92, 0.86, 0.74, 0.90), true)
-				draw_rect(pill_rect, col, false, 1.2)
+				draw_rect(pill_rect, Color(0.11, 0.12, 0.15, 0.90), true)
+				draw_rect(pill_rect, col, false, 1.1)
 				draw_string(
-					FONT_KENNEY,
+					draw_font,
 					Vector2(mid.x - 13.0, mid.y + 4.0),
 					txt,
 					HORIZONTAL_ALIGNMENT_CENTER,
 					26.0,
 					10,
-					Color(0.12, 0.42, 0.16) if avg_r >= 0.0 else Color(0.62, 0.12, 0.12)
+					Color(0.44, 0.92, 0.60) if avg_r >= 0.0 else Color(0.98, 0.48, 0.48)
 				)
 
 	# 2. Draw villager & wildlife nodes & names
@@ -143,33 +144,33 @@ func _draw() -> void:
 		var fill := Color(0.95, 0.88, 0.70)
 		if is_animal:
 			fill = Color(0.92, 0.56, 0.44) if (n as AnimalAgent).is_predator() else Color(0.76, 0.88, 0.62)
-		var rim := Color(0.32, 0.22, 0.14)
-		var rim_w := 2.0
+		var rim := Color(0.88, 0.82, 0.70, 0.70)
+		var rim_w := 1.8
 		if is_sel:
 			fill = Color(1.0, 0.88, 0.46)
-			rim = Color(0.95, 0.64, 0.12)
-			rim_w = 3.0
+			rim = Color(0.98, 0.72, 0.22)
+			rim_w = 2.8
 		elif is_hov:
 			fill = Color(0.76, 0.94, 0.92)
-			rim = Color(0.22, 0.68, 0.66)
-			rim_w = 2.6
+			rim = Color(0.32, 0.82, 0.80)
+			rim_w = 2.5
 
 		draw_circle(pos, r, fill)
 		draw_arc(pos, r, 0.0, TAU, 24, rim, rim_w, true)
 
 		if n is NpcAgent and not (n as NpcAgent).weapon_kind.is_empty():
-			draw_circle(pos + Vector2(r * 0.72, -r * 0.72), 3.2, Color(0.86, 0.34, 0.20))
+			draw_circle(pos + Vector2(r * 0.72, -r * 0.72), 3.2, Color(0.92, 0.38, 0.26))
 
 		var disp_name: String = (n as AnimalAgent).animal_name if is_animal else (n as NpcAgent).npc_name
 		var lbl_y := (pos.y - r - 5.0) if bool(entry.get("top_half", false)) else (pos.y + r + 12.0)
 		draw_string(
-			FONT_KENNEY,
+			draw_font,
 			Vector2(pos.x - 28.0, lbl_y),
 			disp_name,
 			HORIZONTAL_ALIGNMENT_CENTER,
 			56.0,
 			11,
-			Color(0.14, 0.10, 0.06)
+			Color(0.95, 0.93, 0.88)
 		)
 
 
@@ -200,7 +201,7 @@ func _gui_input(event: InputEvent) -> void:
 					var na := hit as NpcAgent
 					hover_summary_changed.emit("%s (%s, %d tech): %s" % [na.npc_name, na.get_weapon_display_name(), na.knowledge.unlocked.size(), na.get_top_bonds_text()])
 			else:
-				hover_summary_changed.emit("Green: Bond | Red: Rival | Click: Inspect")
+				hover_summary_changed.emit("Click to inspect · Double-click to focus")
 
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton

@@ -535,6 +535,8 @@ class ResearchTechAction extends GoapAction:
 				npc.record_history("Studied %s & discovered %s!" % [obj_label, uname], world)
 				if _study_obj != null and is_instance_valid(_study_obj) and _study_obj.has_method("record_history"):
 					_study_obj.record_history("Studied by %s (discovered %s!)" % [npc.npc_name, uname], world)
+				if world.has_method("record_world_event"):
+					world.record_world_event("discovery", "%s discovered %s" % [npc.npc_name, uname], npc)
 			elif not cur_name.is_empty():
 				npc.record_history("Studied %s (%s)" % [obj_label, cur_name], world)
 			_study_obj = null
@@ -1303,6 +1305,8 @@ class CraftWeaponAction extends GoapAction:
 		if _elapsed >= 2.6:
 			var desired: String = npc.get_desired_weapon_kind()
 			npc.equip_weapon(desired)
+			if world.has_method("record_world_event"):
+				world.record_world_event("craft", "%s crafted a %s" % [npc.npc_name, npc.get_weapon_display_name()], npc)
 			_craft_pos = Vector3.ZERO
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -1495,6 +1499,8 @@ class StealResourceAction extends GoapAction:
 			thief.hunger = minf(100.0, thief.hunger + 50.0)
 			thief.record_history("Stole food from %s" % victim.npc_name, world)
 			victim.record_history("Robbed of food by %s" % thief.npc_name, world)
+			if world.has_method("record_world_event"):
+				world.record_world_event("conflict", "%s stole food from %s" % [thief.npc_name, victim.npc_name], thief)
 			VfxFactory.spawn_burst(world.get_vfx_root(), victim.global_position + up * 0.95, "chop")
 			if victim.has_method("take_damage"):
 				victim.take_damage(minf(34.0, thief_pwr * 10.0), "raid by %s" % thief.npc_name, thief)
@@ -1502,6 +1508,8 @@ class StealResourceAction extends GoapAction:
 		else:
 			thief.record_history("Repelled robbing %s" % victim.npc_name, world)
 			victim.record_history("Fended off %s's raid" % thief.npc_name, world)
+			if world.has_method("record_world_event"):
+				world.record_world_event("conflict", "%s fended off %s's raid" % [victim.npc_name, thief.npc_name], victim)
 			VfxFactory.spawn_burst(world.get_vfx_root(), thief.global_position + up * 0.95, "land")
 			if thief.has_method("take_damage"):
 				thief.take_damage(minf(30.0, victim_pwr * 9.0), "defended by %s" % victim.npc_name, victim)
@@ -1623,6 +1631,8 @@ class TeachKnowledgeAction extends GoapAction:
 			student.modify_relationship(teacher, 14.0)
 			teacher.record_history("Traded %s to %s for food" % [t_name, student.npc_name], world)
 			student.record_history("Traded food to %s for %s" % [teacher.npc_name, t_name], world)
+			if world.has_method("record_world_event"):
+				world.record_world_event("teach", "%s traded %s to %s" % [teacher.npc_name, t_name, student.npc_name], teacher)
 			return true
 		elif mode == "gift":
 			student.learn_tech(tid)
@@ -1630,6 +1640,8 @@ class TeachKnowledgeAction extends GoapAction:
 			student.modify_relationship(teacher, 15.0)
 			teacher.record_history("Taught %s to %s (gift)" % [t_name, student.npc_name], world)
 			student.record_history("Learned %s from %s (gift)" % [t_name, teacher.npc_name], world)
+			if world.has_method("record_world_event"):
+				world.record_world_event("teach", "%s taught %s to %s" % [teacher.npc_name, t_name, student.npc_name], teacher)
 			return true
 		return false
 
@@ -1684,6 +1696,8 @@ class MigrateToBetterLandAction extends GoapAction:
 			npc.home_pos = _dest_pos
 			npc.social = minf(100.0, npc.social + 15.0)
 			npc.record_history("Migrated to %s clearing" % _dest_biome, world)
+			if world.has_method("record_world_event"):
+				world.record_world_event("migration", "%s migrated to %s" % [npc.npc_name, _dest_biome], npc)
 			VfxFactory.spawn_burst(world.get_vfx_root(), _dest_pos + _dest_pos.normalized() * 0.9, "social")
 			_dest_pos = Vector3.ZERO
 			return Status.COMPLETED
@@ -2027,6 +2041,8 @@ class CraftVehicleAction extends GoapAction:
 			var veh: VehicleEntity = world.craft_vehicle(v_kind, npc, npc.global_position.normalized())
 			if veh != null:
 				npc.record_history("Built %s #%d" % [veh.display_name, veh.vehicle_id + 1], world)
+				if world.has_method("record_world_event"):
+					world.record_world_event("craft", "%s built a %s" % [npc.npc_name, veh.display_name], veh)
 			return Status.COMPLETED
 		return Status.RUNNING
 

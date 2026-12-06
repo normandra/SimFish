@@ -78,6 +78,7 @@ func _spawn_colonists() -> void:
 		var spawn_dir := (c_dir * PlanetTerrain.BASE_RADIUS + c_basis.x * float(spec["side"])).normalized()
 		var npc := _create_npc(str(spec["name"]), "Primitive", spec["scene"], spawn_dir, float(i + 1))
 		npc.home_pos = world.get_surface_point(c_dir)
+	world.record_world_event("dawn", "Six primitives awoke across three clearings")
 
 
 func _create_npc(p_name: String, p_prof: String, p_scene: PackedScene, p_dir: Vector3, seed_off: float) -> NpcAgent:
@@ -103,6 +104,7 @@ func _on_villager_spawn_requested(spawn_dir: Vector3, role: String) -> void:
 	var npc := _create_npc(spec["name"], chosen_role, spec["scene"], spawn_dir, float(world.npcs.size() + 1))
 	var up := npc.global_position.normalized()
 	VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.0, "social")
+	world.record_world_event("birth", "%s joined the settlement" % npc.npc_name, npc)
 
 
 func _on_child_born_requested(parent_a: Node, parent_b: Node) -> void:
@@ -142,6 +144,7 @@ func _on_child_born_requested(parent_a: Node, parent_b: Node) -> void:
 
 	var up := child.global_position.normalized()
 	VfxFactory.spawn_burst(world.get_vfx_root(), child.global_position + up * 0.95, "social")
+	world.record_world_event("birth", "%s born to %s & %s" % [c_name, parent_a.npc_name, parent_b.npc_name], child)
 	world.colony_stats_changed.emit()
 
 

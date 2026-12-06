@@ -587,6 +587,8 @@ func resolve_hunt(prey: Node, world: Node) -> bool:
 		hunger = minf(100.0, hunger + 58.0)
 		var p_name: String = prey.animal_name if "animal_name" in prey else str(prey.npc_name)
 		record_history("Hunted %s" % p_name, world)
+		if world != null and world.has_method("record_world_event"):
+			world.record_world_event("conflict", "%s hunted %s" % [animal_name, p_name], self)
 		VfxFactory.spawn_burst(world.get_vfx_root(), prey.global_position + up * 0.7, "chop")
 		return true
 	else:

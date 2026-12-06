@@ -69,6 +69,8 @@ func board(npc: Node, world: Node) -> bool:
 				npc.modify_relationship(other, -15.0)
 				other.record_history("%s took %s without permission!" % [npc.npc_name, display_name], world)
 				record_history("Taken without consent by %s" % npc.npc_name, world)
+				if world.has_method("record_world_event"):
+					world.record_world_event("conflict", "%s took %s's %s" % [npc.npc_name, other.npc_name, display_name], self)
 				break
 	driver = npc
 	if "mounted_vehicle" in npc:

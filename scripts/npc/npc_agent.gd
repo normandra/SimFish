@@ -421,17 +421,24 @@ func get_history_entries(limit: int = 20) -> PackedStringArray:
 
 
 func get_inspect_data() -> Dictionary:
-	var carry_txt := ""
-	match carried_item:
-		"wood": carry_txt = " | Timber"
-		"food": carry_txt = " | Berries"
-		"stone": carry_txt = " | Stone"
-		"ore": carry_txt = " | Ore"
 	var stage_txt := "Child" if is_child else "Adult"
+	var act_txt: String = current_action_name if not current_action_name.is_empty() else current_goal_name
+	var hp_line := "HP %d%%" % int(round(health))
+	if not weapon_kind.is_empty():
+		hp_line += " · %s" % get_weapon_display_name()
+	var stats_out: Array[String] = [
+		"Now: %s" % act_txt,
+		hp_line,
+	]
+	if not knowledge.unlocked.is_empty():
+		stats_out.append("Knows: %s" % get_known_tech_summary())
+	var bonds_txt := get_top_bonds_text()
+	if bonds_txt != "Neutral strangers":
+		stats_out.append("Bonds: %s" % bonds_txt)
 	return {
 		"kind": "npc",
 		"title": npc_name,
-		"subtitle": "%s (%s • %s)" % [profession, stage_txt, knowledge.get_era_name()],
+		"subtitle": "%s · %s" % [stage_txt, knowledge.get_era_name()],
 		"icon_key": "colonist",
 		"bars": [
 			{"label": "Food", "value": hunger, "color": "green"},
@@ -439,13 +446,7 @@ func get_inspect_data() -> Dictionary:
 			{"label": "Warm", "value": warmth, "color": "yellow"},
 			{"label": "Chat", "value": social, "color": "red"},
 		],
-		"stats": [
-			"Goal: %s" % current_goal_name,
-			"Doing: %s" % current_action_name,
-			"HP: %d%% | %s (%.1f) | Food: %d%s" % [int(round(health)), get_weapon_display_name(), get_combat_power(), personal_food, carry_txt],
-			"Knows: %s" % get_known_tech_summary(),
-			"Bonds: %s" % get_top_bonds_text(),
-		],
+		"stats": stats_out,
 		"history": get_history_entries(20),
 	}
 

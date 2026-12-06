@@ -226,26 +226,20 @@ func _test_dawn_start_and_progression() -> void:
 	var tree_hist := "\n".join(sample_tree.get_history_entries(20))
 	_assert("Oog" in tree_hist and "Felled" in tree_hist, "Tree history must record felling actor: %s" % tree_hist)
 
-	# Verify Observer-Only UI & Input + Relationship Graph UI
+	# Verify Observer-Only UI & Input + World History Highlights (no Tech/Resource clutter) + Relationship Graph UI
 	_assert(main.hud.find_child("BuildToggleBtn", true, false) == null and main.hud.find_child("BuildPanel", true, false) == null, "Observer mode must not expose Build UI")
+	_assert(main.hud.find_child("TechToggleBtn", true, false) == null and main.hud.find_child("TechPanel", true, false) == null, "Tech UI must be replaced by History UI")
+	_assert(not ("_food_label" in main.hud) and not ("_wood_label" in main.hud) and not ("_stone_label" in main.hud) and not ("_ore_label" in main.hud) and not ("_fire_label" in main.hud), "Resource counters must be removed from Observer HUD")
+	_assert(main.hud.find_child("HistoryToggleBtn", true, false) != null, "Expected HistoryToggleBtn")
 	_assert(main.hud.find_child("BondsToggleBtn", true, false) != null, "Expected BondsToggleBtn")
 	var graph_panel: Node = main.hud.find_child("RelationshipGraphPanel", true, false)
 	var graph_view: RelationshipGraphView = main.hud.find_child("RelationshipGraphView", true, false) as RelationshipGraphView
 	_assert(graph_panel != null and graph_view != null, "Expected RelationshipGraphPanel & RelationshipGraphView")
 	if graph_view != null:
 		_assert(graph_view.get_node_layout().size() == world.npcs.size(), "RelationshipGraphView node count mismatch")
-	var tech_panel: Node = main.hud.find_child("TechPanel", true, false)
-	_assert(tech_panel != null, "Expected read-only TechPanel")
-	if tech_panel != null:
-		var btn_cnt := 0
-		var q_stk: Array[Node] = [tech_panel]
-		while not q_stk.is_empty():
-			var node_c: Node = q_stk.pop_back()
-			if node_c is Button:
-				btn_cnt += 1
-			for ch in node_c.get_children():
-				q_stk.push_back(ch)
-		_assert(btn_cnt == 1, "TechPanel must be read-only (only Close button allowed, got %d buttons)" % btn_cnt)
+	var history_panel: Node = main.hud.find_child("HistoryPanel", true, false)
+	_assert(history_panel != null, "Expected HistoryPanel")
+	_assert(world.get_world_history(10).size() >= 1 and "Six primitives awoke" in str(world.get_world_history(10)[0]["text"]), "World history missing initial Dawn highlight")
 	_assert(not ("_is_dragging" in main.interaction), "Observer NpcInteraction must not support villager dragging")
 
 	# Invent Fire -> NPC autonomously stakes Campfire Hearth (no hidden auto-queue!) -> verify hearth shadows & history
@@ -266,6 +260,8 @@ func _test_dawn_start_and_progression() -> void:
 	world.complete_building(hearth_site, "Oog")
 	var hearth_hist := "\n".join(hearth_site.get_history_entries(20))
 	_assert("staked by Oog" in hearth_hist and "Completed by Oog" in hearth_hist, "Building history missing actor trail: %s" % hearth_hist)
+	var wh_top: Array[Dictionary] = world.get_world_history(5)
+	_assert(wh_top.size() >= 2 and "Oog built Campfire Hearth" in str(wh_top[0]["text"]), "World history missing building completion highlight")
 	_assert(hearth_site.state == BuildingEntity.State.COMPLETED and world.campfire_fuel > 40.0, "Campfire Hearth completion failed")
 
 	var fire_light := hearth_site.get_node_or_null("CampfireOmniLight") as OmniLight3D
@@ -1036,6 +1032,7 @@ func _test_all_goap_goals_on_planet() -> void:
 func _test_responsive_ui_viewports() -> void:
 	var viewports := [
 		Vector2i(1280, 720),
+		Vector2i(1075, 496),
 		Vector2i(465, 828),
 		Vector2i(360, 640),
 	]
@@ -1047,6 +1044,9 @@ func _test_responsive_ui_viewports() -> void:
 
 		var dummy_world := ColonyWorld.new()
 		svp.add_child(dummy_world)
+		dummy_world.record_world_event("dawn", "Six primitives awoke across three clearings")
+		dummy_world.record_world_event("discovery", "Oog discovered Discover Fire", dummy_world.trees[0])
+		dummy_world.record_world_event("conflict", "Wolf hunted Deer", dummy_world.trees[0])
 
 		var hud := ColonyHud.new()
 		hud.setup(dummy_world)
@@ -1060,7 +1060,7 @@ func _test_responsive_ui_viewports() -> void:
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
-		hud.set_drawer_open("tech")
+		hud.set_drawer_open("history")
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
@@ -1074,7 +1074,7 @@ func _test_responsive_ui_viewports() -> void:
 
 		svp.queue_free()
 		await process_frame
-	print("[OK] Observer UI bounds (Read-only Tech, Bonds Graph, Help, & History Inspector) audited across 1280x720, 465x828, and 360x640")
+	print("[OK] Observer UI bounds (World History, Bonds Graph, Help, & Decluttered Inspector) audited across 1280x720, 1075x496, 465x828, and 360x640")
 
 
 func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
@@ -1090,7 +1090,7 @@ func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
 		var n: Node = stack.pop_back()
 		if n is Control:
 			var c := n as Control
-			if c.visible:
+			if c.is_visible_in_tree():
 				var gr := c.get_global_rect()
 				if c is PanelContainer or c is BaseButton or c is Label:
 					_assert(gr.position.x >= -BOUND_EPS, "%s x<0 at %s (%s)" % [c.name, str(vp_size), str(gr)])
@@ -1099,6 +1099,12 @@ func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
 					_assert(gr.end.y <= vp_rect.end.y + BOUND_EPS, "%s overflows bottom at %s (%s)" % [c.name, str(vp_size), str(gr)])
 				if c is BaseButton:
 					_assert(gr.size.x >= 24.0 and gr.size.y >= 24.0, "Button %s too small at %s: %s" % [c.name, str(vp_size), str(gr.size)])
+				if c is ScrollContainer:
+					var sr := gr
+					for sch in c.get_children():
+						if sch is Control and (sch as Control).visible:
+							var sc_ctrl := sch as Control
+							_assert(sc_ctrl.get_combined_minimum_size().x <= sr.size.x + BOUND_EPS, "Scroll child %s min_w overflows %s at %s" % [sc_ctrl.name, c.name, str(vp_size)])
 		for child in n.get_children():
 			stack.push_back(child)
 

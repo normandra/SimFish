@@ -72,6 +72,8 @@ func setup_plot(p_id: int, p_world: Node, actor_name: String = "") -> void:
 		record_history("Plot tilled", p_world)
 	else:
 		record_history("Tilled by %s" % actor_name, p_world)
+		if p_world != null and p_world.has_method("record_world_event"):
+			p_world.record_world_event("build", "%s tilled a farm plot" % actor_name, self)
 
 
 func _sync_visuals() -> void:
