@@ -180,6 +180,7 @@ func _ready() -> void:
 	lighting.name = "VillageLighting"
 	add_child(lighting)
 	lighting.bind_fireflies(_vfx_root)
+	lighting.bind_ambient_motes(_vfx_root)
 
 	weather = WeatherSystem.new()
 	weather.name = "WeatherSystem"
@@ -195,6 +196,7 @@ func _ready() -> void:
 	_build_wildlife_animals()
 	_build_far_planet_scenery()
 	_build_decorations()
+	_build_instanced_ground_details()
 	_build_orbiting_clouds()
 
 
@@ -1468,6 +1470,70 @@ func _build_decorations() -> void:
 		_place_on_planet(d, dir, idx * 42.0)
 		d.scale = d.scale * 1.75
 		apply_stylized_materials(d)
+
+
+func _build_instanced_ground_details() -> void:
+	if planet_terrain == null:
+		return
+	var cells := planet_terrain.get_cells()
+	var grass_xforms: Array[Transform3D] = []
+	var pebble_xforms: Array[Transform3D] = []
+	for i in range(0, cells.size(), 9):
+		var c: Dictionary = cells[i]
+		if bool(c["is_water"]) or bool(c["blocked"]):
+			continue
+		var d: Vector3 = c["dir"]
+		var pt: Vector3 = d * float(c["radius"])
+		var b: Basis = get_surface_basis(d, float((i * 53) % 360))
+		var biome: int = int(c.get("biome", PlanetTerrain.Biome.TEMPERATE_GRASS))
+		if biome == PlanetTerrain.Biome.LUSH_WETLAND or biome == PlanetTerrain.Biome.TEMPERATE_GRASS:
+			if grass_xforms.size() < 120:
+				var xform := Transform3D(b.scaled(Vector3(1.0, 0.8 + float(i % 3) * 0.25, 1.0)), pt + d * 0.14)
+				grass_xforms.append(xform)
+		elif pebble_xforms.size() < 80:
+			var sc := 0.8 + float(i % 3) * 0.35
+			var pxform := Transform3D(b.scaled(Vector3(sc, sc * 0.6, sc)), pt + d * 0.06)
+			pebble_xforms.append(pxform)
+
+	if not grass_xforms.is_empty():
+		var g_mm := MultiMeshInstance3D.new()
+		g_mm.name = "GrassBladesMultiMesh"
+		g_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var gm := MultiMesh.new()
+		gm.transform_format = MultiMesh.TRANSFORM_3D
+		var tuft := CylinderMesh.new()
+		tuft.top_radius = 0.02
+		tuft.bottom_radius = 0.12
+		tuft.height = 0.30
+		gm.mesh = tuft
+		gm.instance_count = grass_xforms.size()
+		for gi in grass_xforms.size():
+			gm.set_instance_transform(gi, grass_xforms[gi])
+		var g_mat := ShaderMaterial.new()
+		g_mat.shader = SHADER_FOLIAGE
+		g_mat.set_shader_parameter("albedo_color", Color(0.24, 0.56, 0.20))
+		g_mm.multimesh = gm
+		g_mm.material_override = g_mat
+		_props_root.add_child(g_mm)
+
+	if not pebble_xforms.is_empty():
+		var p_mm := MultiMeshInstance3D.new()
+		p_mm.name = "TerrainPebblesMultiMesh"
+		p_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var pm := MultiMesh.new()
+		pm.transform_format = MultiMesh.TRANSFORM_3D
+		var peb := BoxMesh.new()
+		peb.size = Vector3(0.24, 0.16, 0.22)
+		pm.mesh = peb
+		pm.instance_count = pebble_xforms.size()
+		for pi in pebble_xforms.size():
+			pm.set_instance_transform(pi, pebble_xforms[pi])
+		var p_mat := ShaderMaterial.new()
+		p_mat.shader = SHADER_PROP
+		p_mat.set_shader_parameter("albedo_color", Color(0.58, 0.54, 0.48))
+		p_mm.multimesh = pm
+		p_mm.material_override = p_mat
+		_props_root.add_child(p_mm)
 
 
 func _build_orbiting_clouds() -> void:

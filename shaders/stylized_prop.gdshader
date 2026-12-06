@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back;
 
 global uniform vec3 sun_world_dir;
+global uniform float fog_density;
 
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap;
@@ -27,6 +28,17 @@ void fragment() {
 	ROUGHNESS = 0.82;
 	SPECULAR = 0.30;
 	METALLIC = 0.0;
+
+	float p_sun_f = dot(normalize(world_pos), normalize(sun_world_dir));
+	float day_f = smoothstep(-0.18, 0.22, p_sun_f);
+	float twi_f = exp(-pow((p_sun_f - 0.02) / 0.22, 2.0));
+	vec3 fog_col = mix(vec3(0.06, 0.10, 0.22), vec3(0.56, 0.78, 0.96), day_f);
+	fog_col = mix(fog_col, vec3(0.95, 0.56, 0.34), twi_f * 0.75);
+	float limb_graz = pow(1.0 - clamp(abs(dot(normalize(planet_up_v), normalize(VIEW))), 0.0, 1.0), 2.4);
+	float view_dist_f = smoothstep(26.0, 96.0, length(VERTEX));
+	float fog_amt = clamp((limb_graz * 0.48 + view_dist_f * 0.58) * fog_density * 1.35, 0.0, 0.52);
+	ALBEDO = mix(ALBEDO, fog_col, fog_amt * 0.60);
+	EMISSION += fog_col * fog_amt * (0.16 + 0.12 * day_f);
 }
 
 void light() {

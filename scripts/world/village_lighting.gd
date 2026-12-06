@@ -38,8 +38,10 @@ var _lantern_entries: Array[Dictionary] = []
 var _window_entries: Array[Dictionary] = []
 var _forge_lights: Array[OmniLight3D] = []
 var _fireflies: CPUParticles3D
+var _ambient_motes: CPUParticles3D
 var _flicker_t: float = 0.0
 var _campfire_fuel: float = 48.0
+var _campfire_visible: bool = true
 
 
 func _ready() -> void:
@@ -246,6 +248,19 @@ func bind_fireflies(parent: Node3D) -> void:
 	_fireflies = VfxFactory.create_fireflies(parent)
 
 
+func bind_ambient_motes(parent: Node3D) -> void:
+	_ambient_motes = VfxFactory.create_ambient_motes(parent)
+
+
+func update_camera_culling(cam_pos: Vector3) -> void:
+	if cam_pos.length_squared() < 0.01:
+		return
+	var cam_dir := cam_pos.normalized()
+	_campfire_visible = VILLAGE_UP.dot(cam_dir) > -0.15
+	if is_instance_valid(_campfire_light):
+		_campfire_light.shadow_enabled = _campfire_visible and _campfire_fuel > 1.0
+
+
 func register_lantern(lantern_node: Node3D) -> void:
 	var light := OmniLight3D.new()
 	light.position = Vector3(0, 1.72, 0)
@@ -407,3 +422,5 @@ func _apply_lighting(_delta: float) -> void:
 
 	if is_instance_valid(_fireflies):
 		_fireflies.emitting = night_f > 0.30
+	if is_instance_valid(_ambient_motes):
+		_ambient_motes.emitting = night_f <= 0.45

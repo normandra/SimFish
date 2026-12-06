@@ -147,6 +147,11 @@ func _on_child_born_requested(parent_a: Node, parent_b: Node) -> void:
 
 func _process(delta: float) -> void:
 	world.lighting.set_camera_distance(rts_camera.get_camera_distance())
+	if is_instance_valid(rts_camera.camera):
+		var cam_pos := rts_camera.camera.global_position
+		world.lighting.update_camera_culling(cam_pos)
+		if world.weather != null:
+			world.weather.update_camera_culling(cam_pos)
 	world.step(delta, sim_speed)
 	for npc in world.npcs:
 		if is_instance_valid(npc):

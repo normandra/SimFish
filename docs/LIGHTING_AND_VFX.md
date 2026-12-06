@@ -13,7 +13,8 @@ SimFish drives day, golden sunset/dawn terminator belts, and starry night **dyna
 - **Starlight Fill, Tangent Bounce & Localized Village Practicals**:
   - `StarlightFillLight` aims opposite `-sun_world_dir` (`Color(0.36, 0.54, 0.90)`, `light_energy = 0.22`) so shadows and the night hemisphere stay legible in cool indigo contrast.
   - `TangentBounceLight` adds subtle warm sunlit-side underside bounce (`Color(0.62, 0.72, 0.44)`, `light_energy = 0.16`).
-  - Village practicals — stationary soft-shadow **Village Hearth** `OmniLight3D` (`omni_range <= 8.6m`, `shadow_blur = 2.60`, gentle `±7%` organic breathing, with `cast_shadow = OFF` on the hearth pit & wooden tripod stand meshes to eliminate self-shadow spikes), glowing **Cottage Windows** & **Porch Lights**, **Lantern Posts** (`omni_range = 5.2m`), **Forge Embers**, and spherical **NightFireflies** (`R = 16.2`) — respond organically to the North Cap's actual dot product with `sun_dir` (`VILLAGE_UP.dot(sun_dir)`).
+  - Village practicals — stationary soft-shadow **Village Hearth** `OmniLight3D` (`omni_range <= 8.6m`, `shadow_blur = 2.60`, gentle `±7%` organic breathing, with `cast_shadow = OFF` on the hearth pit & wooden tripod stand meshes to eliminate self-shadow spikes), glowing **Cottage Windows** & **Porch Lights**, **Lantern Posts** (`omni_range = 5.2m`), **Forge Embers**, daytime **`AmbientSunMotes`**, and spherical **`NightFireflies`** (`R = 16.2`) — respond organically to the North Cap's actual dot product with `sun_dir` (`VILLAGE_UP.dot(sun_dir)`).
+  - **Camera-Hemisphere Culling**: `VillageLighting.update_camera_culling(cam_pos)` and `WeatherSystem.update_camera_culling(cam_pos)` automatically disable far-hemisphere campfire shadow casters (`VILLAGE_UP.dot(cam_dir) > -0.15`) and off-hemisphere storm rain particles (`st_dir.dot(cam_dir) > -0.25`) every frame to preserve WebGL2 draw-call and fillrate budgets.
 
 ## Custom Stylized Shader Suite (`shaders/`)
 
@@ -25,7 +26,8 @@ Every planetary and sky shader reads `global uniform vec3 sun_world_dir` updated
 3. **`planet_atmosphere.gdshader`**:
    - Soft additive Fresnel rim around radius `27.6` (`64x32` mesh, `render_priority = -6` ordered between `OrbitTrack` `-7` and `PlanetOcean` `-2`) shifting naturally per fragment from sunlit azure (`sun_dot > 0`) through sunset coral-orange (`sun_dot ~ 0`) to deep-space indigo (`sun_dot < 0`) via explicit `sun_dir` uniform.
 4. **`planet_voxel.gdshader`, `stylized_prop.gdshader`, `foliage_wind.gdshader` (WebGL2 Planetary GI, Moisture Biomes & Weather Wind)**:
-   - `planet_voxel.gdshader` samples a live `64x32` equirectangular `moisture_map` (`R = moisture`, `G = wetness`, `B = temperature`) to blend lush grass smoothly into `Dry Savanna` ochre and `Arid Desert` sand while darkening & glossing rain-soaked tiles.
+   - `planet_voxel.gdshader` samples a live `64x32` equirectangular `moisture_map` (`R = moisture`, `G = wetness`, `B = temperature`) to blend lush grass smoothly into `Dry Savanna` ochre and `Arid Desert` sand while darkening & glossing rain-soaked tiles, and dynamically tints ground bounce radiosity (`bounce_tint`) by local biome climate in `light()`.
+   - **Spherical Aerial-Perspective Planetary Fog**: `planet_voxel.gdshader`, `stylized_prop.gdshader`, `foliage_wind.gdshader`, and `planet_water.gdshader` sample `global uniform float fog_density` (driven smoothly between `0.20` and `0.44` by `WeatherSystem`) to apply sunlit azure/sunset limb haze along grazing planetary horizons and distance without washing out the starry night hemisphere.
    - `foliage_wind.gdshader` reads `global uniform float weather_wind` alongside `WeatherSystem` to amplify canopy sway during storms.
    - Feather `ATTENUATION` via `smoothstep(0.04, 0.96, ATTENUATION)` and blend Lambertian + wrap diffuse for smooth matte shading without harsh cel-lines.
    - **Daytime Hemispheric Sky Dome GI**: Uses view-space planet normal (`planet_up_v`) so shadowed areas and upper surfaces receive cool sky-blue (shifting to twilight lavender) bounce scaled by vertex AO and planetary `horizon_mask`.
@@ -33,11 +35,12 @@ Every planetary and sky shader reads `global uniform vec3 sun_world_dir` updated
    - **Foliage Subsurface Translucency**: `foliage_wind.gdshader` adds backlit view-to-sun olive-gold leaf glow (`pow(max(dot(VIEW, -LIGHT), 0.0001), 3.0)`), plus warm wrapped point-light illumination on all shaders.
    - **Night Preservation**: `horizon_mask` keeps the night hemisphere cleanly dark and starry unless lit by Hearth/Windows/Forge practicals.
 5. **`planet_water.gdshader`, `stylized_clouds.gdshader`**:
-   - Per-vertex `horizon_mask` and warm Rayleigh `twilight` glow synchronized to `sun_world_dir`.
+   - Per-vertex `horizon_mask`, warm Rayleigh `twilight` glow synchronized to `sun_world_dir`, enhanced stylized wave-crest whitecaps (`crest * 0.50`), and matching `fog_density` planetary haze.
 6. **`post_grade.gdshader` (`shader_type canvas_item`)**:
    - Fullscreen split-tone, soft S-curve (`0.08`) preserving shadow penumbra gradients, and subtle vignette on `CanvasLayer` (`layer = 0`).
 
 ## VFX Architecture (`scripts/world/vfx_factory.gd`)
 
 - Uses **native `CPUParticles3D` textured with Kenney `particle-pack` sprites** (`flame_01`, `smoke_04`, `spark_01`, `circle_05`, `star_07`, `dirt_01`), avoiding Web `dlink` dependencies for clean single-threaded GitHub Pages execution with built-in **Jolt Physics**.
-- One-shot bursts align their emission transform to `world_pos.normalized()`; chimney smoke and hearth flames use `local_coords = true`; `NightFireflies` orbit in a spherical shell (`R = 12.6`); soft radial contact shadows (`attach_contact_shadow`) ground villagers and props along the local planet tangent.
+- One-shot bursts (`spawn_burst` supporting `chop`, `forage`, `stoke`, `social`, `sleep`, `eat`, `splash` for shoreline fishing, and `step` presets) align their emission transform to `world_pos.normalized()`; chimney smoke and hearth flames use `local_coords = true`; `create_ambient_motes()` (`AmbientSunMotes`) drifts warmly across the sunlit hemisphere while `NightFireflies` orbit after dusk; soft radial contact shadows (`attach_contact_shadow`) ground villagers and props along the local planet tangent.
+- **Instanced Ground Foliage & Pebbles (`ColonyWorld._build_instanced_ground_details`)**: Up to `120` low-poly grass tufts (`GrassBladesMultiMesh`) and `80` terrain pebbles (`TerrainPebblesMultiMesh`) render via single-draw-call `MultiMeshInstance3D` batches with shadow casting disabled for WebGL2 efficiency.

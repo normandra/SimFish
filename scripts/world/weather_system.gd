@@ -95,6 +95,7 @@ func setup_weather(terrain: PlanetTerrain) -> void:
 		})
 
 	RenderingServer.global_shader_parameter_set("weather_wind", global_wind)
+	RenderingServer.global_shader_parameter_set("fog_density", 0.24)
 
 
 func step(sim_dt: float, terrain: PlanetTerrain, sun_dir: Vector3) -> void:
@@ -116,6 +117,7 @@ func step(sim_dt: float, terrain: PlanetTerrain, sun_dir: Vector3) -> void:
 
 	global_wind = clampf(0.14 + max_int * 0.26 + sin(_gust_t * 0.7) * 0.08, 0.05, 0.85)
 	RenderingServer.global_shader_parameter_set("weather_wind", global_wind)
+	RenderingServer.global_shader_parameter_set("fog_density", clampf(0.20 + max_int * 0.22, 0.20, 0.44))
 
 	_hydro_acc += sim_dt
 	if _hydro_acc >= 0.45:
@@ -159,6 +161,17 @@ func force_storm_at(dir: Vector3, idx: int = 0) -> void:
 	var s_node: Node3D = storms[clamped_i]["node"]
 	if is_instance_valid(s_node):
 		s_node.position = d * (PlanetTerrain.BASE_RADIUS + 4.2)
+
+
+func update_camera_culling(cam_pos: Vector3) -> void:
+	if cam_pos.length_squared() < 0.01:
+		return
+	var cam_dir := cam_pos.normalized()
+	for st in storms:
+		var rain: CPUParticles3D = st.get("rain", null)
+		if is_instance_valid(rain):
+			var st_dir: Vector3 = st["dir"]
+			rain.emitting = st_dir.dot(cam_dir) > -0.25
 
 
 func get_weather_at(world_pos: Vector3) -> Dictionary:

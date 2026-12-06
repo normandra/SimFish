@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back;
 
 global uniform vec3 sun_world_dir;
+global uniform float fog_density;
 
 uniform sampler2D atlas_tex : source_color, filter_linear_mipmap;
 uniform sampler2D moisture_map : filter_linear, repeat_enable;
@@ -57,6 +58,18 @@ void fragment() {
 	ROUGHNESS = mix(0.88, 0.38, wet_f);
 	SPECULAR = mix(0.28, 0.55, wet_f);
 	METALLIC = 0.0;
+
+	// Spherical planetary aerial perspective fog (horizon limb + view distance)
+	float p_sun_f = dot(normalize(world_pos), normalize(sun_world_dir));
+	float day_f = smoothstep(-0.18, 0.22, p_sun_f);
+	float twi_f = exp(-pow((p_sun_f - 0.02) / 0.22, 2.0));
+	vec3 fog_col = mix(vec3(0.06, 0.10, 0.22), vec3(0.56, 0.78, 0.96), day_f);
+	fog_col = mix(fog_col, vec3(0.95, 0.56, 0.34), twi_f * 0.75);
+	float limb_graz = pow(1.0 - clamp(abs(dot(normalize(planet_up_v), normalize(VIEW))), 0.0, 1.0), 2.4);
+	float view_dist_f = smoothstep(26.0, 96.0, length(VERTEX));
+	float fog_amt = clamp((limb_graz * 0.52 + view_dist_f * 0.62) * fog_density * 1.45, 0.0, 0.58);
+	ALBEDO = mix(ALBEDO, fog_col, fog_amt * 0.68);
+	EMISSION += fog_col * fog_amt * (0.18 + 0.14 * day_f);
 }
 
 void light() {
@@ -77,7 +90,14 @@ void light() {
 		vec3 sky_gi = sky_tint * sky_fac * horizon_mask * vert_ao * 0.36;
 
 		float bounce_fac = (1.0 - sky_fac * 0.55) * horizon_mask * vert_ao;
-		vec3 bounce_tint = mix(vec3(0.46, 0.64, 0.34), vec3(0.92, 0.48, 0.22), twilight);
+		float dry_b = 0.0;
+		if (use_moisture_map) {
+			vec3 wn_l = normalize(world_pos);
+			vec2 m_uv_l = vec2(atan(wn_l.z, wn_l.x) / 6.2831853 + 0.5, asin(clamp(wn_l.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+			dry_b = smoothstep(0.46, 0.12, texture(moisture_map, m_uv_l).r);
+		}
+		vec3 biome_ground = mix(vec3(0.44, 0.66, 0.34), vec3(0.84, 0.66, 0.32), dry_b);
+		vec3 bounce_tint = mix(biome_ground, vec3(0.92, 0.48, 0.22), twilight);
 		vec3 bounce_gi = bounce_tint * bounce_fac * (0.20 + 0.14 * soft_att);
 
 		vec3 sun_contrib = LIGHT_COLOR * (direct_n + vec3(1.0, 0.44, 0.16) * twilight * smoothstep(-0.15, 0.25, ndl) * soft_att * 0.28) + sky_gi + bounce_gi;

@@ -1914,7 +1914,7 @@ class FishAtShoreAction extends GoapAction:
 			npc.hunger = minf(100.0, npc.hunger + 50.0)
 			npc.personal_food = mini(3, npc.personal_food + 1)
 			npc.set_carried_item("food")
-			VfxFactory.spawn_burst(world.get_vfx_root(), _school.global_position + _school.global_position.normalized() * 0.4, "forage")
+			VfxFactory.spawn_burst(world.get_vfx_root(), _school.global_position + _school.global_position.normalized() * 0.4, "splash")
 			npc.record_history("Caught %s at shoreline" % _school.species, world)
 			_school = null
 			return Status.COMPLETED

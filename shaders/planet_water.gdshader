@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back;
 
 global uniform vec3 sun_world_dir;
+global uniform float fog_density;
 
 uniform sampler2D water_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform vec3 shallow_col : source_color = vec3(0.18, 0.64, 0.78);
@@ -9,6 +10,7 @@ uniform vec3 deep_col : source_color = vec3(0.08, 0.28, 0.54);
 
 varying vec3 world_pos;
 varying vec3 sun_view_dir;
+varying vec3 planet_up_v;
 
 void vertex() {
 	vec3 world_dir = normalize(VERTEX);
@@ -16,6 +18,7 @@ void vertex() {
 	VERTEX += world_dir * wave * 0.045;
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	sun_view_dir = normalize((VIEW_MATRIX * vec4(sun_world_dir, 0.0)).xyz);
+	planet_up_v = normalize((VIEW_MATRIX * vec4(normalize(world_pos), 0.0)).xyz);
 }
 
 void fragment() {
@@ -27,14 +30,25 @@ void fragment() {
 
 	float fresnel = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 2.5);
 	vec3 base = mix(deep_col, shallow_col, clamp(ripple * 0.75 + fresnel * 0.45, 0.0, 1.0));
-	float crest = smoothstep(0.68, 0.84, ripple);
-	base = mix(base, vec3(0.86, 0.96, 1.0), crest * 0.38);
+	float crest = smoothstep(0.60, 0.80, ripple);
+	base = mix(base, vec3(0.90, 0.98, 1.0), crest * 0.50);
 
 	ALBEDO = base;
 	ALPHA = mix(0.84, 0.96, fresnel);
 	ROUGHNESS = 0.14;
 	SPECULAR = 0.85;
 	METALLIC = 0.05;
+
+	float p_sun_f = dot(normalize(world_pos), normalize(sun_world_dir));
+	float day_f = smoothstep(-0.18, 0.22, p_sun_f);
+	float twi_f = exp(-pow((p_sun_f - 0.02) / 0.22, 2.0));
+	vec3 fog_col = mix(vec3(0.06, 0.10, 0.22), vec3(0.56, 0.78, 0.96), day_f);
+	fog_col = mix(fog_col, vec3(0.95, 0.56, 0.34), twi_f * 0.75);
+	float limb_graz = pow(1.0 - clamp(abs(dot(normalize(planet_up_v), normalize(VIEW))), 0.0, 1.0), 2.4);
+	float view_dist_f = smoothstep(26.0, 96.0, length(VERTEX));
+	float fog_amt = clamp((limb_graz * 0.48 + view_dist_f * 0.58) * fog_density * 1.35, 0.0, 0.54);
+	ALBEDO = mix(ALBEDO, fog_col, fog_amt * 0.62);
+	EMISSION += fog_col * fog_amt * (0.16 + 0.12 * day_f);
 }
 
 void light() {

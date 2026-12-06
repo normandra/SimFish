@@ -147,6 +147,33 @@ static func create_fireflies(parent: Node3D) -> CPUParticles3D:
 	return fireflies
 
 
+static func create_ambient_motes(parent: Node3D) -> CPUParticles3D:
+	var motes := CPUParticles3D.new()
+	motes.name = "AmbientSunMotes"
+	motes.amount = 28
+	motes.lifetime = 3.6
+	motes.randomness = 0.65
+	motes.local_coords = false
+	motes.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	motes.emission_sphere_radius = PlanetTerrain.BASE_RADIUS + 0.9
+	motes.direction = Vector3(0.4, 0.2, 0.3)
+	motes.spread = 180.0
+	motes.gravity = Vector3.ZERO
+	motes.initial_velocity_min = 0.12
+	motes.initial_velocity_max = 0.34
+	motes.mesh = _make_quad_mesh(Vector2(0.18, 0.18))
+	motes.material_override = _make_particle_material(TEX_CIRCLE, true)
+	motes.scale_amount_curve = _make_scale_curve(0.25, 0.95, 0.15)
+	motes.color_ramp = _make_color_ramp(
+		[Color(0.95, 0.96, 0.68, 0.0), Color(1.0, 0.96, 0.72, 0.55), Color(0.85, 0.92, 0.60, 0.0)],
+		[0.0, 0.5, 1.0]
+	)
+	motes.position = Vector3.ZERO
+	motes.emitting = true
+	parent.add_child(motes)
+	return motes
+
+
 static func create_chimney_smoke(parent: Node3D, local_pos: Vector3) -> CPUParticles3D:
 	var smoke := CPUParticles3D.new()
 	smoke.name = "ChimneySmoke"
@@ -291,6 +318,36 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 			p.scale_amount_curve = _make_scale_curve(0.65, 0.9, 0.1)
 			p.color_ramp = _make_color_ramp(
 				[Color(0.98, 0.78, 0.32, 0.9), Color(0.98, 0.62, 0.2, 0.0)],
+				[0.0, 1.0]
+			)
+		"splash":
+			p.amount = 12
+			p.lifetime = 0.58
+			p.direction = radial_up
+			p.spread = 65.0
+			p.gravity = -radial_up * 7.5
+			p.initial_velocity_min = 1.6
+			p.initial_velocity_max = 3.2
+			p.mesh = _make_quad_mesh(Vector2(0.22, 0.22))
+			p.material_override = _make_particle_material(TEX_CIRCLE, true)
+			p.scale_amount_curve = _make_scale_curve(0.65, 1.05, 0.15)
+			p.color_ramp = _make_color_ramp(
+				[Color(0.55, 0.90, 1.0, 0.95), Color(0.82, 0.96, 1.0, 0.0)],
+				[0.0, 1.0]
+			)
+		"step":
+			p.amount = 4
+			p.lifetime = 0.42
+			p.direction = radial_up
+			p.spread = 45.0
+			p.gravity = -radial_up * 2.0
+			p.initial_velocity_min = 0.4
+			p.initial_velocity_max = 0.9
+			p.mesh = _make_quad_mesh(Vector2(0.18, 0.18))
+			p.material_override = _make_particle_material(TEX_SMOKE, false)
+			p.scale_amount_curve = _make_scale_curve(0.4, 0.8, 0.1)
+			p.color_ramp = _make_color_ramp(
+				[Color(0.76, 0.70, 0.58, 0.45), Color(0.76, 0.70, 0.58, 0.0)],
 				[0.0, 1.0]
 			)
 		_:

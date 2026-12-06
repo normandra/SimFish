@@ -32,6 +32,7 @@ func _run_all() -> void:
 	await _test_animal_ecosystem_relationships_and_hunting()
 	await _test_aquatic_fish_and_shoreline_fishing()
 	await _test_craftable_vehicles_and_water_navigation()
+	await _test_graphics_fog_multimesh_and_culling()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -896,6 +897,47 @@ func _test_craftable_vehicles_and_water_navigation() -> void:
 	main.queue_free()
 	await process_frame
 	print("[OK] Craftable Vehicles (Carts & Rafts), bulk cargo, ownership fallout, & ocean A* verified")
+
+
+func _test_graphics_fog_multimesh_and_culling() -> void:
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	var world: ColonyWorld = main.world
+
+	var fog_cfg: Variant = ProjectSettings.get_setting("shader_globals/fog_density")
+	_assert(fog_cfg is Dictionary and float((fog_cfg as Dictionary).get("value", 0.0)) > 0.15, "Expected shader_globals/fog_density > 0.15")
+	var fog_rs: Variant = RenderingServer.global_shader_parameter_get("fog_density")
+	if fog_rs != null:
+		_assert(float(fog_rs) > 0.15, "Expected live planetary fog_density uniform > 0.15, got %.3f" % float(fog_rs))
+
+	var grass_mm: MultiMeshInstance3D = world._props_root.get_node_or_null("GrassBladesMultiMesh") as MultiMeshInstance3D
+	_assert(grass_mm != null and grass_mm.multimesh != null, "Expected GrassBladesMultiMesh under _props_root")
+	_assert(grass_mm.multimesh.instance_count >= 60, "Expected at least 60 instanced grass tufts, got %d" % grass_mm.multimesh.instance_count)
+	_assert(grass_mm.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "Expected grass MultiMesh shadows disabled for WebGL2 perf")
+
+	var pebble_mm: MultiMeshInstance3D = world._props_root.get_node_or_null("TerrainPebblesMultiMesh") as MultiMeshInstance3D
+	_assert(pebble_mm != null and pebble_mm.multimesh != null, "Expected TerrainPebblesMultiMesh under _props_root")
+	_assert(pebble_mm.multimesh.instance_count >= 20, "Expected at least 20 instanced terrain pebbles, got %d" % pebble_mm.multimesh.instance_count)
+
+	world.weather.force_storm_at(Vector3.DOWN, 0)
+	world.weather.update_camera_culling(Vector3(0.0, 40.0, 0.0))
+	var storm_rain: CPUParticles3D = world.weather.storms[0]["rain"] as CPUParticles3D
+	_assert(not storm_rain.emitting, "Expected far-hemisphere storm rain particles to be culled when camera faces north pole")
+
+	world.weather.force_storm_at(Vector3.UP, 0)
+	world.weather.update_camera_culling(Vector3(0.0, 40.0, 0.0))
+	_assert(storm_rain.emitting, "Expected near-hemisphere storm rain particles to resume emitting when camera faces storm")
+
+	world.lighting.update_camera_culling(Vector3(0.0, -40.0, 0.0))
+	_assert(not world.lighting._campfire_visible, "Expected distant-hemisphere village campfire light visibility culled")
+	world.lighting.update_camera_culling(Vector3(0.0, 40.0, 0.0))
+	_assert(world.lighting._campfire_visible, "Expected near-hemisphere village campfire light visibility active")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Graphics Fidelity (Planetary Fog, MultiMesh Grass/Pebbles, Hemisphere Culling) verified")
 
 
 func _test_all_goap_goals_on_planet() -> void:
