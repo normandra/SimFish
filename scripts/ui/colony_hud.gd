@@ -55,6 +55,7 @@ func setup(world: ColonyWorld) -> void:
 
 
 func _ready() -> void:
+	layer = 2
 	var kenney_theme := KenneyThemeBuilder.build_theme()
 
 	_root_margin = MarginContainer.new()

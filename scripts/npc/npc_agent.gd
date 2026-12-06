@@ -1,6 +1,6 @@
 class_name NpcAgent
 extends CharacterBody3D
-## Autonomous GOAP-driven colonist with Jolt Physics body, Kenney animations, needs, and drag-and-drop.
+## Spherical-planet GOAP villager with radial Jolt Physics body, jumping, professions, and drag-and-drop.
 
 const SHADER_RING := preload("res://shaders/selection_ring.gdshader")
 const PROP_LOG := preload("res://assets/kenney/survival-kit/tree-log-small.glb")
@@ -34,7 +34,7 @@ var _replan_cooldown: float = 0.0
 var _context_boost_goal: String = ""
 var _context_boost_timer: float = 0.0
 
-# A* voxel navigation & jump state
+# A* spherical navigation & jump state
 var _waypoints: PackedVector3Array = PackedVector3Array()
 var _waypoint_idx: int = 0
 var _path_target: Vector3 = Vector3(999, 999, 999)
@@ -68,7 +68,6 @@ func setup(p_name: String, p_profession: String, p_scene: PackedScene, p_world: 
 	trait_name = p_profession
 	model_scene = p_scene
 	_world = p_world
-	# Stagger healthy starting needs so villagers begin actively working their professions
 	hunger = clampf(78.0 + sin(seed_offset * 1.7) * 10.0, 64.0, 92.0)
 	energy = clampf(82.0 + cos(seed_offset * 2.1) * 10.0, 66.0, 94.0)
 	warmth = clampf(80.0 + sin(seed_offset * 2.9) * 10.0, 65.0, 92.0)
@@ -76,6 +75,7 @@ func setup(p_name: String, p_profession: String, p_scene: PackedScene, p_world: 
 
 
 func start_working_immediately() -> void:
+	align_to_planet_up()
 	_build_new_plan()
 	if not _plan.is_empty():
 		_active_action = _plan[0]
@@ -84,8 +84,7 @@ func start_working_immediately() -> void:
 		current_action_name = _active_action.display_name
 		_refresh_plan_labels()
 		var target := _active_action.get_target_position(self, _world)
-		var dist_xz := Vector2(global_position.x - target.x, global_position.z - target.z).length()
-		if dist_xz <= _active_action.interaction_range and absf(global_position.y - target.y) <= 0.78:
+		if _is_in_action_range(target, _active_action.interaction_range):
 			if _active_action.on_start(self, _world):
 				_action_started = true
 				face_toward(target, 1.0)
@@ -95,7 +94,7 @@ func start_working_immediately() -> void:
 func _ready() -> void:
 	collision_layer = 2
 	collision_mask = 1
-	floor_max_angle = deg_to_rad(50.0)
+	floor_max_angle = deg_to_rad(52.0)
 
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
@@ -114,8 +113,8 @@ func _ready() -> void:
 		char_inst.scale = Vector3.ONE * 1.35
 		_visual_root.add_child(char_inst)
 		_anim_player = _find_anim_player(char_inst)
-		if _world != null and _world.has_method("sanitize_pbr_materials"):
-			_world.sanitize_pbr_materials(char_inst)
+		if _world != null and _world.has_method("apply_stylized_materials"):
+			_world.apply_stylized_materials(char_inst)
 
 	VfxFactory.attach_contact_shadow(self, 0.44)
 
@@ -127,6 +126,7 @@ func _ready() -> void:
 	_setup_selection_ring()
 	_actions = ColonyActions.create_all()
 	_play_anim("idle")
+	align_to_planet_up()
 
 
 func _setup_selection_ring() -> void:
@@ -135,7 +135,7 @@ func _setup_selection_ring() -> void:
 	quad.size = Vector2(1.15, 1.15)
 	_ring_mesh.mesh = quad
 	_ring_mesh.rotation_degrees.x = -90.0
-	_ring_mesh.position = Vector3(0, 0.03, 0)
+	_ring_mesh.position = Vector3(0, 0.05, 0)
 	_ring_mat = ShaderMaterial.new()
 	_ring_mat.shader = SHADER_RING
 	_ring_mesh.material_override = _ring_mat
@@ -196,10 +196,14 @@ func set_carried_item(item_kind: String) -> void:
 		var log_mesh := PROP_LOG.instantiate()
 		log_mesh.scale = Vector3.ONE * 0.72
 		log_mesh.rotation_degrees = Vector3(15, 35, 75)
+		if _world != null and _world.has_method("apply_stylized_materials"):
+			_world.apply_stylized_materials(log_mesh)
 		_carried_node.add_child(log_mesh)
 	elif item_kind == "food":
 		var food_mesh := PROP_FOOD.instantiate()
 		food_mesh.scale = Vector3.ONE * 0.95
+		if _world != null and _world.has_method("apply_stylized_materials"):
+			_world.apply_stylized_materials(food_mesh)
 		_carried_node.add_child(food_mesh)
 
 
@@ -207,13 +211,35 @@ func is_sleeping() -> bool:
 	return _active_action != null and _active_action.id == "sleep_bed" and _action_started
 
 
-func face_toward(target_pos: Vector3, delta: float) -> void:
-	var dir := target_pos - global_position
-	dir.y = 0.0
-	if dir.length_squared() < 0.001:
+func align_to_planet_up() -> void:
+	if global_position.length_squared() < 0.01:
 		return
-	var target_yaw := atan2(dir.x, dir.z)
+	var new_up := global_position.normalized()
+	up_direction = new_up
+	var cur_up := global_basis.y
+	if cur_up.dot(new_up) < 0.9999:
+		var rot_q := Quaternion(cur_up, new_up)
+		global_basis = Basis(rot_q * global_basis.get_rotation_quaternion()).orthonormalized()
+
+
+func face_toward(target_pos: Vector3, delta: float) -> void:
+	var local_target := to_local(target_pos)
+	local_target.y = 0.0
+	if local_target.length_squared() < 0.001:
+		return
+	var target_yaw := atan2(local_target.x, local_target.z)
 	_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, target_yaw, minf(1.0, delta * 9.0))
+
+
+func _tangent_distance(a: Vector3, b: Vector3) -> float:
+	var up := a.normalized() if a.length_squared() > 0.01 else Vector3.UP
+	var diff := b - a
+	diff -= up * diff.dot(up)
+	return diff.length()
+
+
+func _is_in_action_range(target: Vector3, max_range: float) -> bool:
+	return _tangent_distance(global_position, target) <= max_range and absf(global_position.length() - target.length()) <= 0.85
 
 
 # --- Drag and Drop Lifecycle ---
@@ -230,21 +256,19 @@ func begin_drag() -> void:
 
 
 func update_drag_target(target_world_pos: Vector3, delta: float) -> void:
-	var surface_y := target_world_pos.y
+	var dir := target_world_pos.normalized() if target_world_pos.length_squared() > 0.01 else Vector3.UP
+	var surf_r := 11.5
 	if _world != null:
-		surface_y = maxf(surface_y, _world.get_ground_y(target_world_pos.x, target_world_pos.z))
-	var desired := Vector3(
-		clampf(target_world_pos.x, -12.5, 12.5),
-		surface_y + 1.85,
-		clampf(target_world_pos.z, -12.5, 12.5)
-	)
+		surf_r = _world.get_surface_radius(dir)
+	var desired := dir * (surf_r + 1.85)
 	var prev := global_position
 	global_position = global_position.lerp(desired, minf(1.0, delta * 18.0))
+	align_to_planet_up()
 	if delta > 0.0001:
 		_drag_velocity = (global_position - prev) / delta
-	# Gentle tilt in direction of drag velocity
-	_visual_root.rotation.z = clampf(-_drag_velocity.x * 0.028, -0.32, 0.32)
-	_visual_root.rotation.x = clampf(_drag_velocity.z * 0.028, -0.32, 0.32)
+	var local_v := global_basis.inverse() * _drag_velocity
+	_visual_root.rotation.z = clampf(-local_v.x * 0.025, -0.32, 0.32)
+	_visual_root.rotation.x = clampf(local_v.z * 0.025, -0.32, 0.32)
 
 
 func end_drag(world: Node) -> void:
@@ -252,14 +276,11 @@ func end_drag(world: Node) -> void:
 	_is_falling_after_drag = true
 	_visual_root.rotation.x = 0.0
 	_visual_root.rotation.z = 0.0
-	velocity = Vector3(
-		clampf(_drag_velocity.x * 0.35, -4.5, 4.5),
-		-0.5,
-		clampf(_drag_velocity.z * 0.35, -4.5, 4.5)
-	)
+	var up := global_position.normalized()
+	var tang_v := _drag_velocity - up * _drag_velocity.dot(up)
+	velocity = tang_v.limit_length(4.5) - up * 0.5
 	_drag_velocity = Vector3.ZERO
 
-	# Contextual boost based on where the user dropped the colonist
 	var ctx: Dictionary = world.describe_drop_context(global_position, self)
 	match ctx["target"]:
 		"bed":
@@ -285,7 +306,6 @@ func end_drag(world: Node) -> void:
 # --- Simulation Step ---
 
 func step(delta: float, sim_scale: float) -> void:
-	# Animate squash & stretch recovery even on pause
 	if _squash_t > 0.0:
 		_squash_t = maxf(0.0, _squash_t - delta * 4.5)
 		var s := sin(_squash_t * PI)
@@ -296,10 +316,13 @@ func step(delta: float, sim_scale: float) -> void:
 	if is_dragged:
 		return
 
-	# Handle Jolt Physics gravity fall ONLY after drag-drop release
+	align_to_planet_up()
+	var up := up_direction
+
 	if _is_falling_after_drag:
-		velocity.y -= GRAVITY * delta
+		velocity -= up * GRAVITY * delta
 		move_and_slide()
+		align_to_planet_up()
 		if is_on_floor():
 			_was_in_air = false
 			_is_falling_after_drag = false
@@ -307,7 +330,7 @@ func step(delta: float, sim_scale: float) -> void:
 			_squash_t = 1.0
 			_play_anim("idle")
 			if _world != null:
-				VfxFactory.spawn_burst(_world.get_vfx_root(), global_position + Vector3(0, 0.08, 0), "land")
+				VfxFactory.spawn_burst(_world.get_vfx_root(), global_position + up * 0.08, "land")
 		return
 
 	if sim_scale <= 0.0:
@@ -337,11 +360,10 @@ func _tick_needs(sim_dt: float) -> void:
 	var is_sleeping_now := is_sleeping()
 
 	if not is_eating:
-		hunger = maxf(0.0, hunger - 1.35 * sim_dt)
+		hunger = maxf(0.0, hunger - 1.20 * sim_dt)
 	if not is_sleeping_now:
-		energy = maxf(0.0, energy - 1.05 * night_mult * sim_dt)
+		energy = maxf(0.0, energy - 0.95 * night_mult * sim_dt)
 
-	# Campfire ambient warmth gradient
 	var near_lit_fire := false
 	if _world != null and _world.campfire_fuel > 8.0:
 		var fire_dist := global_position.distance_to(_world.campfire_pos)
@@ -350,13 +372,12 @@ func _tick_needs(sim_dt: float) -> void:
 			warmth = minf(100.0, warmth + 6.5 * sim_dt)
 
 	if not near_lit_fire:
-		warmth = maxf(0.0, warmth - 1.25 * night_mult * sim_dt)
+		warmth = maxf(0.0, warmth - 1.10 * night_mult * sim_dt)
 
-	social = maxf(0.0, social - 0.95 * sim_dt)
+	social = maxf(0.0, social - 0.85 * sim_dt)
 
 
 func _tick_goap(sim_dt: float) -> void:
-	# Interrupt low-priority wander or chores immediately if a survival need becomes critical
 	if _active_action != null and _active_action.id in ["wander", "work_forge", "bake_market"]:
 		if hunger < 40.0 or energy < 36.0 or warmth < 38.0 or social < 38.0:
 			_abort_current_plan()
@@ -377,13 +398,11 @@ func _tick_goap(sim_dt: float) -> void:
 		return
 
 	var target := _active_action.get_target_position(self, _world)
-	var dist_xz := Vector2(global_position.x - target.x, global_position.z - target.z).length()
 
 	if not _action_started:
-		if dist_xz > _active_action.interaction_range or absf(global_position.y - target.y) > 0.78:
+		if not _is_in_action_range(target, _active_action.interaction_range):
 			_move_toward(target, sim_dt)
 			return
-		# Arrived in range
 		velocity = Vector3.ZERO
 		face_toward(target, sim_dt * 4.0)
 		if not _active_action.on_start(self, _world):
@@ -409,40 +428,35 @@ func _tick_goap(sim_dt: float) -> void:
 
 
 func _move_toward(target: Vector3, sim_dt: float) -> void:
-	# Recompute A* voxel path when target changes or refresh interval elapses
-	if _world != null and (_path_refresh_t <= 0.0 or _path_target.distance_to(target) > 0.75 or _waypoints.is_empty()):
+	if _world != null and (_path_refresh_t <= 0.0 or _path_target.distance_to(target) > 0.85 or _waypoints.is_empty()):
 		_path_target = target
 		_path_refresh_t = 0.85
 		_waypoints = _world.find_path(global_position, target)
 		_waypoint_idx = 0
-		# Skip waypoints we already stand inside
 		while _waypoint_idx < _waypoints.size() - 1:
-			var wp := _waypoints[_waypoint_idx]
-			if Vector2(global_position.x - wp.x, global_position.z - wp.z).length() < 0.55:
+			if _tangent_distance(global_position, _waypoints[_waypoint_idx]) < 0.65:
 				_waypoint_idx += 1
 			else:
 				break
 
 	var steer_target := target
 	if _waypoint_idx < _waypoints.size():
-		var wp := _waypoints[_waypoint_idx]
-		if Vector2(global_position.x - wp.x, global_position.z - wp.z).length() < 0.48 and _waypoint_idx < _waypoints.size() - 1:
+		if _tangent_distance(global_position, _waypoints[_waypoint_idx]) < 0.55 and _waypoint_idx < _waypoints.size() - 1:
 			_waypoint_idx += 1
-			wp = _waypoints[_waypoint_idx]
 		if _waypoint_idx < _waypoints.size() - 1:
-			steer_target = wp
+			steer_target = _waypoints[_waypoint_idx]
 
+	var up := up_direction
 	var to_target := steer_target - global_position
-	to_target.y = 0.0
-	var len_xz := to_target.length()
-	if len_xz < 0.01:
+	var tang := to_target - up * to_target.dot(up)
+	if tang.length_squared() < 0.0004:
 		return
-	var dir := to_target / len_xz
+	var dir := tang.normalized()
 
-	# Gentle separation from campfire center and other colonists
+	# Gentle tangent separation from hearth center and other colonists
 	if _world != null:
 		var from_fire: Vector3 = global_position - _world.campfire_pos
-		from_fire.y = 0.0
+		from_fire -= up * from_fire.dot(up)
 		var fire_d: float = from_fire.length()
 		if fire_d > 0.01 and fire_d < 1.05:
 			dir += from_fire.normalized() * (1.05 - fire_d) * 1.4
@@ -450,53 +464,51 @@ func _move_toward(target: Vector3, sim_dt: float) -> void:
 			if other == self or not is_instance_valid(other) or other.is_dragged:
 				continue
 			var sep: Vector3 = global_position - other.global_position
-			sep.y = 0.0
+			sep -= up * sep.dot(up)
 			var d: float = sep.length()
 			if d > 0.01 and d < 0.75:
 				dir += sep.normalized() * (0.75 - d) * 1.0
 
-	dir.y = 0.0
-	if dir.length_squared() > 0.001:
+	dir -= up * dir.dot(up)
+	if dir.length_squared() > 0.0004:
 		dir = dir.normalized()
 
-	# Detect stuck condition and recover with hop + repath
-	if Vector2(global_position.x - _last_progress_pos.x, global_position.z - _last_progress_pos.z).length() < 0.14:
+	# Stuck recovery on curved terrain
+	if _tangent_distance(global_position, _last_progress_pos) < 0.14:
 		_stuck_timer += sim_dt
 		if _stuck_timer >= 0.85:
 			_stuck_timer = 0.0
 			_path_refresh_t = 0.0
 			if is_on_floor() and _jump_cooldown <= 0.0:
-				velocity.y = 8.4
+				velocity += up * 8.4
 				_jump_cooldown = 0.45
 	else:
 		_stuck_timer = 0.0
 		_last_progress_pos = global_position
 
-	# Real Jolt Physics jumping up 0.5m step slabs and 1.0m voxel ledges
+	# Radial Jolt jump when climbing +0.55m / +1.10m voxel ledges
+	var v_rad := velocity.dot(up)
 	if _world != null and is_on_floor() and _jump_cooldown <= 0.0:
-		var here_y: float = _world.get_ground_y(global_position.x, global_position.z)
-		var ahead_y: float = _world.get_ground_y(global_position.x + dir.x * 0.56, global_position.z + dir.z * 0.56)
-		var next_wp_y: float = steer_target.y
-		var climb_dh := maxf(ahead_y - here_y, next_wp_y - global_position.y)
-		if climb_dh > 0.10 and climb_dh <= 1.12:
-			velocity.y = 6.5 if climb_dh <= 0.56 else 8.8
+		var here_r: float = _world.get_surface_radius(global_position)
+		var ahead_r: float = _world.get_surface_radius(global_position + dir * 0.60)
+		var wp_r: float = steer_target.length()
+		var climb_dr := maxf(ahead_r - here_r, wp_r - global_position.length())
+		if climb_dr > 0.12 and climb_dr <= 1.25:
+			v_rad = 6.6 if climb_dr <= 0.62 else 9.0
 			_jump_cooldown = 0.42
 
-	velocity.x = dir.x * MOVE_SPEED
-	velocity.z = dir.z * MOVE_SPEED
 	var phys_dt := minf(0.05, get_process_delta_time())
-	if is_on_floor() and velocity.y <= 0.0:
-		velocity.y = -1.5
+	if is_on_floor() and v_rad <= 0.0:
+		v_rad = -1.5
 	else:
-		velocity.y -= GRAVITY * phys_dt
-	move_and_slide()
+		v_rad -= GRAVITY * phys_dt
 
-	# Keep inside diorama meadow bounds
-	global_position.x = clampf(global_position.x, -12.2, 12.2)
-	global_position.z = clampf(global_position.z, -12.2, 12.2)
+	velocity = dir * MOVE_SPEED + up * v_rad
+	move_and_slide()
+	align_to_planet_up()
 
 	face_toward(global_position + dir, sim_dt)
-	_play_anim("jump" if not is_on_floor() and velocity.y > 0.5 else "walk")
+	_play_anim("jump" if not is_on_floor() and velocity.dot(up_direction) > 0.5 else "walk")
 
 
 func _abort_current_plan() -> void:
@@ -557,14 +569,13 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 	if social < 68.0 or _context_boost_goal == "socialize":
 		goals.append(GoapGoal.new("socialize", "Socialize", {"is_lonely": false}, social_prio))
 
-	# Camp upkeep chores (stock pantry & stoke fire)
 	if _world != null and (_world.food_stock < 4 or carried_item == "food" or _context_boost_goal == "stock_food"):
 		var stock_prio := 42.0 - float(_world.food_stock) * 5.0
 		if carried_item == "food":
 			stock_prio += 35.0
 		if _context_boost_goal == "stock_food":
 			stock_prio += 55.0
-		goals.append(GoapGoal.new("stock_food", "Stock Pantry", {"pantry_stocked": true}, maxf(18.0, stock_prio)))
+		goals.append(GoapGoal.new("stock_food", "Stock Market", {"pantry_stocked": true}, maxf(18.0, stock_prio)))
 
 	if _world != null and (_world.campfire_fuel < 52.0 or carried_item == "wood" or _context_boost_goal == "stoke_fire"):
 		var fire_prio: float = (55.0 - float(_world.campfire_fuel)) * 0.85
@@ -579,7 +590,6 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 	if carried_item == "food":
 		goals.append(GoapGoal.new("deliver_food_carry", "Stock Market", {"has_food_item": false}, 42.0))
 
-	# Signature profession crafts keep the village bustling when needs are healthy
 	match profession:
 		"Blacksmith":
 			var fp := 36.0 + (45.0 if _context_boost_goal == "forge_tools" else 0.0)
@@ -602,8 +612,7 @@ func _build_candidate_goals() -> Array[GoapGoal]:
 	elif _context_boost_goal == "bake_bread":
 		goals.append(GoapGoal.new("bake_bread", "Bake Bread", {"worked_bakery": true}, 82.0))
 
-	# Fallback leisurely stroll
-	goals.append(GoapGoal.new("patrol", "Explore Camp", {"patrolled": true}, 5.0))
+	goals.append(GoapGoal.new("patrol", "Stroll Village", {"patrolled": true}, 5.0))
 
 	goals.sort_custom(func(a: GoapGoal, b: GoapGoal) -> bool:
 		return a.priority > b.priority

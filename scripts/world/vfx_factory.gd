@@ -1,6 +1,6 @@
 class_name VfxFactory
 extends RefCounted
-## Factory for stylized WebGL2-safe CPUParticles3D effects using Kenney particle-pack textures.
+## Factory for stylized WebGL2-safe CPUParticles3D effects and contact shadows oriented radially on the planet.
 
 const TEX_FLAME := preload("res://assets/kenney/particles/flame_01.png")
 const TEX_FIRE := preload("res://assets/kenney/particles/fire_01.png")
@@ -51,7 +51,7 @@ static func create_campfire_bundle(parent: Node3D) -> Dictionary:
 	flames.amount = 18
 	flames.lifetime = 0.72
 	flames.randomness = 0.35
-	flames.local_coords = false
+	flames.local_coords = true
 	flames.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	flames.emission_sphere_radius = 0.22
 	flames.direction = Vector3(0, 1, 0)
@@ -76,7 +76,7 @@ static func create_campfire_bundle(parent: Node3D) -> Dictionary:
 	embers.amount = 12
 	embers.lifetime = 1.5
 	embers.randomness = 0.45
-	embers.local_coords = false
+	embers.local_coords = true
 	embers.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	embers.emission_sphere_radius = 0.28
 	embers.direction = Vector3(0, 1, 0)
@@ -99,7 +99,7 @@ static func create_campfire_bundle(parent: Node3D) -> Dictionary:
 	smoke.amount = 10
 	smoke.lifetime = 2.6
 	smoke.randomness = 0.35
-	smoke.local_coords = false
+	smoke.local_coords = true
 	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	smoke.emission_sphere_radius = 0.18
 	smoke.direction = Vector3(0.08, 1, 0.04)
@@ -123,25 +123,25 @@ static func create_campfire_bundle(parent: Node3D) -> Dictionary:
 static func create_fireflies(parent: Node3D) -> CPUParticles3D:
 	var fireflies := CPUParticles3D.new()
 	fireflies.name = "NightFireflies"
-	fireflies.amount = 26
+	fireflies.amount = 36
 	fireflies.lifetime = 3.2
 	fireflies.randomness = 0.6
 	fireflies.local_coords = false
-	fireflies.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	fireflies.emission_box_extents = Vector3(11.5, 1.1, 11.5)
+	fireflies.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	fireflies.emission_sphere_radius = 12.6
 	fireflies.direction = Vector3(0, 1, 0)
 	fireflies.spread = 180.0
-	fireflies.gravity = Vector3(0, 0.04, 0)
-	fireflies.initial_velocity_min = 0.12
-	fireflies.initial_velocity_max = 0.35
+	fireflies.gravity = Vector3.ZERO
+	fireflies.initial_velocity_min = 0.10
+	fireflies.initial_velocity_max = 0.28
 	fireflies.mesh = _make_quad_mesh(Vector2(0.24, 0.24))
 	fireflies.material_override = _make_particle_material(TEX_CIRCLE, true)
 	fireflies.scale_amount_curve = _make_scale_curve(0.2, 1.0, 0.1)
 	fireflies.color_ramp = _make_color_ramp(
-		[Color(0.75, 1.0, 0.45, 0.0), Color(0.85, 1.0, 0.48, 0.85), Color(0.6, 0.95, 0.4, 0.0)],
+		[Color(0.75, 1.0, 0.45, 0.0), Color(0.85, 1.0, 0.48, 0.88), Color(0.6, 0.95, 0.4, 0.0)],
 		[0.0, 0.5, 1.0]
 	)
-	fireflies.position = Vector3(0, 1.25, 0)
+	fireflies.position = Vector3.ZERO
 	fireflies.emitting = false
 	parent.add_child(fireflies)
 	return fireflies
@@ -153,7 +153,7 @@ static func create_chimney_smoke(parent: Node3D, local_pos: Vector3) -> CPUParti
 	smoke.amount = 7
 	smoke.lifetime = 3.0
 	smoke.randomness = 0.35
-	smoke.local_coords = false
+	smoke.local_coords = true
 	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	smoke.emission_sphere_radius = 0.12
 	smoke.direction = Vector3(0.12, 1.0, 0.05)
@@ -180,7 +180,7 @@ static func attach_contact_shadow(parent: Node3D, radius: float = 0.52) -> MeshI
 	quad.size = Vector2(radius * 2.0, radius * 2.0)
 	shadow.mesh = quad
 	shadow.rotation_degrees.x = -90.0
-	shadow.position = Vector3(0.0, 0.025, 0.0)
+	shadow.position = Vector3(0.0, 0.03, 0.0)
 	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -195,6 +195,8 @@ static func attach_contact_shadow(parent: Node3D, radius: float = 0.52) -> MeshI
 static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> void:
 	if parent == null or not is_instance_valid(parent):
 		return
+	var radial_up := world_pos.normalized() if world_pos.length_squared() > 0.01 else Vector3.UP
+
 	var p := CPUParticles3D.new()
 	p.one_shot = true
 	p.explosiveness = 0.85
@@ -204,9 +206,9 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 		"chop":
 			p.amount = 10
 			p.lifetime = 0.55
-			p.direction = Vector3(0, 1, 0)
+			p.direction = radial_up
 			p.spread = 65.0
-			p.gravity = Vector3(0, -6.5, 0)
+			p.gravity = -radial_up * 6.5
 			p.initial_velocity_min = 1.6
 			p.initial_velocity_max = 3.1
 			p.mesh = _make_quad_mesh(Vector2(0.22, 0.22))
@@ -219,9 +221,9 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 		"forage":
 			p.amount = 9
 			p.lifetime = 0.65
-			p.direction = Vector3(0, 1, 0)
+			p.direction = radial_up
 			p.spread = 70.0
-			p.gravity = Vector3(0, -2.5, 0)
+			p.gravity = -radial_up * 2.5
 			p.initial_velocity_min = 1.1
 			p.initial_velocity_max = 2.1
 			p.mesh = _make_quad_mesh(Vector2(0.24, 0.24))
@@ -234,9 +236,9 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 		"stoke":
 			p.amount = 14
 			p.lifetime = 0.85
-			p.direction = Vector3(0, 1, 0)
+			p.direction = radial_up
 			p.spread = 35.0
-			p.gravity = Vector3(0, 1.2, 0)
+			p.gravity = radial_up * 1.2
 			p.initial_velocity_min = 1.4
 			p.initial_velocity_max = 2.8
 			p.mesh = _make_quad_mesh(Vector2(0.32, 0.32))
@@ -249,9 +251,9 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 		"social":
 			p.amount = 6
 			p.lifetime = 1.05
-			p.direction = Vector3(0, 1, 0)
+			p.direction = radial_up
 			p.spread = 35.0
-			p.gravity = Vector3(0, 0.45, 0)
+			p.gravity = radial_up * 0.45
 			p.initial_velocity_min = 0.55
 			p.initial_velocity_max = 1.05
 			p.mesh = _make_quad_mesh(Vector2(0.28, 0.28))
@@ -264,9 +266,9 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 		"sleep":
 			p.amount = 4
 			p.lifetime = 1.25
-			p.direction = Vector3(0, 1, 0)
+			p.direction = radial_up
 			p.spread = 20.0
-			p.gravity = Vector3(0, 0.25, 0)
+			p.gravity = radial_up * 0.25
 			p.initial_velocity_min = 0.35
 			p.initial_velocity_max = 0.65
 			p.mesh = _make_quad_mesh(Vector2(0.3, 0.3))
@@ -279,9 +281,9 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 		"eat":
 			p.amount = 7
 			p.lifetime = 0.6
-			p.direction = Vector3(0, 1, 0)
+			p.direction = radial_up
 			p.spread = 55.0
-			p.gravity = Vector3(0, -3.2, 0)
+			p.gravity = -radial_up * 3.2
 			p.initial_velocity_min = 0.8
 			p.initial_velocity_max = 1.6
 			p.mesh = _make_quad_mesh(Vector2(0.2, 0.2))
@@ -292,17 +294,11 @@ static func spawn_burst(parent: Node3D, world_pos: Vector3, kind: String) -> voi
 				[0.0, 1.0]
 			)
 		_:
-			# "land" dust puff when dropped via Jolt physics
 			p.amount = 12
 			p.lifetime = 0.65
-			p.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
-			p.emission_ring_axis = Vector3(0, 1, 0)
-			p.emission_ring_radius = 0.42
-			p.emission_ring_inner_radius = 0.18
-			p.emission_ring_height = 0.05
-			p.direction = Vector3(0, 0.45, 0)
+			p.direction = radial_up
 			p.spread = 80.0
-			p.gravity = Vector3(0, 0.15, 0)
+			p.gravity = radial_up * 0.15
 			p.initial_velocity_min = 0.75
 			p.initial_velocity_max = 1.55
 			p.mesh = _make_quad_mesh(Vector2(0.42, 0.42))

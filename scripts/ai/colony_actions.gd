@@ -1,6 +1,6 @@
 class_name ColonyActions
 extends RefCounted
-## Concrete GOAP actions for survival, chores, and socializing in the SimFish colony.
+## Concrete GOAP actions for survival, chores, professions, and socializing on the planet.
 
 
 static func create_all() -> Array[GoapAction]:
@@ -25,9 +25,9 @@ class EatFromPantryAction extends GoapAction:
 
 	func _init() -> void:
 		id = "eat_pantry"
-		display_name = "Eat at Pantry"
+		display_name = "Eat at Market"
 		cost = 1.0
-		interaction_range = 1.65
+		interaction_range = 1.75
 		preconditions = {"camp_has_food": true}
 		effects = {"is_hungry": false}
 
@@ -35,7 +35,8 @@ class EatFromPantryAction extends GoapAction:
 		return world != null
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
-		return world.pantry_pos + Vector3(-0.9, 0.0, 0.9)
+		var b: Basis = world.get_surface_basis(world.pantry_pos)
+		return world.get_surface_point(world.pantry_pos - b.x * 1.45 + b.z * 0.35)
 
 	func on_start(_npc: Node, world: Node) -> bool:
 		_elapsed = 0.0
@@ -47,7 +48,8 @@ class EatFromPantryAction extends GoapAction:
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.85
-			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + Vector3(0, 0.85, 0), "eat")
+			var up: Vector3 = npc.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 0.85, "eat")
 		if _elapsed >= 2.6:
 			if not world.consume_food(1):
 				return Status.FAILED
@@ -68,7 +70,7 @@ class ForageFoodAction extends GoapAction:
 		id = "forage_food"
 		display_name = "Forage Berries"
 		cost = 2.0
-		interaction_range = 1.45
+		interaction_range = 1.60
 		preconditions = {}
 		effects = {"has_food_item": true}
 
@@ -94,7 +96,8 @@ class ForageFoodAction extends GoapAction:
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.9
-			VfxFactory.spawn_burst(world.get_vfx_root(), world.get_bush_pos(_bush_id) + Vector3(0, 0.55, 0), "forage")
+			var bp: Vector3 = world.get_bush_pos(_bush_id)
+			VfxFactory.spawn_burst(world.get_vfx_root(), bp + bp.normalized() * 0.55, "forage")
 		if _elapsed >= 3.0:
 			world.complete_bush_forage(_bush_id, npc)
 			npc.set_carried_item("food")
@@ -116,14 +119,15 @@ class DeliverFoodAction extends GoapAction:
 
 	func _init() -> void:
 		id = "deliver_food"
-		display_name = "Stock Pantry"
+		display_name = "Stock Market"
 		cost = 1.0
-		interaction_range = 1.65
+		interaction_range = 1.75
 		preconditions = {"has_food_item": true}
 		effects = {"camp_has_food": true, "pantry_stocked": true, "has_food_item": false}
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
-		return world.pantry_pos + Vector3(-0.9, 0.0, 0.9)
+		var b: Basis = world.get_surface_basis(world.pantry_pos)
+		return world.get_surface_point(world.pantry_pos - b.x * 1.45)
 
 	func on_start(npc: Node, _world: Node) -> bool:
 		_elapsed = 0.0
@@ -134,7 +138,8 @@ class DeliverFoodAction extends GoapAction:
 		if _elapsed >= 0.9:
 			npc.set_carried_item("")
 			world.add_food(2)
-			VfxFactory.spawn_burst(world.get_vfx_root(), world.pantry_pos + Vector3(0, 0.85, 0), "eat")
+			var up: Vector3 = world.pantry_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.pantry_pos + up * 0.85, "eat")
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -151,7 +156,7 @@ class ChopWoodAction extends GoapAction:
 		id = "chop_wood"
 		display_name = "Chop Firewood"
 		cost = 2.2
-		interaction_range = 1.55
+		interaction_range = 1.75
 		preconditions = {}
 		effects = {"has_wood": true}
 
@@ -177,7 +182,8 @@ class ChopWoodAction extends GoapAction:
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.75
-			VfxFactory.spawn_burst(world.get_vfx_root(), world.get_tree_pos(_tree_id) + Vector3(0, 0.9, 0), "chop")
+			var tp: Vector3 = world.get_tree_pos(_tree_id)
+			VfxFactory.spawn_burst(world.get_vfx_root(), tp + tp.normalized() * 0.9, "chop")
 		if _elapsed >= 3.4:
 			world.complete_tree_chop(_tree_id, npc)
 			npc.set_carried_item("wood")
@@ -199,14 +205,15 @@ class StokeCampfireAction extends GoapAction:
 
 	func _init() -> void:
 		id = "stoke_fire"
-		display_name = "Stoke Campfire"
+		display_name = "Stoke Hearth"
 		cost = 1.0
-		interaction_range = 1.85
+		interaction_range = 1.95
 		preconditions = {"has_wood": true}
 		effects = {"camp_fire_low": false, "fire_stocked": true, "has_wood": false}
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
-		return world.campfire_pos + Vector3(1.1, 0.0, 0.8)
+		var b: Basis = world.get_surface_basis(world.campfire_pos)
+		return world.get_surface_point(world.campfire_pos + b.x * 1.2 + b.z * 0.8)
 
 	func on_start(npc: Node, _world: Node) -> bool:
 		_elapsed = 0.0
@@ -217,7 +224,8 @@ class StokeCampfireAction extends GoapAction:
 		if _elapsed >= 1.1:
 			npc.set_carried_item("")
 			world.add_campfire_fuel(38.0)
-			VfxFactory.spawn_burst(world.get_vfx_root(), world.campfire_pos + Vector3(0, 0.4, 0), "stoke")
+			var up: Vector3 = world.campfire_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.campfire_pos + up * 0.45, "stoke")
 			return Status.COMPLETED
 		return Status.RUNNING
 
@@ -231,15 +239,16 @@ class WarmUpAtFireAction extends GoapAction:
 
 	func _init() -> void:
 		id = "warm_fire"
-		display_name = "Warm at Fire"
+		display_name = "Warm at Hearth"
 		cost = 1.2
-		interaction_range = 1.95
+		interaction_range = 2.0
 		preconditions = {"camp_fire_low": false}
 		effects = {"is_cold": false}
 
 	func get_target_position(npc: Node, world: Node) -> Vector3:
 		_angle = float(npc.get_instance_id() % 360) * 0.017453
-		return world.campfire_pos + Vector3(cos(_angle) * 1.75, 0.0, sin(_angle) * 1.75)
+		var b: Basis = world.get_surface_basis(world.campfire_pos)
+		return world.get_surface_point(world.campfire_pos + (b.x * cos(_angle) + b.z * sin(_angle)) * 1.85)
 
 	func on_start(_npc: Node, world: Node) -> bool:
 		_elapsed = 0.0
@@ -265,9 +274,9 @@ class SleepAtBedAction extends GoapAction:
 
 	func _init() -> void:
 		id = "sleep_bed"
-		display_name = "Rest in Bed"
+		display_name = "Rest at Cottage"
 		cost = 1.4
-		interaction_range = 1.15
+		interaction_range = 1.35
 		preconditions = {}
 		effects = {"is_tired": false}
 
@@ -294,7 +303,8 @@ class SleepAtBedAction extends GoapAction:
 		npc.energy = minf(100.0, npc.energy + 14.0 * delta)
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 1.35
-			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + Vector3(0, 1.0, 0), "sleep")
+			var up: Vector3 = npc.global_position.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), npc.global_position + up * 1.0, "sleep")
 		if _elapsed >= 4.8 or npc.energy >= 94.0:
 			world.release_bed(_bed_id, npc)
 			_bed_id = -1
@@ -317,9 +327,9 @@ class ChatWithNpcAction extends GoapAction:
 
 	func _init() -> void:
 		id = "chat_npc"
-		display_name = "Chat with Friend"
+		display_name = "Chat with Villager"
 		cost = 1.5
-		interaction_range = 1.95
+		interaction_range = 2.05
 		preconditions = {}
 		effects = {"is_lonely": false}
 
@@ -346,7 +356,8 @@ class ChatWithNpcAction extends GoapAction:
 		if _partner == null or not is_instance_valid(_partner):
 			_partner = _find_partner(npc, world)
 		if _partner == null:
-			return world.campfire_pos + Vector3(0.0, 0.0, 1.8)
+			var b: Basis = world.get_surface_basis(world.campfire_pos)
+			return world.get_surface_point(world.campfire_pos + b.z * 1.8)
 		return _partner.global_position
 
 	func on_start(npc: Node, world: Node) -> bool:
@@ -358,8 +369,7 @@ class ChatWithNpcAction extends GoapAction:
 	func perform(npc: Node, world: Node, delta: float) -> int:
 		if _partner == null or not is_instance_valid(_partner) or _partner.is_dragged:
 			return Status.FAILED
-		# If partner drifted far away, fail cleanly so GOAP re-plans or walks closer
-		if npc.global_position.distance_to(_partner.global_position) > 3.6:
+		if npc.global_position.distance_to(_partner.global_position) > 3.8:
 			return Status.FAILED
 		_elapsed += delta
 		_vfx_cd -= delta
@@ -368,8 +378,8 @@ class ChatWithNpcAction extends GoapAction:
 		_partner.social = minf(100.0, _partner.social + 10.0 * delta)
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 1.15
-			var mid: Vector3 = (npc.global_position + _partner.global_position) * 0.5 + Vector3(0, 1.15, 0)
-			VfxFactory.spawn_burst(world.get_vfx_root(), mid, "social")
+			var mid: Vector3 = (npc.global_position + _partner.global_position) * 0.5
+			VfxFactory.spawn_burst(world.get_vfx_root(), mid + mid.normalized() * 1.15, "social")
 		if _elapsed >= 3.2 or npc.social >= 92.0:
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -389,7 +399,7 @@ class WorkAtForgeAction extends GoapAction:
 		id = "work_forge"
 		display_name = "Forge Tools"
 		cost = 1.4
-		interaction_range = 1.55
+		interaction_range = 1.65
 		preconditions = {}
 		effects = {"worked_forge": true}
 
@@ -397,7 +407,8 @@ class WorkAtForgeAction extends GoapAction:
 		return world != null
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
-		return world.forge_pos + Vector3(-1.35, 0.0, 0.0)
+		var b: Basis = world.get_surface_basis(world.forge_pos)
+		return world.get_surface_point(world.forge_pos - b.x * 1.35)
 
 	func on_start(_npc: Node, _world: Node) -> bool:
 		_elapsed = 0.0
@@ -409,7 +420,9 @@ class WorkAtForgeAction extends GoapAction:
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.72
-			VfxFactory.spawn_burst(world.get_vfx_root(), world.forge_pos + Vector3(-1.05, 0.78, 0.0), "stoke")
+			var b: Basis = world.get_surface_basis(world.forge_pos)
+			var up: Vector3 = world.forge_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.forge_pos - b.x * 1.05 + up * 0.78, "stoke")
 		if _elapsed >= 4.2:
 			return Status.COMPLETED
 		return Status.RUNNING
@@ -426,7 +439,7 @@ class BakeAtMarketAction extends GoapAction:
 		id = "bake_market"
 		display_name = "Bake Bread"
 		cost = 1.4
-		interaction_range = 1.65
+		interaction_range = 1.75
 		preconditions = {}
 		effects = {"worked_bakery": true}
 
@@ -434,7 +447,8 @@ class BakeAtMarketAction extends GoapAction:
 		return world != null
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
-		return world.pantry_pos + Vector3(-1.25, 0.0, 0.1)
+		var b: Basis = world.get_surface_basis(world.pantry_pos)
+		return world.get_surface_point(world.pantry_pos - b.x * 1.30)
 
 	func on_start(_npc: Node, _world: Node) -> bool:
 		_elapsed = 0.0
@@ -446,7 +460,9 @@ class BakeAtMarketAction extends GoapAction:
 		_vfx_cd -= delta
 		if _vfx_cd <= 0.0:
 			_vfx_cd = 0.95
-			VfxFactory.spawn_burst(world.get_vfx_root(), world.pantry_pos + Vector3(-0.2, 0.9, 0.0), "eat")
+			var b: Basis = world.get_surface_basis(world.pantry_pos)
+			var up: Vector3 = world.pantry_pos.normalized()
+			VfxFactory.spawn_burst(world.get_vfx_root(), world.pantry_pos - b.x * 0.2 + up * 0.9, "eat")
 		if _elapsed >= 4.0:
 			if world.food_stock < 8:
 				world.add_food(1)
@@ -463,24 +479,24 @@ class WanderCampAction extends GoapAction:
 
 	func _init() -> void:
 		id = "wander"
-		display_name = "Patrol Camp"
+		display_name = "Stroll Village"
 		cost = 1.0
-		interaction_range = 0.9
+		interaction_range = 1.0
 		preconditions = {}
 		effects = {"patrolled": true}
 
 	func get_target_position(_npc: Node, world: Node) -> Vector3:
 		if _target == Vector3.ZERO:
+			var b: Basis = world.get_surface_basis(world.campfire_pos)
 			for _attempt in 10:
 				var angle := randf_range(0.0, TAU)
-				var r := randf_range(2.0, 6.2)
-				var px := cos(angle) * r
-				var pz := sin(angle) * r
-				if world != null and not world.is_water_at(px, pz) and world.get_ground_y(px, pz) <= 1.1:
-					_target = Vector3(px, world.get_ground_y(px, pz), pz)
+				var r := randf_range(2.2, 5.2)
+				var cand: Vector3 = world.campfire_pos + (b.x * cos(angle) + b.z * sin(angle)) * r
+				if world != null and not world.is_water_at_dir(cand):
+					_target = world.get_surface_point(cand)
 					break
 			if _target == Vector3.ZERO:
-				_target = Vector3(1.8, 0.0, 1.8)
+				_target = world.get_surface_point(world.campfire_pos + b.x * 2.2)
 		return _target
 
 	func on_start(_npc: Node, _world: Node) -> bool:

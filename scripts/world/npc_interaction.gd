@@ -1,6 +1,6 @@
 class_name NpcInteraction
 extends Node3D
-## Handles Jolt 3D raycast hover, selection, and drag-and-drop relocation of colonists.
+## Handles Jolt 3D raycast hover, selection, and radial drag-and-drop relocation on the planet.
 
 signal selection_changed(npc: Node)
 signal drag_hint_changed(visible: bool, hint_text: String)
@@ -28,8 +28,6 @@ func _ready() -> void:
 	var quad := QuadMesh.new()
 	quad.size = Vector2(1.45, 1.45)
 	_drop_ring.mesh = quad
-	_drop_ring.rotation_degrees.x = -90.0
-	_drop_ring.position = Vector3(0, 0.04, 0)
 	_drop_ring_mat = ShaderMaterial.new()
 	_drop_ring_mat.shader = SHADER_RING
 	_drop_ring_mat.set_shader_parameter("ring_color", Color(0.45, 0.96, 0.56, 0.92))
@@ -104,15 +102,13 @@ func _unhandled_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	if _is_dragging and _pressed_npc != null and is_instance_valid(_pressed_npc):
 		var mouse_pos := get_viewport().get_mouse_position()
-		var ground_hit := _raycast_ground_plane(mouse_pos)
-		_pressed_npc.update_drag_target(ground_hit, delta)
-		_drop_ring.global_position = Vector3(
-			clampf(ground_hit.x, -12.5, 12.5),
-			ground_hit.y + 0.04,
-			clampf(ground_hit.z, -12.5, 12.5)
-		)
+		var surface_hit := _raycast_planet_surface(mouse_pos)
+		_pressed_npc.update_drag_target(surface_hit, delta)
+		var up := surface_hit.normalized() if surface_hit.length_squared() > 0.01 else Vector3.UP
+		_drop_ring.global_position = surface_hit + up * 0.06
 		if colony_world != null:
-			var ctx := colony_world.describe_drop_context(_drop_ring.global_position, _pressed_npc)
+			_drop_ring.global_basis = colony_world.get_surface_basis(up).rotated(colony_world.get_surface_basis(up).x, -PI * 0.5)
+			var ctx := colony_world.describe_drop_context(surface_hit, _pressed_npc)
 			drag_hint_changed.emit(true, ctx["label"])
 
 
@@ -131,7 +127,7 @@ func _raycast_npc(screen_pos: Vector2) -> NpcAgent:
 	return null
 
 
-func _raycast_ground_plane(screen_pos: Vector2) -> Vector3:
+func _raycast_planet_surface(screen_pos: Vector2) -> Vector3:
 	var cam := rts_camera.camera
 	var from := cam.project_ray_origin(screen_pos)
 	var dir := cam.project_ray_normal(screen_pos)
@@ -141,8 +137,13 @@ func _raycast_ground_plane(screen_pos: Vector2) -> Vector3:
 	var result := get_world_3d().direct_space_state.intersect_ray(query)
 	if not result.is_empty():
 		return result["position"] as Vector3
-	var plane := Plane(Vector3.UP, 0.0)
-	var hit: Variant = plane.intersects_ray(from, dir)
-	if hit is Vector3:
-		return hit as Vector3
-	return Vector3.ZERO
+	# Analytic sphere fallback if cursor is near horizon edge
+	var r := 11.5
+	var b := from.dot(dir)
+	var c := from.length_squared() - r * r
+	var disc := b * b - c
+	if disc >= 0.0:
+		var t := -b - sqrt(disc)
+		if t > 0.0:
+			return from + dir * t
+	return Vector3(0.0, r, 0.0)

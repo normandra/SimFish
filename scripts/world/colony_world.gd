@@ -1,25 +1,24 @@
 class_name ColonyWorld
 extends Node3D
-## Living medieval village on terraced Kenney voxel terrain with cottages, market, forge, and resource groves.
+## Living medieval village perched on a small Cube-Sphere Voxel Planet with orbiting clouds and stylized shaders.
 
 signal colony_stats_changed
 
 const SHADER_FOLIAGE := preload("res://shaders/foliage_wind.gdshader")
+const SHADER_PROP := preload("res://shaders/stylized_prop.gdshader")
+const SHADER_CLOUDS := preload("res://shaders/stylized_clouds.gdshader")
 
 const SCENE_CAMPFIRE := preload("res://assets/kenney/survival-kit/campfire-pit.glb")
 const SCENE_CAMPFIRE_STAND := preload("res://assets/kenney/survival-kit/campfire-stand.glb")
-const SCENE_WORKBENCH := preload("res://assets/kenney/survival-kit/workbench.glb")
 const SCENE_ANVIL := preload("res://assets/kenney/survival-kit/workbench-anvil.glb")
 const SCENE_CHEST := preload("res://assets/kenney/survival-kit/chest.glb")
 const SCENE_BARREL := preload("res://assets/kenney/survival-kit/barrel.glb")
 const SCENE_BEDROLL := preload("res://assets/kenney/survival-kit/bedroll.glb")
 const SCENE_LOG := preload("res://assets/kenney/survival-kit/tree-log-small.glb")
 
-const SCENE_WALL := preload("res://assets/kenney/fantasy-town-kit/wall-wood.glb")
 const SCENE_WALL_DOOR := preload("res://assets/kenney/fantasy-town-kit/wall-wood-door.glb")
 const SCENE_WALL_WIN := preload("res://assets/kenney/fantasy-town-kit/wall-wood-window-glass.glb")
 const SCENE_WALL_CROSS := preload("res://assets/kenney/fantasy-town-kit/wall-wood-detail-cross.glb")
-const SCENE_ROOF_MID := preload("res://assets/kenney/fantasy-town-kit/roof-high-gable.glb")
 const SCENE_ROOF_END := preload("res://assets/kenney/fantasy-town-kit/roof-high-gable-end.glb")
 const SCENE_CHIMNEY := preload("res://assets/kenney/fantasy-town-kit/chimney.glb")
 const SCENE_STALL_RED := preload("res://assets/kenney/fantasy-town-kit/stall-red.glb")
@@ -38,7 +37,6 @@ const SCENE_BUSH := preload("res://assets/kenney/nature-kit/plant_bushDetailed.g
 const SCENE_BUSH_LARGE := preload("res://assets/kenney/nature-kit/plant_bushLarge.glb")
 const SCENE_ROCK_L := preload("res://assets/kenney/nature-kit/rock_largeA.glb")
 const SCENE_ROCK_SA := preload("res://assets/kenney/nature-kit/rock_smallA.glb")
-const SCENE_ROCK_SB := preload("res://assets/kenney/nature-kit/rock_smallB.glb")
 const SCENE_MUSHROOM := preload("res://assets/kenney/nature-kit/mushroom_redGroup.glb")
 const SCENE_FLOWER_Y := preload("res://assets/kenney/nature-kit/flower_yellowA.glb")
 const SCENE_FLOWER_R := preload("res://assets/kenney/nature-kit/flower_redA.glb")
@@ -52,14 +50,14 @@ const FOOD_SCENES: Array[PackedScene] = [
 
 const MAX_FOOD_STOCK: int = 12
 
-var voxel_terrain: VoxelTerrain
+var planet_terrain: PlanetTerrain
 var lighting: VillageLighting
 var npcs: Array = []
 
 var campfire_pos: Vector3 = Vector3.ZERO
 var campfire_fuel: float = 44.0
-var pantry_pos: Vector3 = Vector3(4.5, 0.0, -2.2)
-var forge_pos: Vector3 = Vector3(4.5, 0.0, 2.5)
+var pantry_pos: Vector3 = Vector3.ZERO
+var forge_pos: Vector3 = Vector3.ZERO
 var food_stock: int = 3
 
 var bed_slots: Array[Dictionary] = []
@@ -69,12 +67,13 @@ var bush_nodes: Array[Dictionary] = []
 var _pantry_food_visuals: Array[Node3D] = []
 var _props_root: Node3D
 var _vfx_root: Node3D
+var _cloud_ring: Node3D
 var _fire_logs_visual: Array[Node3D] = []
 
 
 func _ready() -> void:
-	voxel_terrain = VoxelTerrain.new()
-	add_child(voxel_terrain)
+	planet_terrain = PlanetTerrain.new()
+	add_child(planet_terrain)
 
 	_props_root = Node3D.new()
 	_props_root.name = "Props"
@@ -93,27 +92,49 @@ func _ready() -> void:
 	_build_market_and_forge()
 	_build_cottages()
 	_build_forest_and_berries()
+	_build_far_planet_scenery()
 	_build_decorations()
+	_build_orbiting_clouds()
 	_sync_pantry_visuals()
 	_sync_campfire_logs()
 
 
-func get_ground_y(world_x: float, world_z: float) -> float:
-	if voxel_terrain != null:
-		return voxel_terrain.get_surface_y(world_x, world_z)
-	return 0.0
+func get_surface_point(dir: Vector3) -> Vector3:
+	if planet_terrain != null:
+		return planet_terrain.get_surface_point(dir)
+	return dir.normalized() * 11.5
 
 
-func is_water_at(world_x: float, world_z: float) -> bool:
-	if voxel_terrain != null:
-		return voxel_terrain.is_water_at(world_x, world_z)
+func get_surface_radius(dir: Vector3) -> float:
+	if planet_terrain != null:
+		return planet_terrain.get_surface_radius(dir)
+	return 11.5
+
+
+func get_surface_basis(dir: Vector3, yaw_rad: float = 0.0) -> Basis:
+	if planet_terrain != null:
+		return planet_terrain.get_surface_basis(dir, yaw_rad)
+	return Basis.IDENTITY
+
+
+func is_water_at_dir(dir: Vector3) -> bool:
+	if planet_terrain != null:
+		return planet_terrain.is_water_at_dir(dir)
 	return false
 
 
 func find_path(from_pos: Vector3, to_pos: Vector3) -> PackedVector3Array:
-	if voxel_terrain != null:
-		return voxel_terrain.find_path(from_pos, to_pos)
+	if planet_terrain != null:
+		return planet_terrain.find_path(from_pos, to_pos)
 	return PackedVector3Array()
+
+
+func _place_on_planet(node: Node3D, dir: Vector3, yaw_deg: float = 0.0) -> Vector3:
+	var n := dir.normalized()
+	var pt := get_surface_point(n)
+	node.position = pt
+	node.basis = get_surface_basis(n, deg_to_rad(yaw_deg))
+	return pt
 
 
 func step(delta: float, sim_scale: float) -> void:
@@ -125,6 +146,8 @@ func step(delta: float, sim_scale: float) -> void:
 		return
 
 	var sim_dt := delta * sim_scale
+	if is_instance_valid(_cloud_ring):
+		_cloud_ring.rotate_y(0.036 * sim_dt)
 
 	if campfire_fuel > 0.0:
 		campfire_fuel = maxf(0.0, campfire_fuel - 0.50 * sim_dt)
@@ -153,22 +176,21 @@ func step(delta: float, sim_scale: float) -> void:
 
 
 func _build_village_square() -> void:
-	campfire_pos = Vector3(0.0, get_ground_y(0.0, 0.0), 0.0)
 	var fire_root := Node3D.new()
 	fire_root.name = "VillageHearth"
-	fire_root.position = campfire_pos
 	_props_root.add_child(fire_root)
+	campfire_pos = _place_on_planet(fire_root, Vector3(0.0, 1.0, 0.0), 0.0)
 
 	var pit := SCENE_CAMPFIRE.instantiate()
 	pit.scale = Vector3.ONE * 2.8
 	fire_root.add_child(pit)
-	sanitize_pbr_materials(pit)
+	apply_stylized_materials(pit)
 
 	var stand := SCENE_CAMPFIRE_STAND.instantiate()
 	stand.scale = Vector3.ONE * 2.5
 	stand.rotation_degrees.y = 35.0
 	fire_root.add_child(stand)
-	sanitize_pbr_materials(stand)
+	apply_stylized_materials(stand)
 
 	_add_static_cylinder_collider(fire_root, 0.65, 0.8)
 	lighting.bind_campfire(fire_root)
@@ -179,53 +201,48 @@ func _build_village_square() -> void:
 		log_node.position = Vector3(-1.05 + i * 0.18, 0.12 + (i % 2) * 0.14, 0.85)
 		log_node.rotation_degrees = Vector3(0, 24.0 + i * 11.0, 0)
 		fire_root.add_child(log_node)
-		sanitize_pbr_materials(log_node)
+		apply_stylized_materials(log_node)
 		_fire_logs_visual.append(log_node)
 
-	# Village square wooden benches around hearth
 	for b_cfg in [
-		{"xz": Vector2(0.0, 2.05), "rot": 90.0},
-		{"xz": Vector2(0.0, -2.05), "rot": 90.0},
+		{"dir": Vector3(0.0, 1.0, 0.18), "rot": 90.0},
+		{"dir": Vector3(0.0, 1.0, -0.18), "rot": 90.0},
 	]:
-		var xz: Vector2 = b_cfg["xz"]
 		var bench := SCENE_BENCH.instantiate()
-		bench.position = Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-		bench.rotation_degrees.y = b_cfg["rot"]
-		bench.scale = Vector3.ONE * 1.6
 		_props_root.add_child(bench)
-		sanitize_pbr_materials(bench)
+		_place_on_planet(bench, b_cfg["dir"], b_cfg["rot"])
+		bench.scale = bench.scale * 1.6
+		apply_stylized_materials(bench)
 
 
 func _build_market_and_forge() -> void:
-	# Red Market / Bakery Stall (North-East Plaza)
-	pantry_pos = Vector3(4.5, get_ground_y(4.5, -2.2), -2.2)
+	# Red Market / Bakery Stall
 	var market_root := Node3D.new()
 	market_root.name = "MarketBakery"
-	market_root.position = pantry_pos
 	_props_root.add_child(market_root)
+	pantry_pos = _place_on_planet(market_root, Vector3(0.38, 0.91, -0.18), 0.0)
 
 	var stall_r := SCENE_STALL_RED.instantiate()
 	stall_r.scale = Vector3.ONE * 1.75
 	stall_r.rotation_degrees.y = -90.0
 	market_root.add_child(stall_r)
-	sanitize_pbr_materials(stall_r)
+	apply_stylized_materials(stall_r)
 
 	var chest := SCENE_CHEST.instantiate()
 	chest.scale = Vector3.ONE * 2.2
 	chest.position = Vector3(-0.35, 0.0, 1.05)
 	chest.rotation_degrees.y = -35.0
 	market_root.add_child(chest)
-	sanitize_pbr_materials(chest)
+	apply_stylized_materials(chest)
 
 	var barrel_m := SCENE_BARREL.instantiate()
 	barrel_m.scale = Vector3.ONE * 2.3
 	barrel_m.position = Vector3(0.45, 0.0, 1.05)
 	market_root.add_child(barrel_m)
-	sanitize_pbr_materials(barrel_m)
+	apply_stylized_materials(barrel_m)
 
 	_add_static_box_collider(market_root, Vector3(1.8, 1.4, 1.8), Vector3(0.0, 0.7, 0.0))
 
-	# Visible food items displayed on the market counter
 	var dish_offsets := [
 		Vector3(-0.32, 0.78, -0.25),
 		Vector3(0.05, 0.78, -0.22),
@@ -241,41 +258,40 @@ func _build_market_and_forge() -> void:
 		dish.scale = Vector3.ONE * 1.35
 		dish.position = dish_offsets[i]
 		market_root.add_child(dish)
-		sanitize_pbr_materials(dish)
+		apply_stylized_materials(dish)
 		_pantry_food_visuals.append(dish)
 
-	# Green Smithy / Forge (South-East Plaza)
-	forge_pos = Vector3(4.5, get_ground_y(4.5, 2.5), 2.5)
+	# Green Smithy / Forge
 	var forge_root := Node3D.new()
 	forge_root.name = "VillageForge"
-	forge_root.position = forge_pos
 	_props_root.add_child(forge_root)
+	forge_pos = _place_on_planet(forge_root, Vector3(0.38, 0.91, 0.20), 0.0)
 
 	var stall_g := SCENE_STALL_GREEN.instantiate()
 	stall_g.scale = Vector3.ONE * 1.75
 	stall_g.rotation_degrees.y = -90.0
 	forge_root.add_child(stall_g)
-	sanitize_pbr_materials(stall_g)
+	apply_stylized_materials(stall_g)
 
 	var anvil := SCENE_ANVIL.instantiate()
 	anvil.scale = Vector3.ONE * 2.7
 	anvil.position = Vector3(-1.15, 0.0, 0.0)
 	anvil.rotation_degrees.y = -90.0
 	forge_root.add_child(anvil)
-	sanitize_pbr_materials(anvil)
+	apply_stylized_materials(anvil)
 
 	var barrel_f := SCENE_BARREL.instantiate()
 	barrel_f.scale = Vector3.ONE * 2.4
 	barrel_f.position = Vector3(0.15, 0.0, 1.1)
 	forge_root.add_child(barrel_f)
-	sanitize_pbr_materials(barrel_f)
+	apply_stylized_materials(barrel_f)
 
 	var cart := SCENE_CART.instantiate()
 	cart.scale = Vector3.ONE * 1.35
 	cart.position = Vector3(0.25, 0.0, -1.35)
 	cart.rotation_degrees.y = 25.0
 	forge_root.add_child(cart)
-	sanitize_pbr_materials(cart)
+	apply_stylized_materials(cart)
 
 	var forge_light := OmniLight3D.new()
 	forge_light.position = Vector3(-0.7, 0.95, 0.0)
@@ -290,79 +306,61 @@ func _build_market_and_forge() -> void:
 
 
 func _build_cottages() -> void:
-	# Two cozy modular timber cottages on the Western Village Lane facing East (+X)
-	var cottage_positions := [
-		Vector2(-5.5, -2.5),
-		Vector2(-5.5, 2.5),
-	]
-	for c_idx in cottage_positions.size():
-		var cxz: Vector2 = cottage_positions[c_idx]
-		var cpos := Vector3(cxz.x, get_ground_y(cxz.x, cxz.y), cxz.y)
-		_spawn_cottage("Cottage_%d" % c_idx, cpos)
+	for c_idx in 2:
+		var dir := Vector3(-0.41, 0.89, -0.20 if c_idx == 0 else 0.20)
+		_spawn_cottage("Cottage_%d" % c_idx, dir)
 
-	# 4 rest slots on the warm cottage porches (bedrolls + porch benches)
-	var porch_coords := [
-		{"xz": Vector2(-3.6, -3.1), "rot": 90.0},
-		{"xz": Vector2(-3.6, -1.8), "rot": 90.0},
-		{"xz": Vector2(-3.6, 1.8), "rot": 90.0},
-		{"xz": Vector2(-3.6, 3.1), "rot": 90.0},
+	var porch_dirs := [
+		Vector3(-0.27, 0.94, -0.25),
+		Vector3(-0.27, 0.94, -0.14),
+		Vector3(-0.27, 0.94, 0.14),
+		Vector3(-0.27, 0.94, 0.25),
 	]
-	for idx in porch_coords.size():
-		var cfg: Dictionary = porch_coords[idx]
-		var xz: Vector2 = cfg["xz"]
-		var pos := Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-
+	for idx in porch_dirs.size():
 		var slot_root := Node3D.new()
 		slot_root.name = "BedSlot_%d" % idx
-		slot_root.position = pos
-		slot_root.rotation_degrees.y = cfg["rot"]
 		_props_root.add_child(slot_root)
+		var pos := _place_on_planet(slot_root, porch_dirs[idx], 90.0)
 
 		var bed := SCENE_BEDROLL.instantiate()
 		bed.scale = Vector3.ONE * 2.15
 		slot_root.add_child(bed)
-		sanitize_pbr_materials(bed)
+		apply_stylized_materials(bed)
 
 		bed_slots.append({
 			"id": idx,
 			"position": pos,
-			"yaw": deg_to_rad(cfg["rot"]),
 			"claimed_by": null,
 		})
 
 
-func _spawn_cottage(c_name: String, origin: Vector3) -> void:
+func _spawn_cottage(c_name: String, dir: Vector3) -> void:
 	var root := Node3D.new()
 	root.name = c_name
-	root.position = origin
 	_props_root.add_child(root)
+	_place_on_planet(root, dir, 0.0)
 
-	var s := 1.65
+	var s := 1.58
 	var house := Node3D.new()
 	house.scale = Vector3.ONE * s
 	root.add_child(house)
 
-	# 1x2 module house: local tiles centered at z=-0.5 and z=+0.5
 	for z_off: float in [-0.5, 0.5]:
 		var is_north: bool = z_off < 0.0
-		# Front (+X): door on north tile, glowing window on south tile
 		var front_wall := (SCENE_WALL_DOOR if is_north else SCENE_WALL_WIN).instantiate()
 		front_wall.position = Vector3(0.0, 0.0, z_off)
 		house.add_child(front_wall)
 
-		# Back (-X)
 		var back_wall := SCENE_WALL_CROSS.instantiate()
 		back_wall.position = Vector3(0.0, 0.0, z_off)
 		back_wall.rotation_degrees.y = 180.0
 		house.add_child(back_wall)
 
-	# Single unified pitched roof spanning both cottage tiles cleanly
 	var roof := SCENE_ROOF_END.instantiate()
 	roof.position = Vector3(0.0, 1.0, 0.0)
 	roof.scale = Vector3(1.02, 1.15, 1.82)
 	house.add_child(roof)
 
-	# North & South end walls
 	var north_end := SCENE_WALL_WIN.instantiate()
 	north_end.position = Vector3(0.0, 0.0, -0.5)
 	north_end.rotation_degrees.y = 90.0
@@ -373,20 +371,18 @@ func _spawn_cottage(c_name: String, origin: Vector3) -> void:
 	south_end.rotation_degrees.y = -90.0
 	house.add_child(south_end)
 
-	# Chimney + smoke
 	var chimney := SCENE_CHIMNEY.instantiate()
 	chimney.position = Vector3(-0.42, 1.15, -0.45)
 	house.add_child(chimney)
 
-	sanitize_pbr_materials(house)
+	apply_stylized_materials(house)
 	VfxFactory.create_chimney_smoke(root, Vector3(-0.35 * s, 2.25 * s, -0.45 * s))
 
-	# Emissive warm interior glow visible through windows + porch spill light at dusk/night
-	var glow_mat := StandardMaterial3D.new()
-	glow_mat.albedo_color = Color(1.0, 0.78, 0.40)
-	glow_mat.emission_enabled = true
-	glow_mat.emission = Color(1.0, 0.68, 0.25)
-	glow_mat.emission_energy_multiplier = 0.25
+	var glow_mat := ShaderMaterial.new()
+	glow_mat.shader = SHADER_PROP
+	glow_mat.set_shader_parameter("albedo_color", Color(1.0, 0.78, 0.40))
+	glow_mat.set_shader_parameter("emission_color", Color(1.0, 0.68, 0.25))
+	glow_mat.set_shader_parameter("emission_energy", 0.22)
 
 	var win_core := MeshInstance3D.new()
 	var box_m := BoxMesh.new()
@@ -410,33 +406,22 @@ func _spawn_cottage(c_name: String, origin: Vector3) -> void:
 
 func _build_forest_and_berries() -> void:
 	var tree_defs := [
-		{"xz": Vector2(-2.2, -7.2), "scene": SCENE_TREE_OAK, "scale": 3.0, "harvest": true},
-		{"xz": Vector2(1.4, -7.8), "scene": SCENE_TREE_PINE, "scale": 3.2, "harvest": true},
-		{"xz": Vector2(5.4, -7.0), "scene": SCENE_TREE_DET, "scale": 2.9, "harvest": true},
-		{"xz": Vector2(9.2, -3.5), "scene": SCENE_TREE_OAK, "scale": 3.1, "harvest": true},
-		{"xz": Vector2(9.4, 0.8), "scene": SCENE_TREE_PINE, "scale": 3.3, "harvest": true},
-		# Decorative cliff & perimeter trees
-		{"xz": Vector2(-10.8, -11.2), "scene": SCENE_TREE_PINE, "scale": 3.4, "harvest": false},
-		{"xz": Vector2(-11.4, -2.5), "scene": SCENE_TREE_OAK, "scale": 3.1, "harvest": false},
-		{"xz": Vector2(-11.5, 4.2), "scene": SCENE_TREE_DET, "scale": 3.0, "harvest": false},
-		{"xz": Vector2(11.8, -11.2), "scene": SCENE_TREE_PINE, "scale": 3.4, "harvest": false},
-		{"xz": Vector2(11.4, 7.6), "scene": SCENE_TREE_OAK, "scale": 3.1, "harvest": false},
-		{"xz": Vector2(-2.0, 10.6), "scene": SCENE_TREE_DET, "scale": 2.9, "harvest": false},
+		{"dir": Vector3(-0.20, 0.85, -0.52), "scene": SCENE_TREE_OAK, "scale": 2.9, "harvest": true},
+		{"dir": Vector3(0.12, 0.84, -0.54), "scene": SCENE_TREE_PINE, "scale": 3.1, "harvest": true},
+		{"dir": Vector3(0.40, 0.80, -0.46), "scene": SCENE_TREE_DET, "scale": 2.8, "harvest": true},
+		{"dir": Vector3(0.56, 0.80, -0.22), "scene": SCENE_TREE_OAK, "scale": 3.0, "harvest": true},
+		{"dir": Vector3(0.58, 0.82, 0.04), "scene": SCENE_TREE_PINE, "scale": 3.2, "harvest": true},
 	]
 	for idx in tree_defs.size():
 		var td: Dictionary = tree_defs[idx]
-		var xz: Vector2 = td["xz"]
-		var pos := Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-
 		var holder := Node3D.new()
 		holder.name = "Tree_%d" % idx
-		holder.position = pos
 		_props_root.add_child(holder)
+		var pos := _place_on_planet(holder, td["dir"], randf_range(0.0, 360.0))
 
 		var tree_inst: Node3D = td["scene"].instantiate()
 		var base_s := Vector3.ONE * float(td["scale"])
 		tree_inst.scale = base_s
-		tree_inst.rotation_degrees.y = randf_range(0.0, 360.0)
 		holder.add_child(tree_inst)
 		_apply_foliage_wind(tree_inst, idx)
 		_add_static_cylinder_collider(holder, 0.42, 2.2)
@@ -445,39 +430,34 @@ func _build_forest_and_berries() -> void:
 		stump.scale = Vector3.ONE * 2.2
 		stump.visible = false
 		holder.add_child(stump)
-		sanitize_pbr_materials(stump, Color(0.50, 0.34, 0.22))
+		apply_stylized_materials(stump, Color(0.50, 0.34, 0.22))
 
-		if td["harvest"]:
-			tree_nodes.append({
-				"id": idx,
-				"position": pos,
-				"node": tree_inst,
-				"stump": stump,
-				"base_scale": base_s,
-				"available": true,
-				"cooldown": 0.0,
-				"claimed_by": null,
-			})
+		tree_nodes.append({
+			"id": idx,
+			"position": pos,
+			"node": tree_inst,
+			"stump": stump,
+			"base_scale": base_s,
+			"available": true,
+			"cooldown": 0.0,
+			"claimed_by": null,
+		})
 
-	var bush_coords := [
-		Vector2(6.5, 5.2),
-		Vector2(8.6, 6.4),
-		Vector2(5.6, 7.6),
-		Vector2(3.2, 8.4),
-		Vector2(7.6, 8.6),
+	var bush_dirs := [
+		Vector3(0.42, 0.83, 0.37),
+		Vector3(0.54, 0.76, 0.38),
+		Vector3(0.32, 0.83, 0.47),
+		Vector3(0.18, 0.84, 0.50),
+		Vector3(0.42, 0.76, 0.52),
 	]
-	for idx in bush_coords.size():
-		var xz: Vector2 = bush_coords[idx]
-		var bpos := Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-
+	for idx in bush_dirs.size():
 		var holder := Node3D.new()
 		holder.name = "BerryBush_%d" % idx
-		holder.position = bpos
 		_props_root.add_child(holder)
+		var bpos := _place_on_planet(holder, bush_dirs[idx], idx * 57.0)
 
 		var bush: Node3D = (SCENE_BUSH if idx % 2 == 0 else SCENE_BUSH_LARGE).instantiate()
 		bush.scale = Vector3.ONE * 2.15
-		bush.rotation_degrees.y = idx * 57.0
 		holder.add_child(bush)
 		_apply_foliage_wind(bush, idx + 20)
 		_add_static_cylinder_collider(holder, 0.55, 0.9)
@@ -489,7 +469,7 @@ func _build_forest_and_berries() -> void:
 			berry.scale = Vector3.ONE * 0.65
 			berry.position = Vector3(cos(angle) * 0.42, 0.44 + (bi % 2) * 0.14, sin(angle) * 0.42)
 			holder.add_child(berry)
-			sanitize_pbr_materials(berry)
+			apply_stylized_materials(berry)
 			berries.append(berry)
 
 		bush_nodes.append({
@@ -503,69 +483,109 @@ func _build_forest_and_berries() -> void:
 		})
 
 
+func _build_far_planet_scenery() -> void:
+	# Populate the rest of the small planet with scenic pines, oaks, boulders, and flowers
+	var cells := planet_terrain.get_cells()
+	var placed := 0
+	for i in range(0, cells.size(), 11):
+		var c: Dictionary = cells[i]
+		var d: Vector3 = c["dir"]
+		if c["is_water"] or c["blocked"] or d.y > 0.62:
+			continue
+		var tile: int = c["tile"]
+		if tile == PlanetTerrain.Tile.GRASS_TOP:
+			var holder := Node3D.new()
+			_props_root.add_child(holder)
+			_place_on_planet(holder, d, float((i * 47) % 360))
+			var sc: PackedScene = SCENE_TREE_PINE if (placed % 3 != 0) else SCENE_TREE_OAK
+			var t: Node3D = sc.instantiate()
+			t.scale = Vector3.ONE * (2.6 + float(placed % 3) * 0.35)
+			holder.add_child(t)
+			_apply_foliage_wind(t, placed + 5)
+			placed += 1
+		elif tile == PlanetTerrain.Tile.ROCK_MOSS or tile == PlanetTerrain.Tile.STONE:
+			var r: Node3D = (SCENE_ROCK_L if placed % 2 == 0 else SCENE_ROCK_SA).instantiate()
+			_props_root.add_child(r)
+			_place_on_planet(r, d, float((i * 71) % 360))
+			r.scale = r.scale * 2.0
+			apply_stylized_materials(r, Color(0.55, 0.56, 0.58))
+			placed += 1
+
+
 func _build_decorations() -> void:
-	var lantern_coords := [
-		Vector2(2.3, -2.1),
-		Vector2(-2.6, -2.2),
-		Vector2(-2.6, 2.2),
-		Vector2(2.3, 2.2),
+	var lantern_dirs := [
+		Vector3(0.20, 0.96, -0.18),
+		Vector3(-0.22, 0.95, -0.18),
+		Vector3(-0.22, 0.95, 0.18),
+		Vector3(0.20, 0.96, 0.18),
 	]
-	for idx in lantern_coords.size():
-		var xz: Vector2 = lantern_coords[idx]
+	for idx in lantern_dirs.size():
 		var lantern := SCENE_LANTERN.instantiate()
 		lantern.name = "Lantern_%d" % idx
-		lantern.position = Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-		lantern.scale = Vector3.ONE * 1.45
-		lantern.rotation_degrees.y = idx * 90.0
 		_props_root.add_child(lantern)
-		sanitize_pbr_materials(lantern)
+		_place_on_planet(lantern, lantern_dirs[idx], idx * 90.0)
+		lantern.scale = lantern.scale * 1.45
+		apply_stylized_materials(lantern)
 		lighting.register_lantern(lantern)
 
-	# Village garden hedges & fences
-	for xz in [Vector2(-5.5, -4.6), Vector2(-5.5, 4.6)]:
+	for dir in [Vector3(-0.42, 0.84, -0.36), Vector3(-0.42, 0.84, 0.36)]:
 		var h := SCENE_HEDGE.instantiate()
-		h.position = Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-		h.scale = Vector3.ONE * 1.5
 		_props_root.add_child(h)
-		sanitize_pbr_materials(h)
+		_place_on_planet(h, dir, 0.0)
+		h.scale = h.scale * 1.45
+		apply_stylized_materials(h)
 
-	var rock_defs := [
-		{"xz": Vector2(-9.5, -5.2), "scene": SCENE_ROCK_L, "s": 2.2},
-		{"xz": Vector2(7.8, -6.8), "scene": SCENE_ROCK_SA, "s": 2.0},
-		{"xz": Vector2(10.6, 3.4), "scene": SCENE_ROCK_SB, "s": 2.2},
-		{"xz": Vector2(-6.4, 5.4), "scene": SCENE_ROCK_SA, "s": 1.9},
-	]
-	for rd in rock_defs:
-		var xz: Vector2 = rd["xz"]
-		var r: Node3D = rd["scene"].instantiate()
-		r.position = Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-		r.scale = Vector3.ONE * float(rd["s"])
-		r.rotation_degrees.y = randf_range(0.0, 360.0)
-		_props_root.add_child(r)
-		sanitize_pbr_materials(r, Color(0.55, 0.56, 0.58))
-
-	var detail_coords := [
-		Vector2(-2.2, -3.6), Vector2(1.8, 5.0), Vector2(6.4, -0.6),
-		Vector2(-1.4, 7.1), Vector2(4.1, -6.4), Vector2(-4.4, 5.1),
-	]
-	for idx in detail_coords.size():
-		var xz: Vector2 = detail_coords[idx]
+	for idx in 6:
+		var angle := float(idx) * TAU / 6.0 + 0.4
+		var dir := Vector3(cos(angle) * 0.46, 0.88, sin(angle) * 0.46)
+		if is_water_at_dir(dir):
+			continue
 		var sc: PackedScene = SCENE_FLOWER_Y if idx % 3 == 0 else (SCENE_FLOWER_R if idx % 3 == 1 else SCENE_MUSHROOM)
 		var d: Node3D = sc.instantiate()
-		d.position = Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-		d.scale = Vector3.ONE * 1.8
-		d.rotation_degrees.y = idx * 42.0
 		_props_root.add_child(d)
-		sanitize_pbr_materials(d)
+		_place_on_planet(d, dir, idx * 42.0)
+		d.scale = d.scale * 1.75
+		apply_stylized_materials(d)
 
-	for i in 2:
-		var xz := Vector2(-7.8, -2.5 + i * 5.0)
+	for s_i in [-1, 1]:
 		var f := SCENE_FENCE.instantiate()
-		f.position = Vector3(xz.x, get_ground_y(xz.x, xz.y), xz.y)
-		f.rotation_degrees.y = 90.0
-		f.scale = Vector3.ONE * 1.6
 		_props_root.add_child(f)
-		sanitize_pbr_materials(f)
+		_place_on_planet(f, Vector3(-0.56, 0.82, float(s_i) * 0.20), 90.0)
+		f.scale = f.scale * 1.5
+		apply_stylized_materials(f)
+
+
+func _build_orbiting_clouds() -> void:
+	_cloud_ring = Node3D.new()
+	_cloud_ring.name = "OrbitingClouds"
+	add_child(_cloud_ring)
+
+	var cloud_mat := ShaderMaterial.new()
+	cloud_mat.shader = SHADER_CLOUDS
+	lighting.register_cloud_material(cloud_mat)
+
+	var puff_mesh := SphereMesh.new()
+	puff_mesh.radius = 0.85
+	puff_mesh.height = 1.15
+	puff_mesh.radial_segments = 12
+	puff_mesh.rings = 8
+
+	for i in 8:
+		var ang := float(i) * TAU / 8.0
+		var lat := sin(float(i) * 1.7) * 0.42
+		var dir := Vector3(cos(ang) * cos(lat), sin(lat) + 0.25, sin(ang) * cos(lat)).normalized()
+		var cloud := Node3D.new()
+		cloud.position = dir * 15.2
+		cloud.basis = get_surface_basis(dir, float(i) * 0.9)
+		_cloud_ring.add_child(cloud)
+
+		for puff_off in [Vector3(0, 0, 0), Vector3(0.85, -0.1, 0.2), Vector3(-0.8, -0.12, -0.15)]:
+			var m := MeshInstance3D.new()
+			m.mesh = puff_mesh
+			m.position = puff_off
+			m.scale = Vector3(1.15, 0.65, 0.95) if puff_off == Vector3.ZERO else Vector3(0.82, 0.55, 0.78)
+			m.material_override = cloud_mat
+			cloud.add_child(m)
 
 
 func _apply_foliage_wind(root: Node3D, variant_idx: int) -> void:
@@ -602,7 +622,7 @@ func _apply_foliage_wind(root: Node3D, variant_idx: int) -> void:
 			stack.push_back(c)
 
 
-func sanitize_pbr_materials(root: Node3D, rock_override: Color = Color(-1, -1, -1)) -> void:
+func apply_stylized_materials(root: Node3D, rock_override: Color = Color(-1, -1, -1)) -> void:
 	var stack: Array[Node] = [root]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
@@ -613,15 +633,20 @@ func sanitize_pbr_materials(root: Node3D, rock_override: Color = Color(-1, -1, -
 				for surf_idx in mesh.get_surface_count():
 					var mat := mi.get_active_material(surf_idx)
 					if mat is StandardMaterial3D:
-						var dup := mat.duplicate() as StandardMaterial3D
-						dup.metallic = 0.0
-						dup.roughness = clampf(dup.roughness, 0.76, 0.90)
-						if rock_override.r >= 0.0 and dup.albedo_texture == null:
-							if dup.albedo_color.b > dup.albedo_color.r + 0.12:
-								dup.albedo_color = Color(0.30, 0.46, 0.22)
+						var sm := mat as StandardMaterial3D
+						var col := sm.albedo_color
+						if rock_override.r >= 0.0 and sm.albedo_texture == null:
+							if col.b > col.r + 0.12:
+								col = Color(0.30, 0.46, 0.22)
 							else:
-								dup.albedo_color = rock_override
-						mi.set_surface_override_material(surf_idx, dup)
+								col = rock_override
+						var smat := ShaderMaterial.new()
+						smat.shader = SHADER_PROP
+						smat.set_shader_parameter("albedo_color", col)
+						if sm.albedo_texture != null:
+							smat.set_shader_parameter("use_texture", true)
+							smat.set_shader_parameter("albedo_tex", sm.albedo_texture)
+						mi.set_surface_override_material(surf_idx, smat)
 		for c in n.get_children():
 			stack.push_back(c)
 
@@ -731,7 +756,8 @@ func complete_tree_chop(tree_id: int, npc: Node) -> void:
 			t["claimed_by"] = null
 			t["node"].visible = false
 			t["stump"].visible = true
-			VfxFactory.spawn_burst(_vfx_root, t["position"] + Vector3(0, 0.8, 0), "chop")
+			var up: Vector3 = t["position"].normalized()
+			VfxFactory.spawn_burst(_vfx_root, t["position"] + up * 0.8, "chop")
 			PhysicsProps.spawn_dropped_log(_props_root, t["position"])
 			return
 
@@ -780,7 +806,8 @@ func complete_bush_forage(bush_id: int, npc: Node) -> void:
 			b["claimed_by"] = null
 			for berry in b["berries"]:
 				berry.visible = false
-			VfxFactory.spawn_burst(_vfx_root, b["position"] + Vector3(0, 0.5, 0), "forage")
+			var up: Vector3 = b["position"].normalized()
+			VfxFactory.spawn_burst(_vfx_root, b["position"] + up * 0.5, "forage")
 			PhysicsProps.spawn_dropped_food(_props_root, b["position"])
 			return
 
@@ -831,4 +858,4 @@ func describe_drop_context(pos: Vector3, dragged_npc: Node) -> Dictionary:
 	for other in npcs:
 		if other != dragged_npc and is_instance_valid(other) and pos.distance_to(other.global_position) <= 2.4:
 			return {"label": "Drop near %s (Chat)" % other.npc_name, "target": "social"}
-	return {"label": "Drop on Village Ground", "target": "ground"}
+	return {"label": "Drop on Planet", "target": "ground"}

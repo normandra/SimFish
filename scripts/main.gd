@@ -2,11 +2,11 @@ extends Node3D
 ## Root controller for SimFish: wires diorama world, colonists, orbital camera, Jolt drag-drop, and HUD.
 
 const COLONIST_SPECS := [
-	{"name": "Urist", "profession": "Lumberjack", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "pos": Vector3(-2.2, 0.0, -5.8)},
-	{"name": "Mina", "profession": "Forager", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "pos": Vector3(6.0, 0.0, 5.2)},
-	{"name": "Bram", "profession": "Blacksmith", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "pos": Vector3(3.15, 0.0, 2.5)},
-	{"name": "Sera", "profession": "Baker", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "pos": Vector3(3.25, 0.0, -2.1)},
-	{"name": "Dorn", "profession": "Hearth Keeper", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "pos": Vector3(0.4, 0.0, 1.45)},
+	{"name": "Urist", "profession": "Lumberjack", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "dir": Vector3(-0.18, 0.90, -0.44)},
+	{"name": "Mina", "profession": "Forager", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "dir": Vector3(0.42, 0.85, 0.34)},
+	{"name": "Bram", "profession": "Blacksmith", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb"), "dir": Vector3(0.28, 0.94, 0.20)},
+	{"name": "Sera", "profession": "Baker", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb"), "dir": Vector3(0.28, 0.94, -0.18)},
+	{"name": "Dorn", "profession": "Hearth Keeper", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb"), "dir": Vector3(0.04, 0.99, 0.13)},
 ]
 
 var world: ColonyWorld
@@ -58,8 +58,9 @@ func _spawn_colonists() -> void:
 		npc.name = "Colonist_%s" % spec["name"]
 		npc.setup(spec["name"], spec["profession"], spec["scene"], world, float(i + 1))
 		npcs_root.add_child(npc)
-		var p: Vector3 = spec["pos"]
-		npc.global_position = Vector3(p.x, world.get_ground_y(p.x, p.z) + 0.05, p.z)
+		var dir: Vector3 = (spec["dir"] as Vector3).normalized()
+		npc.global_position = world.get_surface_point(dir) + dir * 0.06
+		npc.global_basis = world.get_surface_basis(dir)
 		world.npcs.append(npc)
 		npc.start_working_immediately()
 
