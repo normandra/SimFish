@@ -75,7 +75,13 @@ const FACE_BASES := [
 	{"n": Vector3(0, 0, -1), "u": Vector3(-1, 0, 0), "v": Vector3(0, -1, 0)},
 ]
 
-var _cells: Array[Dictionary] = [] # 6 * 20 * 20 = 2400 cells
+var _cells: Array[Dictionary] = [] # 6 * face_res * face_res cells
+var face_res: int = FACE_RES
+var base_radius: float = BASE_RADIUS
+var water_radius: float = WATER_RADIUS
+var world_seed: int = 0
+var wetness: float = 0.50
+var _seed_offset: Vector3 = Vector3.ZERO
 var _astar: AStar3D = AStar3D.new()
 var _water_astar: AStar3D = AStar3D.new()
 var _mesh_instance: MeshInstance3D
@@ -90,6 +96,27 @@ var _moisture_dirty: bool = false
 var planet_material: ShaderMaterial
 var water_material: ShaderMaterial
 var vertex_count: int = 0
+
+
+func configure(cfg: RefCounted) -> void:
+	if cfg == null:
+		return
+	if cfg.has_method("get_face_res"):
+		face_res = int(cfg.call("get_face_res"))
+	if cfg.has_method("get_planet_radius"):
+		base_radius = float(cfg.call("get_planet_radius"))
+	if cfg.has_method("get_water_radius"):
+		water_radius = float(cfg.call("get_water_radius"))
+	if "world_seed" in cfg:
+		world_seed = int(cfg.world_seed)
+	if "wetness" in cfg:
+		wetness = clampf(float(cfg.wetness), 0.0, 1.0)
+	if world_seed == 0:
+		_seed_offset = Vector3.ZERO
+	else:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(abs(world_seed)) + 17
+		_seed_offset = Vector3(rng.randf_range(-12.0, 12.0), rng.randf_range(-12.0, 12.0), rng.randf_range(-12.0, 12.0))
 
 
 func _ready() -> void:
@@ -122,7 +149,7 @@ func _cell_dir(face: int, fu: float, fv: float) -> Vector3:
 
 
 func _cell_idx(face: int, iu: int, iv: int) -> int:
-	return (face * FACE_RES + iv) * FACE_RES + iu
+	return (face * face_res + iv) * face_res + iu
 
 
 func _hash_dir(d: Vector3) -> float:
@@ -138,15 +165,18 @@ func _fbm_sphere(d: Vector3) -> float:
 
 func _generate_planet_cells() -> void:
 	_cells.clear()
-	_cells.resize(6 * FACE_RES * FACE_RES)
+	_cells.resize(6 * face_res * face_res)
+	var is_baseline := (world_seed == 0 and is_equal_approx(wetness, 0.50))
+	var sea_thresh: float = 0.29 if is_baseline else lerpf(0.14, 0.46, wetness)
+	var sand_thresh: float = sea_thresh + 0.08
 
 	for f in 6:
-		for iv in FACE_RES:
-			for iu in FACE_RES:
-				var u0 := -1.0 + 2.0 * float(iu) / float(FACE_RES)
-				var u1 := -1.0 + 2.0 * float(iu + 1) / float(FACE_RES)
-				var v0 := -1.0 + 2.0 * float(iv) / float(FACE_RES)
-				var v1 := -1.0 + 2.0 * float(iv + 1) / float(FACE_RES)
+		for iv in face_res:
+			for iu in face_res:
+				var u0 := -1.0 + 2.0 * float(iu) / float(face_res)
+				var u1 := -1.0 + 2.0 * float(iu + 1) / float(face_res)
+				var v0 := -1.0 + 2.0 * float(iv) / float(face_res)
+				var v1 := -1.0 + 2.0 * float(iv + 1) / float(face_res)
 
 				var d_center := _cell_dir(f, (u0 + u1) * 0.5, (v0 + v1) * 0.5)
 				var elev := 0
@@ -182,7 +212,7 @@ func _generate_planet_cells() -> void:
 						tile = Tile.ROCK_MOSS
 					else:
 						elev = 0
-						tile = Tile.GRASS_TOP
+						tile = Tile.SAND if (wetness < 0.22 and r_pole > 0.28) else Tile.GRASS_TOP
 				else:
 					# Check secondary habitable clearings for distanced primitive pairs
 					var c1_dot := d_center.dot(SPAWN_CLEARING_DIRS[1].normalized())
@@ -190,7 +220,7 @@ func _generate_planet_cells() -> void:
 					var clearing_dot := maxf(c1_dot, c2_dot)
 					if clearing_dot > 0.92:
 						elev = 0
-						tile = Tile.GRASS_TOP
+						tile = Tile.SAND if wetness < 0.16 else Tile.GRASS_TOP
 						is_water = false
 					elif clearing_dot > 0.87:
 						# Ensure each distant clearing also borders a small local cove/pond for early hydration
@@ -206,23 +236,23 @@ func _generate_planet_cells() -> void:
 							is_water = false
 					else:
 						# Rest of the Planet: Procedural oceans, sandy shores, grassy hills, dry plains & rocky ridges
-						var h_val := _fbm_sphere(d_center)
-						if h_val < 0.29:
+						var h_val := _fbm_sphere(d_center + _seed_offset)
+						if h_val < sea_thresh:
 							elev = -1
 							tile = Tile.SAND
 							is_water = true
-						elif h_val < 0.37:
+						elif h_val < sand_thresh:
 							elev = 0
 							tile = Tile.SAND
-						elif h_val < 0.66:
+						elif h_val < maxf(sand_thresh + 0.14, 0.66):
 							elev = 0
 							tile = Tile.GRASS_TOP
 						elif h_val < 0.81:
 							elev = 1
-							tile = Tile.GRASS_TOP if _hash_dir(d_center) > 0.24 else Tile.ROCK_MOSS
+							tile = Tile.GRASS_TOP if _hash_dir(d_center + _seed_offset) > 0.24 else Tile.ROCK_MOSS
 						else:
 							elev = 2
-							tile = Tile.ROCK_MOSS if _hash_dir(d_center * 2.0) > 0.35 else Tile.STONE
+							tile = Tile.ROCK_MOSS if _hash_dir(d_center * 2.0 + _seed_offset) > 0.35 else Tile.STONE
 
 				var idx := _cell_idx(f, iu, iv)
 				_cells[idx] = {
@@ -238,7 +268,7 @@ func _generate_planet_cells() -> void:
 						_cell_dir(f, u0, v1),
 					],
 					"elev": elev,
-					"radius": BASE_RADIUS + float(elev) * STEP_H,
+					"radius": base_radius + float(elev) * STEP_H,
 					"tile": tile,
 					"is_water": is_water,
 					"blocked": blocked,
@@ -252,17 +282,17 @@ func _find_cell_in_face_window(n: Vector3, f: int, exclude_face: int = -1) -> Di
 	var denom := maxf(0.22, n.dot(fb["n"]))
 	var fu := clampf(n.dot(fb["u"]) / denom, -1.0, 1.0)
 	var fv := clampf(n.dot(fb["v"]) / denom, -1.0, 1.0)
-	var iu0 := clampi(int(floor((fu + 1.0) * 0.5 * float(FACE_RES))), 0, FACE_RES - 1)
-	var iv0 := clampi(int(floor((fv + 1.0) * 0.5 * float(FACE_RES))), 0, FACE_RES - 1)
+	var iu0 := clampi(int(floor((fu + 1.0) * 0.5 * float(face_res))), 0, face_res - 1)
+	var iv0 := clampi(int(floor((fv + 1.0) * 0.5 * float(face_res))), 0, face_res - 1)
 	var best_id := -1
 	var best_dot := -2.0
 	for dv in range(-2, 3):
 		var iv := iv0 + dv
-		if iv < 0 or iv >= FACE_RES:
+		if iv < 0 or iv >= face_res:
 			continue
 		for du in range(-2, 3):
 			var iu := iu0 + du
-			if iu < 0 or iu >= FACE_RES:
+			if iu < 0 or iu >= face_res:
 				continue
 			var idx := _cell_idx(f, iu, iv)
 			var d: float = n.dot(_cells[idx]["dir"])
@@ -291,8 +321,8 @@ func _find_cell_index(dir: Vector3, exclude_face: int = -1) -> int:
 
 func _cache_cell_neighbors() -> void:
 	for f in 6:
-		for iv in FACE_RES:
-			for iu in FACE_RES:
+		for iv in face_res:
+			for iu in face_res:
 				var cid := _cell_idx(f, iu, iv)
 				var corners: Array = _cells[cid]["corners"]
 				var orth: Array[int] = []
@@ -344,20 +374,22 @@ func _compute_hydrology_and_biomes() -> void:
 		var wd := mini(10, water_dist[i])
 		var water_access := 1.0 if is_water else clampf(1.0 - float(wd) / 7.5, 0.05, 0.96)
 		var temp := clampf(1.0 - absf(d.y) * 0.56 - float(maxi(0, elev)) * 0.14, 0.14, 1.0)
-		var dry_noise := _fbm_sphere(d * 1.45 + Vector3(0.4, -0.3, 0.2))
+		var dry_noise := _fbm_sphere(d * 1.45 + Vector3(0.4, -0.3, 0.2) + _seed_offset)
+		var moist_bias := (wetness - 0.50) * 0.52
 
 		var moisture := 0.55
 		if is_water:
 			moisture = 1.0
 		else:
-			moisture = clampf(water_access * 0.72 + (1.0 - temp) * 0.20 + dry_noise * 0.18 - temp * (1.0 - water_access) * 0.36, 0.06, 0.96)
+			moisture = clampf(water_access * 0.72 + (1.0 - temp) * 0.20 + dry_noise * 0.18 - temp * (1.0 - water_access) * 0.36 + moist_bias, 0.04, 0.98)
 			# Protect the 3 starting primitive clearings so initial dawn pairs start in habitable green zones
 			var pole_dot := d.y
 			var c1_dot := d.dot(SPAWN_CLEARING_DIRS[1].normalized())
 			var c2_dot := d.dot(SPAWN_CLEARING_DIRS[2].normalized())
 			if pole_dot > 0.80 or c1_dot > 0.88 or c2_dot > 0.88:
-				moisture = maxf(moisture, 0.64)
-				water_access = maxf(water_access, 0.62)
+				var min_m := 0.42 if wetness < 0.22 else 0.64
+				moisture = maxf(moisture, min_m)
+				water_access = maxf(water_access, min_m - 0.02)
 
 		c["water_dist"] = wd
 		c["water_access"] = water_access
@@ -470,7 +502,7 @@ func _build_nav_graph() -> void:
 		for diag in [[1, 1], [-1, 1]]:
 			var nu: int = iu + int(diag[0])
 			var nv: int = iv + int(diag[1])
-			if nu >= 0 and nu < FACE_RES and nv >= 0 and nv < FACE_RES:
+			if nu >= 0 and nu < face_res and nv >= 0 and nv < face_res:
 				var j2 := _cell_idx(f, nu, nv)
 				if j2 > i and _astar.has_point(j2) and absi(elev_a - int(_cells[j2]["elev"])) <= 1:
 					_astar.connect_points(i, j2, true)
@@ -479,7 +511,7 @@ func _build_nav_graph() -> void:
 	for c in _cells:
 		var wd := int(c.get("water_dist", 9))
 		if bool(c["is_water"]) or wd <= 1:
-			var r_surf := WATER_RADIUS if bool(c["is_water"]) else float(c["radius"])
+			var r_surf := water_radius if bool(c["is_water"]) else float(c["radius"])
 			_water_astar.add_point(c["id"], (c["dir"] as Vector3) * r_surf, 1.0)
 	for i in _cells.size():
 		if not _water_astar.has_point(i):
@@ -579,8 +611,8 @@ func _build_mesh_and_collider() -> void:
 
 	# Precompute vertex AO per cell corner (checks if nearby cells are higher than current cell)
 	for f in 6:
-		for iv in FACE_RES:
-			for iu in FACE_RES:
+		for iv in face_res:
+			for iu in face_res:
 				var cid := _cell_idx(f, iu, iv)
 				var c: Dictionary = _cells[cid]
 				var r_top: float = c["radius"]
@@ -687,7 +719,7 @@ func _build_mesh_and_collider() -> void:
 func _neighbor_across_edge(f: int, iu: int, iv: int, du: int, dv: int, ea: Vector3, eb: Vector3) -> int:
 	var nu := iu + du
 	var nv := iv + dv
-	if nu >= 0 and nu < FACE_RES and nv >= 0 and nv < FACE_RES:
+	if nu >= 0 and nu < face_res and nv >= 0 and nv < face_res:
 		return _cell_idx(f, nu, nv)
 
 	# Across cube seam: pick the non-same-face cell closest to edge midpoint outside cell f
@@ -757,8 +789,8 @@ func _build_ocean_sphere() -> void:
 	_water_mesh = MeshInstance3D.new()
 	_water_mesh.name = "PlanetOcean"
 	var sphere := SphereMesh.new()
-	sphere.radius = WATER_RADIUS
-	sphere.height = WATER_RADIUS * 2.0
+	sphere.radius = water_radius
+	sphere.height = water_radius * 2.0
 	sphere.radial_segments = 48
 	sphere.rings = 24
 	_water_mesh.mesh = sphere

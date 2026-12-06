@@ -33,6 +33,7 @@ func _run_all() -> void:
 	await _test_aquatic_fish_and_shoreline_fishing()
 	await _test_craftable_vehicles_and_water_navigation()
 	await _test_graphics_fog_multimesh_and_culling()
+	await _test_procedural_world_generation()
 	await _test_all_goap_goals_on_planet()
 	await _test_responsive_ui_viewports()
 
@@ -961,6 +962,98 @@ func _test_graphics_fog_multimesh_and_culling() -> void:
 	print("[OK] Graphics Fidelity (Planetary Fog, MultiMesh Grass/Pebbles, Hemisphere Culling) verified")
 
 
+func _test_procedural_world_generation() -> void:
+	var cfg_script := preload("res://scripts/sim/world_gen_config.gd")
+	var main := MAIN_SCENE.instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+
+	# 1. Planet Size: Small (R=18.0, 1536 cells) vs Large (R=30.0, 3456 cells) + Halo/Camera scaling
+	var cfg_small: RefCounted = cfg_script.new()
+	cfg_small.world_seed = 42
+	cfg_small.planet_size = cfg_script.PlanetSize.SMALL
+	cfg_small.starting_humans = 4
+	cfg_small.starting_animals = 3
+	cfg_small.starting_trees = 26
+	cfg_small.wetness = 0.05
+	main.regenerate_world(cfg_small)
+	await process_frame
+	await process_frame
+
+	var w1: ColonyWorld = main.world
+	_assert(is_equal_approx(w1.get_planet_radius(), 18.0), "Expected Small planet radius 18.0, got %.1f" % w1.get_planet_radius())
+	_assert(w1.planet_terrain.get_cells().size() == 1536, "Expected Small planet 1536 cells, got %d" % w1.planet_terrain.get_cells().size())
+	_assert(is_equal_approx(main.rts_camera.planet_radius, 18.0), "Expected RtsCamera scaled to 18.0")
+	_assert(w1.npcs.size() == 4, "Expected 4 starting humans, got %d" % w1.npcs.size())
+	_assert(w1.animals.size() == 3, "Expected 3 starting animals, got %d" % w1.animals.size())
+	_assert(w1.trees.size() == 26, "Expected 26 starting trees, got %d" % w1.trees.size())
+
+	var arid_water := 0
+	var arid_moist_sum := 0.0
+	var arid_land := 0
+	for c in w1.planet_terrain.get_cells():
+		if bool(c["is_water"]):
+			arid_water += 1
+		else:
+			arid_land += 1
+			arid_moist_sum += float(c.get("moisture", 0.5))
+	var arid_mean_m := arid_moist_sum / float(maxi(1, arid_land))
+
+	# 2. Large Oceanic + 0 Animals + Early Village Era
+	var cfg_wet: RefCounted = cfg_script.new()
+	cfg_wet.world_seed = 42
+	cfg_wet.planet_size = cfg_script.PlanetSize.LARGE
+	cfg_wet.starting_humans = 2
+	cfg_wet.starting_animals = 0
+	cfg_wet.starting_trees = 12
+	cfg_wet.wetness = 0.92
+	cfg_wet.start_era = cfg_script.StartEra.EARLY_VILLAGE
+	main.regenerate_world(cfg_wet)
+	await process_frame
+	await process_frame
+
+	var w2: ColonyWorld = main.world
+	_assert(is_equal_approx(w2.get_planet_radius(), 30.0), "Expected Large planet radius 30.0, got %.1f" % w2.get_planet_radius())
+	_assert(w2.planet_terrain.get_cells().size() == 3456, "Expected Large planet 3456 cells, got %d" % w2.planet_terrain.get_cells().size())
+	_assert(w2.npcs.size() == 2 and w2.animals.is_empty() and w2.trees.size() == 12, "Expected 2 humans, 0 animals, 12 trees")
+	_assert(w2.lighting._atmos_mesh != null and absf(w2.lighting._atmos_mesh.radius - 34.5) < 0.1, "Atmosphere halo must scale with Large planet")
+	_assert(w2.is_building_completed("hearth") and w2.is_building_completed("stockpile") and w2.is_building_completed("tent_shelter"), "Early Village era must pre-build Hearth, Stockpile & Shelter")
+	_assert(w2.npcs[0].knows_tech("fire_making") and w2.npcs[0].knows_tech("stone_tools") and w2.npcs[0].knows_tech("silviculture"), "Early Village era must unlock initial starter techs")
+
+	var wet_water := 0
+	var wet_moist_sum := 0.0
+	var wet_land := 0
+	for c2 in w2.planet_terrain.get_cells():
+		if bool(c2["is_water"]):
+			wet_water += 1
+		else:
+			wet_land += 1
+			wet_moist_sum += float(c2.get("moisture", 0.5))
+	var wet_mean_m := wet_moist_sum / float(maxi(1, wet_land))
+	_assert(float(wet_water) / 3456.0 > float(arid_water) / 1536.0 + 0.10, "Oceanic wetness must yield higher ocean fraction than Arid")
+	_assert(wet_mean_m > arid_mean_m + 0.12, "Oceanic wetness must yield higher land moisture (%.2f vs %.2f)" % [wet_mean_m, arid_mean_m])
+
+	# 3. Thriving Settlement Era
+	var cfg_thrive: RefCounted = cfg_script.new()
+	cfg_thrive.world_seed = 777
+	cfg_thrive.starting_humans = 8
+	cfg_thrive.wetness = 0.55
+	cfg_thrive.start_era = cfg_script.StartEra.THRIVING_SETTLEMENT
+	main.regenerate_world(cfg_thrive)
+	await process_frame
+	await process_frame
+
+	var w3: ColonyWorld = main.world
+	_assert(w3.npcs.size() == 8, "Expected 8 settlers in Thriving config, got %d" % w3.npcs.size())
+	_assert(w3.is_building_completed("cottage") and w3.farm_plots.size() >= 1 and w3.vehicles.size() >= 1, "Thriving era must seed Cottage, FarmPlots, and Vehicle")
+	_assert(w3.npcs[0].knows_tech("agriculture") and w3.npcs[0].knows_tech("fishing") and w3.npcs[0].knows_tech("transport"), "Thriving era must unlock Agriculture, Fishing, & Transport")
+
+	main.queue_free()
+	await process_frame
+	print("[OK] Procedural World Generation (Planet Size, Wetness, Life Counts, & Starting Eras) verified")
+
+
 func _test_all_goap_goals_on_planet() -> void:
 	var main := MAIN_SCENE.instantiate()
 	root.add_child(main)
@@ -1112,20 +1205,22 @@ func _test_responsive_ui_viewports() -> void:
 		await process_frame
 		_audit_ui_tree(hud, vp_size)
 
+		var modal_script := preload("res://scripts/ui/world_setup_modal.gd")
+		var modal: CanvasLayer = modal_script.new()
+		svp.add_child(modal)
+		modal.open_modal(false)
+		await process_frame
+		await process_frame
+		_audit_control_bounds(modal, vp_size)
+
 		svp.queue_free()
 		await process_frame
-	print("[OK] Observer UI bounds (World History, Bonds/Family Views, Help, & Decluttered Inspector) audited across 1280x720, 1075x496, 465x828, and 360x640")
+	print("[OK] Observer UI & WorldSetupModal bounds audited across 1280x720, 1075x496, 465x828, and 360x640")
 
 
-func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
+func _audit_control_bounds(root_node: Node, vp_size: Vector2i) -> void:
 	var vp_rect := Rect2(Vector2.ZERO, Vector2(vp_size))
-	var status_panel: Control = hud.get_node_or_null("RootMargin/RootVBox/TopRow/LeftCol/StatusPanel")
-	var inspector_panel: Control = hud.get_node_or_null("RootMargin/RootVBox/TopRow/InspectorPanel")
-	_assert(status_panel != null and inspector_panel != null, "HUD panels missing at %s" % str(vp_size))
-	if status_panel == null or inspector_panel == null:
-		return
-
-	var stack: Array[Node] = [hud]
+	var stack: Array[Node] = [root_node]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
 		if n is Control:
@@ -1147,6 +1242,16 @@ func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
 							_assert(sc_ctrl.get_combined_minimum_size().x <= sr.size.x + BOUND_EPS, "Scroll child %s min_w overflows %s at %s" % [sc_ctrl.name, c.name, str(vp_size)])
 		for child in n.get_children():
 			stack.push_back(child)
+
+
+func _audit_ui_tree(hud: ColonyHud, vp_size: Vector2i) -> void:
+	var status_panel: Control = hud.get_node_or_null("RootMargin/RootVBox/TopRow/LeftCol/StatusPanel")
+	var inspector_panel: Control = hud.get_node_or_null("RootMargin/RootVBox/TopRow/InspectorPanel")
+	_assert(status_panel != null and inspector_panel != null, "HUD panels missing at %s" % str(vp_size))
+	if status_panel == null or inspector_panel == null:
+		return
+
+	_audit_control_bounds(hud, vp_size)
 
 	if inspector_panel.visible:
 		var sr := status_panel.get_global_rect().grow(-2.0)

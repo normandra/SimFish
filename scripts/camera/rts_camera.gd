@@ -6,6 +6,8 @@ const MIN_ZOOM: float = 31.5
 const MAX_ZOOM: float = 112.0
 
 var planet_radius: float = PlanetTerrain.BASE_RADIUS
+var min_zoom: float = MIN_ZOOM
+var max_zoom: float = MAX_ZOOM
 
 var camera: Camera3D
 
@@ -50,10 +52,18 @@ func is_following() -> bool:
 	return _follow_target != null and is_instance_valid(_follow_target)
 
 
+func configure_for_planet(radius: float) -> void:
+	planet_radius = radius
+	min_zoom = radius + 7.5
+	max_zoom = radius * 4.65
+	set_overview_zoom(radius * 1.94)
+
+
 func set_overview_zoom(zoom_dist: float) -> void:
-	_target_zoom = clampf(zoom_dist, MIN_ZOOM, MAX_ZOOM)
+	_target_zoom = clampf(zoom_dist, min_zoom, max_zoom)
 	_curr_zoom = _target_zoom
-	camera.position = Vector3(0.0, 0.0, _curr_zoom)
+	if is_instance_valid(camera):
+		camera.position = Vector3(0.0, 0.0, _curr_zoom)
 
 
 func get_camera_distance() -> float:
@@ -75,23 +85,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE:
 			_is_orbiting = mb.pressed and not ui_hovered
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and not ui_hovered:
-			_target_zoom = clampf(_target_zoom * 0.90, MIN_ZOOM, MAX_ZOOM)
+			_target_zoom = clampf(_target_zoom * 0.90, min_zoom, max_zoom)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed and not ui_hovered:
-			_target_zoom = clampf(_target_zoom * 1.11, MIN_ZOOM, MAX_ZOOM)
+			_target_zoom = clampf(_target_zoom * 1.11, min_zoom, max_zoom)
 
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if _is_orbiting:
 			_follow_target = null
-			var sens := lerpf(0.0032, 0.0055, (_curr_zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM))
+			var sens := lerpf(0.0032, 0.0055, clampf((_curr_zoom - min_zoom) / maxf(1.0, max_zoom - min_zoom), 0.0, 1.0))
 			_orbit_planet(-mm.relative.x * sens, mm.relative.y * sens)
 
 	elif event is InputEventPanGesture and not ui_hovered:
 		var pg := event as InputEventPanGesture
-		_target_zoom = clampf(_target_zoom + pg.delta.y * 0.55, MIN_ZOOM, MAX_ZOOM)
+		_target_zoom = clampf(_target_zoom + pg.delta.y * 0.55, min_zoom, max_zoom)
 	elif event is InputEventMagnifyGesture and not ui_hovered:
 		var mg := event as InputEventMagnifyGesture
-		_target_zoom = clampf(_target_zoom / maxf(0.5, mg.factor), MIN_ZOOM, MAX_ZOOM)
+		_target_zoom = clampf(_target_zoom / maxf(0.5, mg.factor), min_zoom, max_zoom)
 
 
 func _process(delta: float) -> void:
@@ -108,7 +118,7 @@ func _process(delta: float) -> void:
 	if move_input.length_squared() > 0.01:
 		_follow_target = null
 		move_input = move_input.normalized()
-		var ang_speed := lerpf(0.60, 1.45, (_curr_zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM))
+		var ang_speed := lerpf(0.60, 1.45, clampf((_curr_zoom - min_zoom) / maxf(1.0, max_zoom - min_zoom), 0.0, 1.0))
 		_orbit_planet(move_input.x * ang_speed * delta, -move_input.y * ang_speed * delta)
 
 	var roll_dir := 0.0

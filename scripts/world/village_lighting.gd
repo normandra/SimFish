@@ -31,6 +31,9 @@ var _world_env: WorldEnvironment
 var _sky_mat: ShaderMaterial
 var _env: Environment
 var _atmos_mat: ShaderMaterial
+var _atmosphere: MeshInstance3D
+var _atmos_mesh: SphereMesh
+var _planet_radius: float = PlanetTerrain.BASE_RADIUS
 
 var _campfire_light: OmniLight3D
 var _campfire_particles: Dictionary = {}
@@ -187,19 +190,27 @@ func _build_orbit_track() -> void:
 func _setup_atmosphere_halo() -> void:
 	var halo := MeshInstance3D.new()
 	halo.name = "PlanetAtmosphereHalo"
-	var sphere := SphereMesh.new()
-	sphere.radius = 27.6
-	sphere.height = 55.2
-	sphere.radial_segments = 64
-	sphere.rings = 32
-	halo.mesh = sphere
+	_atmos_mesh = SphereMesh.new()
+	_atmos_mesh.radius = _planet_radius * 1.15
+	_atmos_mesh.height = _planet_radius * 2.30
+	_atmos_mesh.radial_segments = 64
+	_atmos_mesh.rings = 32
+	halo.mesh = _atmos_mesh
 	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	_atmos_mat = ShaderMaterial.new()
 	_atmos_mat.shader = SHADER_ATMOS
 	_atmos_mat.render_priority = -6
 	halo.material_override = _atmos_mat
+	_atmosphere = halo
 	add_child(halo)
+
+
+func set_planet_radius(r: float) -> void:
+	_planet_radius = maxf(10.0, r)
+	if _atmos_mesh != null:
+		_atmos_mesh.radius = _planet_radius * 1.15
+		_atmos_mesh.height = _planet_radius * 2.30
 
 
 func _setup_post_grade() -> void:
@@ -224,8 +235,9 @@ func register_cloud_material(_mat: ShaderMaterial) -> void:
 
 func set_camera_distance(cam_dist: float) -> void:
 	if is_instance_valid(_sun_light):
-		var zoom_t := clampf((cam_dist - 31.5) / 36.0, 0.0, 1.0)
-		_sun_light.directional_shadow_max_distance = clampf(cam_dist + lerpf(10.0, 24.0, zoom_t), 40.0, 142.0)
+		var min_z := _planet_radius + 7.5
+		var zoom_t := clampf((cam_dist - min_z) / 36.0, 0.0, 1.0)
+		_sun_light.directional_shadow_max_distance = clampf(cam_dist + lerpf(10.0, 28.0, zoom_t), 40.0, 155.0)
 
 
 func bind_campfire(campfire_node: Node3D) -> void:
@@ -244,12 +256,12 @@ func bind_campfire(campfire_node: Node3D) -> void:
 	_campfire_particles = VfxFactory.create_campfire_bundle(campfire_node)
 
 
-func bind_fireflies(parent: Node3D) -> void:
-	_fireflies = VfxFactory.create_fireflies(parent)
+func bind_fireflies(parent: Node3D, planet_r: float = PlanetTerrain.BASE_RADIUS) -> void:
+	_fireflies = VfxFactory.create_fireflies(parent, planet_r)
 
 
-func bind_ambient_motes(parent: Node3D) -> void:
-	_ambient_motes = VfxFactory.create_ambient_motes(parent)
+func bind_ambient_motes(parent: Node3D, planet_r: float = PlanetTerrain.BASE_RADIUS) -> void:
+	_ambient_motes = VfxFactory.create_ambient_motes(parent, planet_r)
 
 
 func update_camera_culling(cam_pos: Vector3) -> void:

@@ -120,7 +120,7 @@ static func create_campfire_bundle(parent: Node3D) -> Dictionary:
 	return {"flames": flames, "embers": embers, "smoke": smoke}
 
 
-static func create_fireflies(parent: Node3D) -> CPUParticles3D:
+static func create_fireflies(parent: Node3D, planet_r: float = PlanetTerrain.BASE_RADIUS) -> CPUParticles3D:
 	var fireflies := CPUParticles3D.new()
 	fireflies.name = "NightFireflies"
 	fireflies.amount = 36
@@ -128,7 +128,7 @@ static func create_fireflies(parent: Node3D) -> CPUParticles3D:
 	fireflies.randomness = 0.6
 	fireflies.local_coords = false
 	fireflies.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	fireflies.emission_sphere_radius = PlanetTerrain.BASE_RADIUS + 1.2
+	fireflies.emission_sphere_radius = planet_r + 1.2
 	fireflies.direction = Vector3(0, 1, 0)
 	fireflies.spread = 180.0
 	fireflies.gravity = Vector3.ZERO
@@ -147,7 +147,7 @@ static func create_fireflies(parent: Node3D) -> CPUParticles3D:
 	return fireflies
 
 
-static func create_ambient_motes(parent: Node3D) -> CPUParticles3D:
+static func create_ambient_motes(parent: Node3D, planet_r: float = PlanetTerrain.BASE_RADIUS) -> CPUParticles3D:
 	var motes := CPUParticles3D.new()
 	motes.name = "AmbientSunMotes"
 	motes.amount = 28
@@ -155,7 +155,7 @@ static func create_ambient_motes(parent: Node3D) -> CPUParticles3D:
 	motes.randomness = 0.65
 	motes.local_coords = false
 	motes.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	motes.emission_sphere_radius = PlanetTerrain.BASE_RADIUS + 0.9
+	motes.emission_sphere_radius = planet_r + 0.9
 	motes.direction = Vector3(0.4, 0.2, 0.3)
 	motes.spread = 180.0
 	motes.gravity = Vector3.ZERO

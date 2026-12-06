@@ -1,6 +1,9 @@
 extends Node3D
 ## Root controller for SimFish: distanced primitive pairs building relationships, weapons, families, and emergent scarcity conflicts.
 
+const WorldGenConfigScript := preload("res://scripts/sim/world_gen_config.gd")
+const WorldSetupModalScript := preload("res://scripts/ui/world_setup_modal.gd")
+
 const PAIR_NAMES_AND_MODELS := [
 	{"name": "Oog", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb"), "clearing": 0, "side": -1.1},
 	{"name": "Ada", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb"), "clearing": 0, "side": 1.1},
@@ -18,10 +21,20 @@ const RECRUIT_SPECS := [
 	{"name": "Hal", "profession": "Tinkerer", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb")},
 ]
 
+const EXTRA_HUMAN_SPECS := [
+	{"name": "Orin", "scene": preload("res://assets/kenney/mini-characters/character-worker.glb")},
+	{"name": "Zuri", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb")},
+	{"name": "Milo", "scene": preload("res://assets/kenney/mini-characters/character-male-a.glb")},
+	{"name": "Tala", "scene": preload("res://assets/kenney/mini-characters/character-female-c.glb")},
+	{"name": "Sora", "scene": preload("res://assets/kenney/mini-characters/character-male-d.glb")},
+	{"name": "Niko", "scene": preload("res://assets/kenney/mini-characters/character-female-a.glb")},
+]
+
 var world: ColonyWorld
 var rts_camera: RtsCamera
 var interaction: NpcInteraction
 var hud: ColonyHud
+var setup_modal: WorldSetupModalScript
 var sim_speed: float = 1.0
 var _last_nonzero_speed: float = 1.0
 var _npcs_root: Node3D
@@ -30,13 +43,13 @@ var _child_idx: int = 0
 
 
 func _ready() -> void:
-	world = ColonyWorld.new()
-	world.name = "ColonyWorld"
-	add_child(world)
+	var init_cfg := WorldGenConfigScript.create_default()
+	_init_world(init_cfg)
 
 	rts_camera = RtsCamera.new()
 	rts_camera.name = "RtsCamera"
 	add_child(rts_camera)
+	rts_camera.configure_for_planet(world.get_planet_radius())
 
 	interaction = NpcInteraction.new()
 	interaction.name = "NpcInteraction"
@@ -44,10 +57,7 @@ func _ready() -> void:
 	interaction.colony_world = world
 	add_child(interaction)
 
-	_spawn_colonists()
-	world.villager_spawn_requested.connect(_on_villager_spawn_requested)
-	world.child_born_requested.connect(_on_child_born_requested)
-	world.npc_died.connect(_on_npc_died)
+	_spawn_colonists(init_cfg)
 
 	hud = ColonyHud.new()
 	hud.name = "ColonyHud"
@@ -64,21 +74,111 @@ func _ready() -> void:
 		interaction.select_entity(ent as Node3D)
 		rts_camera.set_follow_target(ent as Node3D)
 	)
+	hud.new_world_requested.connect(func() -> void:
+		if is_instance_valid(setup_modal):
+			setup_modal.open_modal(false, world.gen_config if world != null else null)
+	)
+
+	setup_modal = WorldSetupModalScript.new()
+	setup_modal.name = "WorldSetupModal"
+	setup_modal.world_generate_requested.connect(func(cfg: RefCounted) -> void:
+		regenerate_world(cfg as WorldGenConfigScript)
+	)
+	add_child(setup_modal)
+
+	if DisplayServer.get_name() != "headless":
+		sim_speed = 0.0
+		hud.set_speed_indicator(0.0)
+		setup_modal.open_modal(true, init_cfg)
 
 
-func _spawn_colonists() -> void:
+func _init_world(cfg: WorldGenConfigScript) -> void:
+	world = ColonyWorld.new()
+	world.name = "ColonyWorld"
+	world.set_gen_config(cfg)
+	add_child(world)
+	move_child(world, 0)
+	world.villager_spawn_requested.connect(_on_villager_spawn_requested)
+	world.child_born_requested.connect(_on_child_born_requested)
+	world.npc_died.connect(_on_npc_died)
+
+
+func regenerate_world(cfg: WorldGenConfigScript) -> void:
+	if cfg == null:
+		cfg = WorldGenConfigScript.create_default()
+	if interaction != null:
+		interaction.select_entity(null)
+	if rts_camera != null:
+		rts_camera.clear_follow_target()
+	if _npcs_root != null and is_instance_valid(_npcs_root):
+		remove_child(_npcs_root)
+		_npcs_root.queue_free()
+		_npcs_root = null
+	if world != null and is_instance_valid(world):
+		remove_child(world)
+		world.queue_free()
+		world = null
+
+	_recruit_idx = 0
+	_child_idx = 0
+	_init_world(cfg)
+	_spawn_colonists(cfg)
+
+	if interaction != null:
+		interaction.colony_world = world
+	if rts_camera != null:
+		rts_camera.configure_for_planet(world.get_planet_radius())
+	if hud != null:
+		hud.setup(world)
+	sim_speed = 1.0
+	_last_nonzero_speed = 1.0
+	if hud != null:
+		hud.set_speed_indicator(1.0)
+	if is_instance_valid(setup_modal):
+		setup_modal.visible = false
+
+
+func _spawn_colonists(cfg: WorldGenConfigScript = null) -> void:
 	_npcs_root = Node3D.new()
 	_npcs_root.name = "Colonists"
 	add_child(_npcs_root)
 
-	for i in PAIR_NAMES_AND_MODELS.size():
-		var spec: Dictionary = PAIR_NAMES_AND_MODELS[i]
-		var c_dir: Vector3 = PlanetTerrain.SPAWN_CLEARING_DIRS[int(spec["clearing"])].normalized()
+	var target_humans: int = clampi(cfg.starting_humans if cfg != null else 6, 2, 12)
+	var pr: float = world.get_planet_radius()
+	for i in target_humans:
+		var p_name := ""
+		var p_scene: PackedScene = PAIR_NAMES_AND_MODELS[i % PAIR_NAMES_AND_MODELS.size()]["scene"]
+		var clearing_i := int(i / 2) % PlanetTerrain.SPAWN_CLEARING_DIRS.size()
+		var side_f := -1.1 if (i % 2 == 0) else 1.1
+		if i < PAIR_NAMES_AND_MODELS.size():
+			var spec: Dictionary = PAIR_NAMES_AND_MODELS[i]
+			p_name = str(spec["name"])
+			p_scene = spec["scene"]
+			clearing_i = int(spec["clearing"])
+			side_f = float(spec["side"])
+		else:
+			var extra_i := i - PAIR_NAMES_AND_MODELS.size()
+			var espec: Dictionary = EXTRA_HUMAN_SPECS[extra_i % EXTRA_HUMAN_SPECS.size()]
+			p_name = str(espec["name"])
+			p_scene = espec["scene"]
+			side_f += (0.55 if extra_i >= 3 else -0.55)
+
+		var c_dir: Vector3 = PlanetTerrain.SPAWN_CLEARING_DIRS[clearing_i].normalized()
 		var c_basis: Basis = world.get_surface_basis(c_dir)
-		var spawn_dir := (c_dir * PlanetTerrain.BASE_RADIUS + c_basis.x * float(spec["side"])).normalized()
-		var npc := _create_npc(str(spec["name"]), "Primitive", spec["scene"], spawn_dir, float(i + 1))
+		var spawn_dir := (c_dir * pr + c_basis.x * side_f + c_basis.z * (0.45 if i >= 6 else 0.0)).normalized()
+		var npc := _create_npc(p_name, "Primitive", p_scene, spawn_dir, float(i + 1))
 		npc.home_pos = world.get_surface_point(c_dir)
-	world.record_world_event("dawn", "Six primitives awoke across three clearings")
+
+	world.apply_start_era_setup(world.npcs)
+	if cfg == null or cfg.start_era == WorldGenConfigScript.StartEra.DAWN:
+		if target_humans == 6:
+			world.record_world_event("dawn", "Six primitives awoke across three clearings")
+		else:
+			world.record_world_event("dawn", "%d primitives awoke across the wilds" % target_humans)
+	elif cfg.start_era == WorldGenConfigScript.StartEra.EARLY_VILLAGE:
+		world.record_world_event("build", "%d settlers founded an Early Village" % target_humans, world.buildings[0] if not world.buildings.is_empty() else null)
+	else:
+		world.record_world_event("build", "%d colonists settled a Thriving colony" % target_humans, world.buildings[0] if not world.buildings.is_empty() else null)
 
 
 func _create_npc(
@@ -160,6 +260,8 @@ func _on_child_born_requested(parent_a: Node, parent_b: Node) -> void:
 
 
 func _process(delta: float) -> void:
+	if world == null or not is_instance_valid(world):
+		return
 	world.lighting.set_camera_distance(rts_camera.get_camera_distance())
 	if is_instance_valid(rts_camera.camera):
 		var cam_pos := rts_camera.camera.global_position

@@ -8,6 +8,7 @@ signal follow_requested
 signal close_inspector_requested
 signal entity_selected_from_ui(entity: Node)
 signal entity_focus_requested(entity: Node)
+signal new_world_requested
 
 const ICON_PAUSE := preload("res://assets/kenney/icons/pause.png")
 const ICON_PLAY := preload("res://assets/kenney/icons/right.png")
@@ -47,6 +48,7 @@ var _clock_btn: Button
 var _pop_label: Label
 var _history_btn: Button
 var _bonds_btn: Button
+var _new_world_btn: Button
 var _speed_buttons: Dictionary = {} # float -> Button
 var _help_button: Button
 
@@ -85,11 +87,21 @@ var _ui_refresh_acc: float = 0.0
 
 func setup(world: ColonyWorld) -> void:
 	_world = world
+	_rendered_world_history_ver = -1
+	_last_family_lineage_ver = -1
+	_selected_entity = null
+	if is_instance_valid(_inspector_panel):
+		_inspector_panel.visible = false
 	if is_instance_valid(_graph_view):
 		_graph_view.world = _world
+		_graph_view.selected_npc = null
+		_graph_view.queue_redraw()
 	if is_instance_valid(_family_tree_view):
 		_family_tree_view.world = _world
+		_family_tree_view.selected_entity = null
 		_family_tree_view.refresh_layout()
+	if is_instance_valid(_history_panel) and _history_panel.visible:
+		_refresh_world_history_panel(true)
 
 
 func _ready() -> void:
@@ -258,6 +270,11 @@ func _build_status_panel(parent: Control) -> void:
 	_help_button.name = "HelpToggleBtn"
 	_help_button.pressed.connect(func() -> void: _toggle_left_drawer("help"))
 	view_group.add_child(_help_button)
+
+	_new_world_btn = _make_icon_button(ICON_STAR, "New World", 28)
+	_new_world_btn.name = "NewWorldBtn"
+	_new_world_btn.pressed.connect(func() -> void: new_world_requested.emit())
+	view_group.add_child(_new_world_btn)
 
 
 func _toggle_left_drawer(kind: String) -> void:
@@ -966,7 +983,7 @@ func _reflow_layout() -> void:
 	var narrow := vp.x < 680.0
 	var short_h := vp.y < 540.0
 	if is_instance_valid(_status_row):
-		_status_row.vertical = vp.x < 520.0
+		_status_row.vertical = vp.x < 560.0
 	_top_row.vertical = narrow
 	_top_spacer.visible = not narrow
 	_inspector_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if narrow else Control.SIZE_SHRINK_END

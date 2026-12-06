@@ -7,6 +7,7 @@ const SHADER_CLOUDS := preload("res://shaders/stylized_clouds.gdshader")
 var storms: Array[Dictionary] = []
 var global_wind: float = 0.16
 var wind_phase: float = 0.0
+var _planet_radius: float = PlanetTerrain.BASE_RADIUS
 
 var _hydro_acc: float = 0.0
 var _gust_t: float = 0.0
@@ -14,10 +15,11 @@ var _storm_mat: ShaderMaterial
 var _rain_mat: StandardMaterial3D
 
 
-func setup_weather(terrain: PlanetTerrain) -> void:
+func setup_weather(terrain: PlanetTerrain, wetness: float = 0.50) -> void:
 	for c in get_children():
 		c.queue_free()
 	storms.clear()
+	_planet_radius = terrain.base_radius if terrain != null else PlanetTerrain.BASE_RADIUS
 
 	_storm_mat = ShaderMaterial.new()
 	_storm_mat.shader = SHADER_CLOUDS
@@ -38,15 +40,18 @@ func setup_weather(terrain: PlanetTerrain) -> void:
 	puff_mesh.radial_segments = 12
 	puff_mesh.rings = 8
 
-	var specs := [
+	var base_specs := [
 		{"dir": Vector3(0.44, 0.62, -0.64), "axis": Vector3(0.2, 0.94, 0.25), "speed": 0.052, "rad": 0.34, "int": 0.92},
 		{"dir": Vector3(-0.78, -0.22, 0.58), "axis": Vector3(-0.35, 0.85, 0.38), "speed": 0.044, "rad": 0.32, "int": 0.84},
 		{"dir": Vector3(0.68, -0.46, 0.56), "axis": Vector3(0.45, 0.72, -0.52), "speed": 0.048, "rad": 0.30, "int": 0.80},
+		{"dir": Vector3(-0.28, 0.54, 0.79), "axis": Vector3(0.62, 0.55, -0.55), "speed": 0.046, "rad": 0.33, "int": 0.88},
 	]
+	var storm_cnt := 1 if wetness < 0.22 else (2 if wetness < 0.42 else (3 if wetness < 0.72 else 4))
+	var int_mult := lerpf(0.55, 1.25, clampf(wetness, 0.0, 1.0))
 
-	var alt_r: float = PlanetTerrain.BASE_RADIUS + 4.2
-	for idx in specs.size():
-		var sp: Dictionary = specs[idx]
+	var alt_r: float = _planet_radius + 4.2
+	for idx in storm_cnt:
+		var sp: Dictionary = base_specs[idx]
 		var s_dir: Vector3 = (sp["dir"] as Vector3).normalized()
 		var s_axis: Vector3 = (sp["axis"] as Vector3).normalized()
 		if absf(s_dir.dot(s_axis)) > 0.95:
@@ -90,7 +95,7 @@ func setup_weather(terrain: PlanetTerrain) -> void:
 			"axis": s_axis,
 			"speed": float(sp["speed"]),
 			"radius_rad": float(sp["rad"]),
-			"intensity": float(sp["int"]),
+			"intensity": float(sp["int"]) * int_mult,
 			"node": s_node,
 			"rain": rain,
 		})
@@ -105,7 +110,7 @@ func step(sim_dt: float, terrain: PlanetTerrain, sun_dir: Vector3) -> void:
 	if terrain == null:
 		return
 	_gust_t += sim_dt
-	var alt_r: float = PlanetTerrain.BASE_RADIUS + 4.2
+	var alt_r: float = (terrain.base_radius if terrain != null else _planet_radius) + 4.2
 	var max_int := 0.0
 	for st in storms:
 		var axis: Vector3 = st["axis"]
@@ -165,7 +170,7 @@ func force_storm_at(dir: Vector3, idx: int = 0) -> void:
 	storms[clamped_i]["dir"] = d
 	var s_node: Node3D = storms[clamped_i]["node"]
 	if is_instance_valid(s_node):
-		s_node.position = d * (PlanetTerrain.BASE_RADIUS + 4.2)
+		s_node.position = d * (_planet_radius + 4.2)
 
 
 func update_camera_culling(cam_pos: Vector3) -> void:

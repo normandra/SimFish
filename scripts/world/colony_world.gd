@@ -11,6 +11,7 @@ signal world_history_updated
 const SHADER_FOLIAGE := preload("res://shaders/foliage_wind.gdshader")
 const SHADER_PROP := preload("res://shaders/stylized_prop.gdshader")
 const SHADER_CLOUDS := preload("res://shaders/stylized_clouds.gdshader")
+const WorldGenConfigScript := preload("res://scripts/sim/world_gen_config.gd")
 
 const SCENE_CAMPFIRE := preload("res://assets/kenney/survival-kit/campfire-pit.glb")
 const SCENE_CAMPFIRE_STAND := preload("res://assets/kenney/survival-kit/campfire-stand.glb")
@@ -170,10 +171,32 @@ var _next_person_id: int = 1
 var lineage_records: Dictionary = {} # person_id: int -> Dictionary
 var lineage_order: Array[int] = []
 var lineage_version: int = 0
+var gen_config: WorldGenConfigScript = null
+var _suppress_era_recruits: bool = false
+
+
+func set_gen_config(cfg: WorldGenConfigScript) -> void:
+	gen_config = cfg
+
+
+func get_planet_radius() -> float:
+	if planet_terrain != null:
+		return planet_terrain.base_radius
+	return gen_config.get_planet_radius() if gen_config != null else PlanetTerrain.BASE_RADIUS
+
+
+func get_water_radius() -> float:
+	if planet_terrain != null:
+		return planet_terrain.water_radius
+	return gen_config.get_water_radius() if gen_config != null else PlanetTerrain.WATER_RADIUS
 
 
 func _ready() -> void:
+	if gen_config == null:
+		gen_config = WorldGenConfigScript.create_default()
+
 	planet_terrain = PlanetTerrain.new()
+	planet_terrain.configure(gen_config)
 	add_child(planet_terrain)
 
 	_props_root = Node3D.new()
@@ -186,14 +209,15 @@ func _ready() -> void:
 
 	lighting = VillageLighting.new()
 	lighting.name = "VillageLighting"
+	lighting.set_planet_radius(get_planet_radius())
 	add_child(lighting)
-	lighting.bind_fireflies(_vfx_root)
-	lighting.bind_ambient_motes(_vfx_root)
+	lighting.bind_fireflies(_vfx_root, get_planet_radius())
+	lighting.bind_ambient_motes(_vfx_root, get_planet_radius())
 
 	weather = WeatherSystem.new()
 	weather.name = "WeatherSystem"
 	add_child(weather)
-	weather.setup_weather(planet_terrain)
+	weather.setup_weather(planet_terrain, gen_config.wetness)
 
 	tech_tree.tech_unlocked.connect(_on_tech_unlocked)
 
@@ -329,13 +353,13 @@ func get_person_entity(pid: int) -> Node3D:
 func get_surface_point(dir: Vector3) -> Vector3:
 	if planet_terrain != null:
 		return planet_terrain.get_surface_point(dir)
-	return dir.normalized() * PlanetTerrain.BASE_RADIUS
+	return dir.normalized() * get_planet_radius()
 
 
 func get_surface_radius(dir: Vector3) -> float:
 	if planet_terrain != null:
 		return planet_terrain.get_surface_radius(dir)
-	return PlanetTerrain.BASE_RADIUS
+	return get_planet_radius()
 
 
 func get_surface_basis(dir: Vector3, yaw_rad: float = 0.0) -> Basis:
@@ -470,7 +494,7 @@ func _spawn_bedrolls_near(base_dir: Vector3, count: int) -> void:
 			return
 		var idx := bed_slots.size()
 		var off := (b.x * (0.95 if i == 0 else 1.25)) + (b.z * (-0.45 if i == 0 else 0.45))
-		var slot_dir := (n * PlanetTerrain.BASE_RADIUS + off).normalized()
+		var slot_dir := (n * get_planet_radius() + off).normalized()
 		var slot_root := Node3D.new()
 		slot_root.name = "BedSlot_%d" % idx
 		_props_root.add_child(slot_root)
@@ -740,7 +764,7 @@ func complete_building(site: BuildingEntity, actor_name: String = "") -> void:
 			apply_stylized_materials(tent_m)
 			_add_static_box_collider(site, Vector3(1.6, 1.5, 1.6), Vector3(0.0, 0.75, 0.0))
 			_spawn_bedrolls_near(site.plot_dir, 2)
-			if npcs.size() < MAX_POPULATION:
+			if not _suppress_era_recruits and npcs.size() < MAX_POPULATION:
 				villager_spawn_requested.emit(site.plot_dir, "Miner")
 		"stockpile":
 			stockpile_pos = site.global_position
@@ -776,7 +800,7 @@ func complete_building(site: BuildingEntity, actor_name: String = "") -> void:
 		"cottage":
 			_populate_cottage_visuals(site)
 			_spawn_bedrolls_near(site.plot_dir, 2)
-			if npcs.size() < MAX_POPULATION:
+			if not _suppress_era_recruits and npcs.size() < MAX_POPULATION:
 				villager_spawn_requested.emit(site.plot_dir, "Tinkerer")
 		"bakery":
 			_populate_bakery_visuals(site)
@@ -961,6 +985,7 @@ func _spawn_tree(dir: Vector3, species: String, stage: int, generation: int, bas
 
 
 func _build_ecological_forest_and_berries() -> void:
+	var target_trees: int = clampi(gen_config.starting_trees if gen_config != null else 16, 4, 40)
 	var forest_defs := [
 		{"dir": Vector3(-0.15, 0.91, -0.39), "species": "Oak", "stage": TreeEntity.Stage.MATURE, "scale": 2.85},
 		{"dir": Vector3(0.09, 0.90, -0.42), "species": "Pine", "stage": TreeEntity.Stage.ANCIENT, "scale": 3.05},
@@ -972,6 +997,8 @@ func _build_ecological_forest_and_berries() -> void:
 		{"dir": Vector3(0.38, 0.87, -0.28), "species": "Wildwood", "stage": TreeEntity.Stage.SEED, "scale": 2.70},
 	]
 	for fd in forest_defs:
+		if trees.size() >= target_trees:
+			break
 		_spawn_tree(fd["dir"], fd["species"], int(fd["stage"]), 1, float(fd["scale"]))
 
 	var bush_dirs := [
@@ -992,10 +1019,11 @@ func _build_ecological_forest_and_berries() -> void:
 
 	# Local forests & berry patches around the two distant clearings (no central tribe privilege)
 	var next_bush_id := bushes.size()
+	var pr := get_planet_radius()
 	for c_idx in [1, 2]:
 		var c_dir: Vector3 = PlanetTerrain.SPAWN_CLEARING_DIRS[c_idx].normalized()
 		var basis_c: Basis = get_surface_basis(c_dir)
-		var center_pt: Vector3 = c_dir * PlanetTerrain.BASE_RADIUS
+		var center_pt: Vector3 = c_dir * pr
 		var tree_offsets := [
 			{"off": basis_c.x * 4.4 - basis_c.z * 2.8, "sp": "Oak", "stg": TreeEntity.Stage.MATURE},
 			{"off": -basis_c.x * 4.2 - basis_c.z * 3.1, "sp": "Pine", "stg": TreeEntity.Stage.ANCIENT},
@@ -1003,6 +1031,8 @@ func _build_ecological_forest_and_berries() -> void:
 			{"off": -basis_c.x * 2.5 + basis_c.z * 4.7, "sp": "Oak", "stg": TreeEntity.Stage.SAPLING},
 		]
 		for td in tree_offsets:
+			if trees.size() >= target_trees:
+				break
 			var t_dir: Vector3 = (center_pt + (td["off"] as Vector3)).normalized()
 			if not is_water_at_dir(t_dir):
 				_spawn_tree(t_dir, str(td["sp"]), int(td["stg"]), 1, 2.80)
@@ -1025,6 +1055,46 @@ func _build_ecological_forest_and_berries() -> void:
 			bushes.append(b_ent)
 			next_bush_id += 1
 
+	# Scatter any additional requested trees across fertile/habitable cells across the globe
+	if trees.size() < target_trees and planet_terrain != null:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(abs(gen_config.world_seed if gen_config != null else 0)) + 101
+		var candidates: Array[Dictionary] = []
+		for c in planet_terrain.get_cells():
+			if bool(c["is_water"]) or bool(c["blocked"]):
+				continue
+			var d: Vector3 = c["dir"]
+			var near_center := false
+			for c_dir in PlanetTerrain.SPAWN_CLEARING_DIRS:
+				if (d * pr).distance_to(c_dir.normalized() * pr) < 4.2:
+					near_center = true
+					break
+			if not near_center:
+				candidates.append(c)
+		candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return float(a.get("moisture", 0.5)) > float(b.get("moisture", 0.5))
+		)
+		var species_pool := ["Oak", "Pine", "Wildwood"]
+		var attempts := 0
+		var pool_cap := maxi(1, mini(candidates.size(), int(candidates.size() * 0.65)))
+		while trees.size() < target_trees and attempts < candidates.size() * 2 and not candidates.is_empty():
+			attempts += 1
+			var pick_i := rng.randi_range(0, pool_cap - 1) if attempts < candidates.size() else (attempts % candidates.size())
+			var cd: Dictionary = candidates[pick_i]
+			var td_dir: Vector3 = cd["dir"]
+			var t_pt := td_dir * pr
+			var spaced := true
+			for existing in trees:
+				if is_instance_valid(existing) and existing.global_position.distance_to(t_pt) < 2.2:
+					spaced = false
+					break
+			if not spaced:
+				continue
+			var biome_i := int(cd.get("biome", PlanetTerrain.Biome.TEMPERATE_GRASS))
+			var sp_name: String = "Pine" if biome_i == PlanetTerrain.Biome.HIGHLAND_ALPINE else str(species_pool[trees.size() % species_pool.size()])
+			var stg := TreeEntity.Stage.ANCIENT if (trees.size() % 4 == 0) else (TreeEntity.Stage.MATURE if trees.size() % 3 != 0 else TreeEntity.Stage.SAPLING)
+			_spawn_tree(td_dir, sp_name, stg, 1, rng.randf_range(2.55, 3.05))
+
 
 func count_living_trees() -> int:
 	var n := 0
@@ -1045,7 +1115,7 @@ func _is_valid_seed_spot(world_pt: Vector3) -> bool:
 		return false
 	# Protect all 3 spawn clearings from wild tree encroachment
 	for c_dir in PlanetTerrain.SPAWN_CLEARING_DIRS:
-		if world_pt.distance_to(c_dir.normalized() * PlanetTerrain.BASE_RADIUS) < 4.5:
+		if world_pt.distance_to(c_dir.normalized() * get_planet_radius()) < 4.5:
 			return false
 	for t in trees:
 		if is_instance_valid(t) and t.global_position.distance_to(world_pt) < 2.0:
@@ -1363,7 +1433,7 @@ func _build_aquatic_fish_schools() -> void:
 			continue
 		var too_close := false
 		for pd in placed_dirs:
-			if (pd * PlanetTerrain.WATER_RADIUS).distance_to(d * PlanetTerrain.WATER_RADIUS) < 9.5:
+			if (pd * get_water_radius()).distance_to(d * get_water_radius()) < 9.5:
 				too_close = true
 				break
 		if too_close:
@@ -1372,7 +1442,7 @@ func _build_aquatic_fish_schools() -> void:
 		var fs := FishSchool.new()
 		fs.name = "FishSchool_%d" % _next_fish_id
 		_props_root.add_child(fs)
-		fs.position = d * (PlanetTerrain.WATER_RADIUS - 0.12)
+		fs.position = d * (get_water_radius() - 0.12)
 		fs.basis = get_surface_basis(d, float(_next_fish_id * 0.7))
 		fs.setup_school(_next_fish_id, fish_species[_next_fish_id % fish_species.size()], self)
 		_next_fish_id += 1
@@ -1382,6 +1452,9 @@ func _build_aquatic_fish_schools() -> void:
 
 
 func _build_wildlife_animals() -> void:
+	var target_animals: int = clampi(gen_config.starting_animals if gen_config != null else 8, 0, MAX_ANIMALS)
+	if target_animals <= 0:
+		return
 	var specs := [
 		{"name": "Buck", "sp": AnimalAgent.Species.DEER, "dir": Vector3(0.18, 0.88, 0.44)},
 		{"name": "Fawn", "sp": AnimalAgent.Species.DEER, "dir": Vector3(0.24, 0.87, 0.43)},
@@ -1393,6 +1466,8 @@ func _build_wildlife_animals() -> void:
 		{"name": "Moss", "sp": AnimalAgent.Species.DEER, "dir": Vector3(0.58, 0.24, 0.78)},
 	]
 	for sp in specs:
+		if animals.size() >= target_animals:
+			break
 		var raw_d: Vector3 = (sp["dir"] as Vector3).normalized()
 		if is_water_at_dir(raw_d):
 			for c in planet_terrain.get_cells():
@@ -1400,6 +1475,87 @@ func _build_wildlife_animals() -> void:
 					raw_d = c["dir"]
 					break
 		spawn_animal(str(sp["name"]), int(sp["sp"]), raw_d, false)
+
+	if animals.size() < target_animals and planet_terrain != null:
+		var extra_names := ["Bramble", "Fern", "Shadow", "Timber", "Pebble", "Sable", "Gale", "Briar"]
+		var extra_species := [AnimalAgent.Species.DEER, AnimalAgent.Species.RABBIT, AnimalAgent.Species.FOX, AnimalAgent.Species.WOLF]
+		var dry_cells: Array[Dictionary] = []
+		for c in planet_terrain.get_cells():
+			if not bool(c["is_water"]) and not bool(c["blocked"]):
+				dry_cells.append(c)
+		if not dry_cells.is_empty():
+			var rng := RandomNumberGenerator.new()
+			rng.seed = int(abs(gen_config.world_seed if gen_config != null else 0)) + 307
+			while animals.size() < target_animals:
+				var idx := animals.size() - specs.size()
+				var cell := dry_cells[rng.randi_range(0, dry_cells.size() - 1)]
+				spawn_animal(extra_names[idx % extra_names.size()], extra_species[idx % extra_species.size()], cell["dir"], false)
+
+
+func apply_start_era_setup(spawned_npcs: Array) -> void:
+	if gen_config == null or gen_config.start_era == WorldGenConfigScript.StartEra.DAWN:
+		return
+	var era: int = gen_config.start_era
+	var lead_npc: NpcAgent = spawned_npcs[0] as NpcAgent if (not spawned_npcs.is_empty() and spawned_npcs[0] is NpcAgent) else null
+	var lead_name: String = lead_npc.npc_name if lead_npc != null else "Founder"
+	_suppress_era_recruits = true
+
+	if era == WorldGenConfigScript.StartEra.EARLY_VILLAGE:
+		for raw_n in spawned_npcs:
+			if is_instance_valid(raw_n) and raw_n is NpcAgent:
+				var na := raw_n as NpcAgent
+				na.learn_tech("fire_making")
+				na.learn_tech("stone_tools")
+				na.learn_tech("silviculture")
+		if spawned_npcs.size() >= 1 and spawned_npcs[0] is NpcAgent:
+			(spawned_npcs[0] as NpcAgent).equip_weapon("stone_axe")
+		if spawned_npcs.size() >= 2 and spawned_npcs[1] is NpcAgent:
+			(spawned_npcs[1] as NpcAgent).equip_weapon("wood_club")
+			(spawned_npcs[0] as NpcAgent).modify_relationship(spawned_npcs[1], 45.0)
+			(spawned_npcs[1] as NpcAgent).modify_relationship(spawned_npcs[0], 45.0)
+		for bt in ["hearth", "stockpile", "tent_shelter"]:
+			var site := queue_building(bt, lead_name)
+			if site != null:
+				complete_building(site, lead_name)
+		wood_stock = 3
+		food_stock = 4
+		stone_stock = 1
+		campfire_fuel = 78.0
+	elif era == WorldGenConfigScript.StartEra.THRIVING_SETTLEMENT:
+		var thr_techs := ["fire_making", "stone_tools", "silviculture", "timber_framing", "agriculture", "fishing", "transport"]
+		for raw_n in spawned_npcs:
+			if is_instance_valid(raw_n) and raw_n is NpcAgent:
+				var na := raw_n as NpcAgent
+				for tid in thr_techs:
+					na.learn_tech(tid)
+				na.equip_weapon("stone_axe")
+		for i in range(0, spawned_npcs.size() - 1, 2):
+			var a: NpcAgent = spawned_npcs[i] as NpcAgent
+			var b: NpcAgent = spawned_npcs[i + 1] as NpcAgent
+			if a != null and b != null:
+				a.modify_relationship(b, 55.0)
+				b.modify_relationship(a, 55.0)
+		for bt in ["hearth", "stockpile", "cottage"]:
+			var site := queue_building(bt, lead_name)
+			if site != null:
+				complete_building(site, lead_name)
+		for f_dir in [Vector3(0.14, 0.98, 0.14).normalized(), Vector3(0.08, 0.98, -0.18).normalized()]:
+			if not is_water_at_dir(f_dir):
+				var fp := create_farm_plot(f_dir, lead_name)
+				if fp != null:
+					fp.sow(lead_name, self)
+					fp.state = FarmPlotEntity.PlotState.SPROUTING
+					fp.growth_progress = 0.55
+					fp._sync_visuals()
+		craft_vehicle(VehicleEntity.VehicleKind.HAND_CART, lead_npc, Vector3(0.08, 0.99, 0.08).normalized())
+		if not fish_schools.is_empty() and is_instance_valid(fish_schools[0]):
+			craft_vehicle(VehicleEntity.VehicleKind.WOOD_RAFT, lead_npc, fish_schools[0].global_position.normalized())
+		wood_stock = 5
+		food_stock = 6
+		stone_stock = 2
+		campfire_fuel = 85.0
+	_suppress_era_recruits = false
+	colony_stats_changed.emit()
 
 
 func spawn_animal(p_name: String, p_species: int, dir: Vector3, young: bool = false) -> AnimalAgent:
@@ -1492,7 +1648,7 @@ func craft_vehicle(v_kind: int, builder_npc: Node, spawn_dir: Vector3) -> Vehicl
 	_props_root.add_child(veh)
 	var d := spawn_dir.normalized()
 	if v_kind == VehicleEntity.VehicleKind.WOOD_RAFT and is_water_at_dir(d):
-		veh.position = d * (PlanetTerrain.WATER_RADIUS + 0.08)
+		veh.position = d * (get_water_radius() + 0.08)
 		veh.basis = get_surface_basis(d)
 	else:
 		_place_on_planet(veh, d, float(_next_vehicle_id * 35))
@@ -1528,7 +1684,7 @@ func _build_geological_mines() -> void:
 	for c_idx in [1, 2]:
 		var c_dir: Vector3 = PlanetTerrain.SPAWN_CLEARING_DIRS[c_idx].normalized()
 		var basis_c: Basis = get_surface_basis(c_dir)
-		var center_pt: Vector3 = c_dir * PlanetTerrain.BASE_RADIUS
+		var center_pt: Vector3 = c_dir * get_planet_radius()
 		var local_stones := [
 			{"off": -basis_c.x * 4.8 - basis_c.z * 0.6, "name": "Plateau Granite %d" % c_idx},
 			{"off": basis_c.x * 4.9 + basis_c.z * 0.5, "name": "Highland Limestone %d" % c_idx},
@@ -1566,12 +1722,13 @@ func _build_far_planet_scenery() -> void:
 				placed += 1
 			continue
 		if tile == PlanetTerrain.Tile.GRASS_TOP:
-			var sp := "Pine"
-			if biome == PlanetTerrain.Biome.LUSH_WETLAND or biome == PlanetTerrain.Biome.TEMPERATE_GRASS:
-				sp = "Pine" if (placed % 3 == 0) else ("Oak" if placed % 2 == 0 else "Wildwood")
-			var stg := TreeEntity.Stage.ANCIENT if (placed % 4 == 0) else TreeEntity.Stage.MATURE
-			_spawn_tree(d, sp, stg, 1, 2.6 + float(placed % 3) * 0.30)
-			placed += 1
+			if placed % 3 == 0:
+				var r_grass: Node3D = SCENE_ROCK_SA.instantiate()
+				_props_root.add_child(r_grass)
+				_place_on_planet(r_grass, d, float((i * 71) % 360))
+				r_grass.scale = r_grass.scale * 1.4
+				apply_stylized_materials(r_grass, Color(0.54, 0.56, 0.52))
+				placed += 1
 		elif tile == PlanetTerrain.Tile.ROCK_MOSS or tile == PlanetTerrain.Tile.STONE:
 			var r: Node3D = (SCENE_ROCK_L if placed % 2 == 0 else SCENE_ROCK_SA).instantiate()
 			_props_root.add_child(r)
@@ -1674,7 +1831,7 @@ func _build_orbiting_clouds() -> void:
 	puff_mesh.radial_segments = 12
 	puff_mesh.rings = 8
 
-	var cloud_alt: float = PlanetTerrain.BASE_RADIUS + 4.8
+	var cloud_alt: float = get_planet_radius() + 4.8
 	for i in 12:
 		var ang := float(i) * TAU / 12.0
 		var lat := sin(float(i) * 1.7) * 0.45

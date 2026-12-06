@@ -125,7 +125,8 @@ func sync_to_driver(world: Node) -> void:
 	var d_pos: Vector3 = driver.global_position
 	var d_dir := d_pos.normalized()
 	if kind == VehicleKind.WOOD_RAFT and world != null and world.is_water_at_dir(d_dir):
-		global_position = d_dir * (PlanetTerrain.WATER_RADIUS + 0.08)
+		var wr: float = world.get_water_radius() if world.has_method("get_water_radius") else PlanetTerrain.WATER_RADIUS
+		global_position = d_dir * (wr + 0.08)
 	else:
 		global_position = d_pos
 	global_basis = driver.global_basis
