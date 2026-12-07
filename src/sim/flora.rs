@@ -58,9 +58,50 @@ pub fn spawn_initial_flora(
     next_id: &mut u64,
 ) -> Vec<FloraEntity> {
     let mut out = Vec::new();
-    let count = ((44.0 * cfg.start_trees_density).round() as usize).clamp(10, 96);
-    // Golden-angle Fibonacci distribution filtered onto dry Terra land
+    let count = ((260.0 * cfg.start_trees_density).round() as usize).clamp(40, 400);
+    let tree_line = vol.radius_voxels * vol.voxel_size + (vol.max_relief * vol.voxel_size) * 0.68;
+
+    // 1. Scenic starting woodland grove around the pioneer sunlit landing meadow
+    let grove_center = Vec3::new(0.58, 0.42, 0.35).normalize();
+    let ref_v = if grove_center.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    let gt1 = grove_center.cross(ref_v).normalize();
+    let gt2 = grove_center.cross(gt1).normalize();
     let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    for i in 0..16 {
+        let ang = golden * (i as f32) + 0.4;
+        let rad = 0.048 + ((i % 4) as f32) * 0.025;
+        let raw_dir = (grove_center + (gt1 * ang.cos() + gt2 * ang.sin()) * rad).normalize();
+        if vol.is_submerged_at_dir(raw_dir) {
+            continue;
+        }
+        let gr = vol.ground_radius_at_dir(raw_dir);
+        if gr > tree_line {
+            continue;
+        }
+        let id = *next_id;
+        *next_id += 1;
+        let kind = match i % 5 {
+            0 => FloraKind::BerryBush,
+            1 | 2 => FloraKind::PineTree,
+            _ => FloraKind::OakTree,
+        };
+        out.push(FloraEntity {
+            id,
+            body_id,
+            kind,
+            local_pos: raw_dir * gr,
+            normal: raw_dir,
+            stage: FloraStage::Mature,
+            health: FloraHealth::Thriving,
+            hydration: cfg.wetness.clamp(0.40, 0.95),
+            age: 22.0,
+            growth: 0.85,
+            berry_food: if kind == FloraKind::BerryBush { 1.0 } else { 0.0 },
+            sway_phase: (id as f32 * 0.7).rem_euclid(TAU),
+        });
+    }
+
+    // 2. Global Golden-angle Fibonacci distribution filtered onto dry land below alpine snowline
     for i in 0..(count * 3) {
         if out.len() >= count {
             break;
@@ -73,6 +114,9 @@ pub fn spawn_initial_flora(
             continue;
         }
         let gr = vol.ground_radius_at_dir(raw_dir);
+        if gr > tree_line {
+            continue;
+        }
         let id = *next_id;
         *next_id += 1;
         let kind = match i % 5 {

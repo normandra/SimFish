@@ -113,7 +113,7 @@ impl ParticleSystem {
                 if b.kind == BodyKind::Star {
                     continue;
                 }
-                let r = b.base_radius_m + 3.1;
+                let r = b.base_radius_m + (b.base_radius_m * 0.17).max(4.0);
                 let phase = ((system.sim_time * 3.7 + idx as f64 * 1.9).sin() as f32) * 0.22;
                 let n = st.dir;
                 let ref_v = if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };

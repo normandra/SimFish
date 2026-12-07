@@ -176,7 +176,7 @@ impl SolarSystem {
         self.sim_accum = 0.0;
 
         let p_scale = self.config.planet_scale.clamp(0.75, 1.35);
-        let sun_mass = 65_000.0_f64;
+        let sun_mass = 1_600_000.0_f64;
 
         // 0: Helios (Central Star)
         self.bodies.push(CelestialBody {
@@ -195,7 +195,7 @@ impl SolarSystem {
             spin_axis: DVec3::Y,
             spin_rate: 0.04,
             mass: sun_mass,
-            base_radius_m: 24.0,
+            base_radius_m: 110.0,
             atmosphere_color: [1.0, 0.62, 0.18, 0.92],
             voxel_volume: None,
             trail: VecDeque::new(),
@@ -203,18 +203,18 @@ impl SolarSystem {
         });
 
         // 1: Dune (Inner Arid Canyon World)
-        let dune_r = 120.0_f64;
+        let dune_r = 520.0_f64;
         let dune_ang = 0.56_f64;
         let dune_nrm = DVec3::new(0.02, 1.0, -0.01).normalize();
         let dune_off = DVec3::new(dune_ang.cos(), 0.02, dune_ang.sin()).normalize() * dune_r;
         let dune_tan = dune_off.cross(dune_nrm).normalize();
         let dune_speed = (GRAVITY_G * sun_mass / dune_r).sqrt();
         let dune_vel = dune_tan * dune_speed;
-        let dune_rad = 14.0 * p_scale;
+        let dune_rad = 56.0 * p_scale;
         let dune_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Desert,
             dune_rad,
-            0.24,
+            0.32,
             &self.config,
             101,
         );
@@ -232,8 +232,8 @@ impl SolarSystem {
             rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
             spin_axis: DVec3::new(0.08, 1.0, 0.03).normalize(),
-            spin_rate: 0.028,
-            mass: 2_800.0,
+            spin_rate: 0.012,
+            mass: 45_000.0,
             base_radius_m: dune_rad,
             atmosphere_color: [0.96, 0.54, 0.28, 0.52],
             voxel_volume: Some(dune_vol),
@@ -241,17 +241,17 @@ impl SolarSystem {
             trail_accum: 0.0,
         });
 
-        // 2: Terra Minor (Main Habitable Voxel Homeworld)
-        let terra_r = 215.0_f64;
-        let terra_mass = 6_400.0_f64;
+        // 2: Terra Minor (Main Habitable 180m Voxel Homeworld — ~212 colonists across diameter!)
+        let terra_r = 920.0_f64;
+        let terra_mass = 130_000.0_f64;
         let terra_off = DVec3::new(terra_r, 0.0, 0.0);
         let terra_speed = (GRAVITY_G * sun_mass / terra_r).sqrt();
         let terra_vel = DVec3::new(0.0, 0.0, terra_speed);
-        let terra_rad = 20.0 * p_scale;
+        let terra_rad = 90.0 * p_scale;
         let terra_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Temperate,
             terra_rad,
-            0.20,
+            0.28,
             &self.config,
             202,
         );
@@ -269,7 +269,7 @@ impl SolarSystem {
             rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
             spin_axis: DVec3::new(0.05, 1.0, -0.04).normalize(),
-            spin_rate: 0.016,
+            spin_rate: 0.006,
             mass: terra_mass,
             base_radius_m: terra_rad,
             atmosphere_color: [0.36, 0.72, 0.98, 0.64],
@@ -279,9 +279,9 @@ impl SolarSystem {
         });
 
         // 3: Ember (Volcanic Moon orbiting Terra Minor)
-        let ember_r = 42.0_f64;
+        let ember_r = 195.0_f64;
         let ember_ang = 1.05_f64;
-        let ember_mass = 1_100.0_f64;
+        let ember_mass = 12_000.0_f64;
         let ember_nrm = DVec3::new(-0.08, 1.0, 0.05).normalize();
         let ember_off = DVec3::new(ember_ang.cos(), 0.08, ember_ang.sin()).normalize() * ember_r;
         let ember_tan = ember_off.cross(ember_nrm).normalize();
@@ -289,11 +289,11 @@ impl SolarSystem {
         let ember_rel_vel = ember_tan * ember_rel_speed;
         let ember_pos = terra_off + ember_off;
         let ember_vel = terra_vel + ember_rel_vel;
-        let ember_rad = 8.5 * p_scale;
+        let ember_rad = 30.0 * p_scale;
         let ember_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Volcanic,
             ember_rad,
-            0.22,
+            0.28,
             &self.config,
             303,
         );
@@ -311,7 +311,7 @@ impl SolarSystem {
             rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
             spin_axis: DVec3::new(-0.10, 1.0, 0.06).normalize(),
-            spin_rate: 0.036,
+            spin_rate: 0.015,
             mass: ember_mass,
             base_radius_m: ember_rad,
             atmosphere_color: [0.98, 0.34, 0.12, 0.56],
@@ -321,18 +321,18 @@ impl SolarSystem {
         });
 
         // 4: Rime (Outer Glacial World)
-        let rime_r = 330.0_f64;
+        let rime_r = 1450.0_f64;
         let rime_ang = -0.44_f64;
         let rime_nrm = DVec3::new(-0.02, 1.0, 0.03).normalize();
         let rime_off = DVec3::new(rime_ang.cos(), -0.02, rime_ang.sin()).normalize() * rime_r;
         let rime_tan = rime_off.cross(rime_nrm).normalize();
         let rime_speed = (GRAVITY_G * sun_mass / rime_r).sqrt();
         let rime_vel = rime_tan * rime_speed;
-        let rime_rad = 16.0 * p_scale;
+        let rime_rad = 68.0 * p_scale;
         let rime_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Glacial,
             rime_rad,
-            0.24,
+            0.32,
             &self.config,
             404,
         );
@@ -350,8 +350,8 @@ impl SolarSystem {
             rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
             spin_axis: DVec3::new(0.02, 1.0, 0.09).normalize(),
-            spin_rate: 0.014,
-            mass: 3_600.0,
+            spin_rate: 0.008,
+            mass: 65_000.0,
             base_radius_m: rime_rad,
             atmosphere_color: [0.58, 0.80, 1.0, 0.58],
             voxel_volume: Some(rime_vol),
@@ -409,7 +409,7 @@ impl SolarSystem {
                     epitaph: String::new(),
                     progress: 1.0,
                 });
-                let sid_dir = (base_dir + Vec3::new(0.14, 0.06, -0.10)).normalize();
+                let sid_dir = (base_dir + Vec3::new(0.036, 0.014, -0.028)).normalize();
                 let sh_dir = terra_vol.find_dry_land_dir(sid_dir);
                 let sh_r = terra_vol.ground_radius_at_dir(sh_dir);
                 let sh_id = self.next_entity_id;

@@ -275,7 +275,7 @@ impl SimAppState {
             let fb_tap = [tap_logical[0] * ppp, tap_logical[1] * ppp];
             let (orig, dir) = self.camera.screen_ray(fb_tap, vp);
             if self.ui_state.dig_mode {
-                if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
+                if let Some(hit) = self.system.raycast_planets(orig, dir, 420.0) {
                     match self.ui_state.touch_dig_action {
                         TouchDigAction::Break => {
                             if let Ok((blk, _)) = self.system.dig_voxel(
@@ -303,7 +303,7 @@ impl SimAppState {
                     }
                 }
             } else {
-                self.ui_state.selected_entity = self.system.pick_entity(orig, dir, 160.0);
+                self.ui_state.selected_entity = self.system.pick_entity(orig, dir, 420.0);
                 if self.ui_state.selected_entity.is_none() {
                     self.camera.follow_colonist_id = None;
                 }
@@ -433,7 +433,7 @@ impl SimAppState {
         let over_ui = self.egui_ctx.is_pointer_over_area();
         if self.ui_state.dig_mode && !over_ui && !recent_touch {
             let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
-            self.hovered_hit = self.system.raycast_planets(orig, dir, 140.0);
+            self.hovered_hit = self.system.raycast_planets(orig, dir, 420.0);
         } else {
             self.hovered_hit = None;
         }
@@ -583,7 +583,7 @@ impl SimAppState {
                                 let vp = [sz[0] as f32, sz[1] as f32];
                                 let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
                                 self.ui_state.selected_entity =
-                                    self.system.pick_entity(orig, dir, 160.0);
+                                    self.system.pick_entity(orig, dir, 420.0);
                                 if self.ui_state.selected_entity.is_none() {
                                     self.camera.follow_colonist_id = None;
                                 }
@@ -593,7 +593,7 @@ impl SimAppState {
                             let sz = self.renderer.size;
                             let vp = [sz[0] as f32, sz[1] as f32];
                             let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
-                            if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
+                            if let Some(hit) = self.system.raycast_planets(orig, dir, 420.0) {
                                 match self.ui_state.touch_dig_action {
                                     TouchDigAction::Break => {
                                         if let Ok((blk, _)) = self.system.dig_voxel(

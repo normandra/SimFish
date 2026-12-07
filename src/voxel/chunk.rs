@@ -2,6 +2,8 @@ use crate::voxel::block::BlockId;
 
 pub const CHUNK_SIZE: usize = 16;
 pub const CHUNK_VOLUME: usize = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
+pub const MACRO_CHUNK_SPAN: i32 = 4;
+pub const MACRO_STRIDE: i32 = 8;
 
 #[derive(Clone)]
 pub struct VoxelChunk {

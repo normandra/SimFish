@@ -83,14 +83,24 @@ pub fn spawn_initial_wildlife_and_fish(
     let mut fish = Vec::new();
     let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
 
-    // 1. Terra Minor (body 2) multi-species wildlife
+    // 1. Terra Minor (body 2) multi-species wildlife (localized meadows + global distribution)
     if let Some(Some(terra)) = vols.get(2) {
         let count = cfg.start_animals.clamp(0, 42);
+        let meadow = Vec3::new(0.58, 0.42, 0.35).normalize();
+        let ref_v = if meadow.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let mt1 = meadow.cross(ref_v).normalize();
+        let mt2 = meadow.cross(mt1).normalize();
         for i in 0..count {
-            let y = 0.8 - ((i as f32 + 0.5) / count.max(1) as f32) * 1.6;
-            let r_xy = (1.0 - y * y).max(0.0).sqrt();
-            let th = golden * (i as f32 + 5.0) + (cfg.seed as f32) * 0.17;
-            let cand = Vec3::new(th.cos() * r_xy, y, th.sin() * r_xy).normalize();
+            let cand = if i < count / 3 {
+                let th = golden * (i as f32) + 0.9;
+                let r = 0.07 + (i as f32) * 0.018;
+                (meadow + (mt1 * th.cos() + mt2 * th.sin()) * r).normalize()
+            } else {
+                let y = 0.8 - ((i as f32 + 0.5) / count.max(1) as f32) * 1.6;
+                let r_xy = (1.0 - y * y).max(0.0).sqrt();
+                let th = golden * (i as f32 + 5.0) + (cfg.seed as f32) * 0.17;
+                Vec3::new(th.cos() * r_xy, y, th.sin() * r_xy).normalize()
+            };
             let dry = terra.find_dry_land_dir(cand);
             let gr = terra.ground_radius_at_dir(dry);
             let sp = match i % 7 {

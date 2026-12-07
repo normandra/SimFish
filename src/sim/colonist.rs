@@ -156,8 +156,13 @@ impl Colonist {
         let seed_mix = cfg.seed.wrapping_add((idx as u64 + 1).wrapping_mul(0x517cc1b727220a95));
         let ang = ((seed_mix & 0xFFFF) as f32 / 65535.0) * std::f32::consts::TAU;
         let lat = ((((seed_mix >> 16) & 0xFFFF) as f32 / 65535.0) - 0.35) * 0.75;
-        // Cluster around the sunlit front hemisphere of Terra Minor so colonists are immediately visible!
-        let base_dir = Vec3::new(0.55 + ang.cos() * 0.35, 0.42 + lat * 0.35, 0.35 + ang.sin() * 0.35).normalize();
+        // Cluster around a cozy meadow in the sunlit hemisphere of Terra Minor
+        let anchor = Vec3::new(0.58, 0.42, 0.35).normalize();
+        let ref_v = if anchor.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let t1 = anchor.cross(ref_v).normalize();
+        let t2 = anchor.cross(t1).normalize();
+        let radial = 0.025 + ((idx % 5) as f32) * 0.012;
+        let base_dir = (anchor + (t1 * ang.cos() + t2 * (ang.sin() + lat * 0.25)) * radial).normalize();
         let land_dir = vol.find_dry_land_dir(base_dir);
         let surf_r = vol.ground_radius_at_dir(land_dir);
         let local_pos = land_dir * (surf_r + 0.04);
@@ -243,7 +248,7 @@ impl Colonist {
 
 // ---------- Spherical Surface A* Pathfinding ----------
 
-const CUBE_GRID_N: i32 = 14;
+const CUBE_GRID_N: i32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct SphereCell {
@@ -365,7 +370,7 @@ pub fn spherical_surface_path(
     let mut exp = 0;
 
     while let Some(cur) = open.pop() {
-        if cur.cell == goal_cell || exp >= 140 {
+        if cur.cell == goal_cell || exp >= 220 {
             best_cell = cur.cell;
             break;
         }
@@ -648,7 +653,8 @@ pub fn step_colonists(
                     (p.local_pos, None)
                 }),
                 GoapAction::BuildCampfire | GoapAction::BuildShelter => {
-                    let offset_dir = (lp.normalize() + colonists[i].facing * 0.22).normalize();
+                    let ang_step = (4.4 / (vol.radius_voxels * vol.voxel_size).max(15.0)).clamp(0.03, 0.22);
+                    let offset_dir = (lp.normalize() + colonists[i].facing * ang_step).normalize();
                     let land = vol.find_dry_land_dir(offset_dir);
                     Some((land * (vol.ground_radius_at_dir(land) + 0.04), None))
                 }
@@ -660,7 +666,8 @@ pub fn step_colonists(
                     let ref_v = if up.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
                     let t1 = up.cross(ref_v).normalize();
                     let t2 = up.cross(t1).normalize();
-                    let cand_dir = (up + (t1 * seed.cos() + t2 * seed.sin()) * 0.42).normalize();
+                    let wander_ang = (10.5 / (vol.radius_voxels * vol.voxel_size).max(15.0)).clamp(0.07, 0.42);
+                    let cand_dir = (up + (t1 * seed.cos() + t2 * seed.sin()) * wander_ang).normalize();
                     let dry = vol.find_dry_land_dir(cand_dir);
                     Some((dry * (vol.ground_radius_at_dir(dry) + 0.04), None))
                 }

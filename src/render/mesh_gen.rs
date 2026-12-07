@@ -5,6 +5,7 @@ use crate::render::voxel_art::{
     append_voxel_colonist, append_voxel_flora, append_voxel_structure, append_voxel_vehicle,
     append_voxel_wildlife,
 };
+use crate::sim::flora::{FloraHealth, FloraKind, FloraStage};
 use crate::sim::solar_system::{PickedEntity, SolarSystem};
 use crate::sim::weather::StormKind;
 use crate::voxel::mesher::VoxelVertex;
@@ -186,56 +187,117 @@ pub fn sphere_tangent_basis(up: Vec3, facing_hint: Vec3) -> Mat3 {
     Mat3::from_cols(right, u, fwd)
 }
 
-/// Batches all articulated colonists, flora, structures, wildlife, vehicles, storms & fish
+/// Batches all distance-culled/LOD colonists, flora, structures, wildlife, vehicles, storms & fish
 /// on a given planet (`body_id`) into a single planet-local VoxelVertex mesh.
 pub fn build_body_entities_mesh(
     system: &SolarSystem,
     body_id: usize,
     selected: Option<&PickedEntity>,
+    cam_local_pos: Vec3,
 ) -> (Vec<VoxelVertex>, Vec<u32>) {
     let mut verts = Vec::with_capacity(4096);
     let mut indices = Vec::with_capacity(6144);
     let t = (system.sim_time as f32).rem_euclid(std::f32::consts::TAU);
 
-    // 1. Structures on this planet (100% procedural Kenney-style voxel buildings)
+    // 1. Structures on this planet (render within 180m or when selected)
     for s in &system.structures {
         if s.body_id != body_id {
+            continue;
+        }
+        let is_sel = matches!(selected, Some(PickedEntity::Structure(id)) if *id == s.id);
+        if !is_sel && s.local_pos.distance_squared(cam_local_pos) > 180.0 * 180.0 {
             continue;
         }
         let rot_y = ((s.id as f32) * 1.37).rem_euclid(std::f32::consts::TAU);
         let basis = sphere_tangent_basis(s.normal, Vec3::X)
             * Mat3::from_quat(Quat::from_rotation_y(rot_y));
-        let is_sel = matches!(selected, Some(PickedEntity::Structure(id)) if *id == s.id);
         append_voxel_structure(&mut verts, &mut indices, s, basis, t, is_sel);
     }
 
-    // 2. Colonists on this planet (100% procedural Kenney-style micro-voxel characters)
+    // 2. Colonists on this planet (render within 165m or when selected)
     for c in &system.colonists {
         if !c.alive || c.body_id != body_id {
             continue;
         }
-        let basis = sphere_tangent_basis(c.local_up(), c.facing);
         let is_sel = matches!(selected, Some(PickedEntity::Colonist(id)) if *id == c.id);
+        if !is_sel && c.local_pos.distance_squared(cam_local_pos) > 165.0 * 165.0 {
+            continue;
+        }
+        let basis = sphere_tangent_basis(c.local_up(), c.facing);
         append_voxel_colonist(&mut verts, &mut indices, c, basis, is_sel);
     }
 
-    // 3. Living Flora entities (Procedural Oak, Pine & Berry Bushes scaled cleanly to planet)
+    // 3. Living Flora entities (Full procedural micro-voxels <= 85m, crisp 3-box tree LOD 85m..260m)
     for fl in &system.flora {
         if fl.body_id != body_id {
+            continue;
+        }
+        let d2 = fl.local_pos.distance_squared(cam_local_pos);
+        if d2 > 260.0 * 260.0 {
             continue;
         }
         let sway_ang = fl.sway_phase.sin() * 0.036;
         let rot_y = ((fl.id as f32) * 1.618).rem_euclid(std::f32::consts::TAU);
         let basis = sphere_tangent_basis(fl.normal, Vec3::X)
             * Mat3::from_quat(Quat::from_rotation_y(rot_y) * Quat::from_rotation_z(sway_ang));
-        append_voxel_flora(&mut verts, &mut indices, fl, basis);
+        if d2 <= 85.0 * 85.0 {
+            append_voxel_flora(&mut verts, &mut indices, fl, basis);
+        } else if fl.stage != FloraStage::Seed && fl.stage != FloraStage::Stump {
+            let s = match fl.stage {
+                FloraStage::Sapling => 0.55,
+                FloraStage::Ancient => 1.24,
+                _ => 1.0,
+            };
+            let leaf_col = match fl.health {
+                FloraHealth::Thriving => match fl.kind {
+                    FloraKind::PineTree => [0.16, 0.48, 0.26],
+                    FloraKind::OakTree => [0.26, 0.64, 0.26],
+                    FloraKind::BerryBush => [0.24, 0.58, 0.30],
+                },
+                FloraHealth::Parched => [0.74, 0.62, 0.24],
+                FloraHealth::Withered => [0.56, 0.38, 0.20],
+                FloraHealth::DeadSnag => [0.40, 0.36, 0.32],
+            };
+            if fl.kind == FloraKind::BerryBush {
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    fl.local_pos + basis.y_axis * (0.28 * s),
+                    basis,
+                    Vec3::splat(0.28 * s),
+                    leaf_col,
+                    0.0,
+                );
+            } else {
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    fl.local_pos + basis.y_axis * (0.75 * s),
+                    basis,
+                    Vec3::new(0.14 * s, 0.75 * s, 0.14 * s),
+                    [0.44, 0.28, 0.16],
+                    0.0,
+                );
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    fl.local_pos + basis.y_axis * (1.85 * s),
+                    basis,
+                    Vec3::new(0.66 * s, 0.62 * s, 0.66 * s),
+                    leaf_col,
+                    0.0,
+                );
+            }
+        }
     }
 
-    // 4. Drifting storm cloud clusters in upper atmosphere (floating well above ~4m mountain peaks & canopies)
-    let body_alt = system
+    // 4. Drifting storm cloud clusters floating well above alpine peaks
+    let body_r = system
         .bodies
         .get(body_id)
-        .map_or(24.0, |b| b.base_radius_m + 5.2);
+        .map_or(90.0, |b| b.base_radius_m);
+    let body_alt = body_r + (body_r * 0.18).max(5.5);
+    let c_scale = (body_r / 25.0).clamp(1.0, 3.6);
     for st in &system.weather.storms {
         if st.body_id != body_id {
             continue;
@@ -248,28 +310,31 @@ pub fn build_body_entities_mesh(
             StormKind::AshSquall => [0.46, 0.40, 0.42],
         };
         for &(ox, oz, w, h, l) in &[
-            (0.0_f32, 0.0_f32, 1.4_f32, 0.28_f32, 1.15_f32),
-            (1.15, 0.50, 0.95, 0.22, 0.85),
-            (-1.05, -0.45, 1.05, 0.24, 0.90),
-            (0.25, -0.30, 0.85, 0.20, 0.75),
+            (0.0_f32, 0.0_f32, 1.6_f32, 0.30_f32, 1.30_f32),
+            (1.25, 0.55, 1.05, 0.24, 0.95),
+            (-1.15, -0.45, 1.15, 0.26, 1.00),
+            (0.25, -0.30, 0.95, 0.22, 0.85),
         ] {
-            let p = (st.dir + basis.x_axis * (ox * 0.08) + basis.z_axis * (oz * 0.08)).normalize()
-                * (body_alt + h);
+            let p = (st.dir + basis.x_axis * (ox * 0.05) + basis.z_axis * (oz * 0.05)).normalize()
+                * (body_alt + h * c_scale);
             append_oriented_box(
                 &mut verts,
                 &mut indices,
                 p,
                 basis,
-                Vec3::new(w, h, l),
+                Vec3::new(w, h, l) * c_scale,
                 cloud_col,
                 0.08,
             );
         }
     }
 
-    // 5. Wildlife fauna (Deer, Rabbit, Fox, Wolf, IceHare, DuneBeetle)
+    // 5. Wildlife fauna (render within 120m of camera)
     for w in &system.wildlife {
         if !w.alive || w.body_id != body_id {
+            continue;
+        }
+        if w.local_pos.distance_squared(cam_local_pos) > 120.0 * 120.0 {
             continue;
         }
         let up = w.local_pos.normalize_or_zero();
@@ -283,13 +348,16 @@ pub fn build_body_entities_mesh(
         .get(body_id)
         .and_then(|b| b.voxel_volume.as_ref())
         .and_then(|v| v.water_radius_m)
-        .unwrap_or(19.5);
+        .unwrap_or(body_r - 1.0);
     for fs in &system.fish_schools {
         if fs.body_id != body_id || fs.biomass < 0.1 {
             continue;
         }
-        let basis = sphere_tangent_basis(fs.local_dir, fs.swim_axis);
         let center = fs.local_dir * (water_r - 0.12);
+        if center.distance_squared(cam_local_pos) > 120.0 * 120.0 {
+            continue;
+        }
+        let basis = sphere_tangent_basis(fs.local_dir, fs.swim_axis);
         for k in 0..fs.fish_count.min(5) {
             let phase = fs.swim_phase + (k as f32) * 1.25;
             let off = basis.x_axis * (phase.sin() * 0.28) + basis.z_axis * (phase.cos() * 0.32);
@@ -318,6 +386,9 @@ pub fn build_body_entities_mesh(
     // 7. Crafted Vehicles (HandCart & OutriggerRaft with sail)
     for v in &system.vehicles {
         if v.body_id != body_id {
+            continue;
+        }
+        if v.local_pos.distance_squared(cam_local_pos) > 160.0 * 160.0 {
             continue;
         }
         let up = v.local_pos.normalize_or_zero();

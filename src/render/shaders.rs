@@ -161,7 +161,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.color_ao = in.color_ao;
     out.uv_emissive = in.uv_emissive;
     // Slight normal offset reduces shadow acne without peter-panning
-    out.shadow_pos = shadow_u.light_vp_rel * vec4<f32>(rp + out.world_nrm * 0.14, 1.0);
+    out.shadow_pos = shadow_u.light_vp_rel * vec4<f32>(rp + out.world_nrm * 0.08, 1.0);
     return out;
 }
 
@@ -240,7 +240,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Subtle volumetric atmospheric aerial perspective rim (kept light so zoomed-out macro-voxel planets stay crisp)
     let view_dir = normalize(-in.rel_pos);
-    let dist_fog = smoothstep(75.0, 420.0, length(in.rel_pos)) * 0.08;
+    let dist_fog = smoothstep(140.0, 1200.0, length(in.rel_pos)) * 0.08;
     let rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0);
     lit = mix(lit, model.atmo_tint.rgb, (rim * model.atmo_tint.w * 0.40 + dist_fog) * clamp(ndl + 0.35, 0.08, 1.0));
 

@@ -56,7 +56,7 @@ impl CameraController {
             orient: orbit_rot,
             focus_body: 2, // Start orbiting Terra Minor
             follow_colonist_id: None,
-            orbit_distance: 46.0,
+            orbit_distance: 215.0,
             orbit_rot,
             gravity_enabled: false,
             match_velocity_enabled: false,
@@ -74,8 +74,8 @@ impl CameraController {
             self.follow_colonist_id = None;
             let base_r = b.surface_outer_radius();
             self.orbit_distance = match b.id {
-                0 => 145.0,
-                _ => (base_r * 2.15).clamp(20.0, 75.0),
+                0 => 520.0,
+                _ => (base_r * 2.35).clamp(42.0, 260.0),
             };
             self.mode = CameraMode::PlanetOrbit;
             self.match_velocity_enabled = false;
@@ -119,7 +119,7 @@ impl CameraController {
                 self.focus_body = nearest;
                 if let Some(b) = system.bodies.get(nearest) {
                     self.orbit_distance =
-                        (self.pos.distance(b.pos)).clamp(b.surface_outer_radius() * 1.25, 420.0);
+                        (self.pos.distance(b.pos)).clamp(b.surface_outer_radius() * 1.15, 2200.0);
                     self.orbit_rot = self.orient;
                 }
                 self.mode = CameraMode::PlanetOrbit;
@@ -131,7 +131,7 @@ impl CameraController {
         let idx = if self.focus_body < system.bodies.len() {
             let d_focus = system.bodies[self.focus_body].pos.distance(self.pos);
             let near = system.dominant_body_index(self.pos);
-            if d_focus < 95.0 { self.focus_body } else { near }
+            if d_focus < 360.0 { self.focus_body } else { near }
         } else {
             system.dominant_body_index(self.pos)
         };
@@ -211,7 +211,7 @@ impl CameraController {
                             .get(self.focus_body)
                             .map_or(18.0, |b| b.surface_outer_radius() + 3.5)
                     };
-                    self.orbit_distance = (self.orbit_distance * factor).clamp(min_z, 820.0);
+                    self.orbit_distance = (self.orbit_distance * factor).clamp(min_z, 3600.0);
                 }
 
                 self.sync_orbit_pose(system);
@@ -247,7 +247,8 @@ impl CameraController {
                 let up = self.orient * DVec3::Y;
                 let thrust_dir = fwd * input.forward + right * input.right + up * input.up;
 
-                let base_accel = if input.boost { 135.0 } else { 36.0 };
+                let alt_scale = (self.nearest_altitude_m / 25.0).clamp(0.55, 6.0);
+                let base_accel = (if input.boost { 125.0 } else { 34.0 }) * alt_scale;
                 let has_thrust = thrust_dir.length_squared() > 0.001;
                 if has_thrust {
                     self.vel += thrust_dir.normalize() * base_accel * dt;
@@ -255,7 +256,7 @@ impl CameraController {
 
                 // Scroll wheel adjusts forward kick cleanly in free-roam
                 if input.scroll_delta.abs() > 1e-4 {
-                    self.vel += fwd * (input.scroll_delta as f64) * (if input.boost { 18.0 } else { 6.0 });
+                    self.vel += fwd * (input.scroll_delta as f64) * (if input.boost { 18.0 } else { 6.0 }) * alt_scale;
                 }
 
                 if self.gravity_enabled {

@@ -43,15 +43,18 @@ fn test_nbody_orbital_stability_and_moon_capture() {
 #[test]
 fn test_multi_body_gravity_and_dominant_body() {
     let sys = SolarSystem::new(WorldGenConfig::default());
-    let terra_surface = sys.bodies[2].pos + DVec3::new(0.0, 22.0, 0.0);
+    let terra_r = sys.bodies[2].surface_outer_radius();
+    let terra_surface = sys.bodies[2].pos + DVec3::new(0.0, terra_r + 2.0, 0.0);
     let g_terra = sys.compute_gravity_at(terra_surface);
     assert!(g_terra.y < -4.0, "Gravity near Terra north pole must pull radially inward: {:?}", g_terra);
     assert_eq!(sys.dominant_body_index(terra_surface), 2);
 
-    let ember_near = sys.bodies[3].pos + DVec3::new(0.0, 10.0, 0.0);
+    let ember_r = sys.bodies[3].surface_outer_radius();
+    let ember_near = sys.bodies[3].pos + DVec3::new(0.0, ember_r + 2.0, 0.0);
     assert_eq!(sys.dominant_body_index(ember_near), 3);
 
-    let rime_near = sys.bodies[4].pos + DVec3::new(0.0, 19.0, 0.0);
+    let rime_r = sys.bodies[4].surface_outer_radius();
+    let rime_near = sys.bodies[4].pos + DVec3::new(0.0, rime_r + 2.0, 0.0);
     assert_eq!(sys.dominant_body_index(rime_near), 4);
 }
 
@@ -89,10 +92,11 @@ fn test_voxel_worlds_mountains_caves_and_raycast_digging() {
     }
 
     // DDA Raycast from outside Terra Minor toward planet center
-    let origin = sys.bodies[2].pos + DVec3::new(0.0, 65.0, 0.0);
+    let terra_r = sys.bodies[2].surface_outer_radius();
+    let origin = sys.bodies[2].pos + DVec3::new(0.0, terra_r + 45.0, 0.0);
     let dir = DVec3::new(0.0, -1.0, 0.0);
     let hit = sys
-        .raycast_planets(origin, dir, 120.0)
+        .raycast_planets(origin, dir, 180.0)
         .expect("DDA raycast should hit Terra Minor");
     assert_eq!(hit.body_id, 2);
     assert!(hit.hit.block.is_breakable());
@@ -132,7 +136,8 @@ fn test_voxel_worlds_mountains_caves_and_raycast_digging() {
 fn test_dynamic_prop_gravity_and_voxel_bounce() {
     let mut sys = SolarSystem::new(WorldGenConfig::default());
     let terra_pos = sys.bodies[2].pos;
-    let start = terra_pos + DVec3::new(0.0, 29.0, 0.0);
+    let start_h = sys.bodies[2].surface_outer_radius() + 8.0;
+    let start = terra_pos + DVec3::new(0.0, start_h, 0.0);
     sys.props.push(DynamicProp {
         pos: start,
         vel: sys.bodies[2].vel,
@@ -149,10 +154,12 @@ fn test_dynamic_prop_gravity_and_voxel_bounce() {
 
     assert!(!sys.props.is_empty());
     let prop_dist = sys.props[0].pos.distance(sys.bodies[2].pos);
+    let min_expected = (sys.bodies[2].base_radius_m as f64) * 0.78;
     assert!(
-        prop_dist < 28.5 && prop_dist >= 16.0,
-        "Prop should fall toward Terra Minor and bounce off surface voxels: dist={:.2}",
-        prop_dist
+        prop_dist < start_h - 0.5 && prop_dist >= min_expected,
+        "Prop should fall toward Terra Minor and bounce off surface voxels: dist={:.2} start={:.2}",
+        prop_dist,
+        start_h
     );
 }
 
@@ -677,170 +684,211 @@ fn test_procedural_voxel_art_scale_and_macro_lod() {
     use simfish::sim::flora::{FloraEntity, FloraHealth, FloraKind, FloraStage};
     use simfish::sim::vehicles::{Vehicle, VehicleKind};
     use simfish::sim::wildlife::{WildlifeAgent, WildlifeSpecies};
-    use simfish::voxel::mesher::mesh_planet_lod;
+    use simfish::voxel::chunk::CHUNK_SIZE;
+    use simfish::voxel::mesher::{list_shell_macro_chunks, mesh_chunk, mesh_macro_chunk};
 
     let mut sys = SolarSystem::new(WorldGenConfig::default());
-    let terra = sys.bodies[2].voxel_volume.as_ref().unwrap();
-    assert!(
-        terra.voxel_size <= 0.22,
-        "Terra Minor base voxel size must be <= 0.22m for fine detail, got {:.3}m",
-        terra.voxel_size
-    );
-    assert!(
-        terra.radius_voxels * 2.0 >= 180.0,
-        "Terra Minor diameter must span >= 180 voxels, got {:.1}",
-        terra.radius_voxels * 2.0
-    );
-
-    // Colonists grounded cleanly at y = 0 with coherent scale relative to planet & terrain voxels
-    let mut c1 = sys.colonists[0].clone();
-    c1.id = 1;
-    c1.age_days = 22.0;
-    c1.local_pos = Vec3::ZERO;
-    c1.waypoints.clear();
-    c1.walk_phase = 0.0;
-
-    let mut c2 = c1.clone();
-    c2.id = 2;
-
-    let mut v1 = Vec::new();
-    let mut i1 = Vec::new();
-    append_voxel_colonist(&mut v1, &mut i1, &c1, Mat3::IDENTITY, false);
-    assert!(!v1.is_empty() && !i1.is_empty());
-    let (mn1, mx1) = measure_mesh_bounds(&v1);
-    let person_h = mx1.y - mn1.y;
-    assert!(mn1.y.abs() < 0.05, "Colonist must sit flush on ground, min_y={}", mn1.y);
-    assert!(
-        (0.75..=1.05).contains(&person_h) && person_h >= 3.8 * terra.voxel_size,
-        "Colonist height {:.2}m must be 0.75..1.05m and >= 3.8x terrain voxel ({:.2}m)",
-        person_h,
-        terra.voxel_size
-    );
-    let planet_to_person = (sys.bodies[2].base_radius_m * 2.0) / person_h;
-    assert!(
-        (35.0..=58.0).contains(&planet_to_person),
-        "Planet diameter / person height ratio must feel coherent (35..58x), got {:.1}x",
-        planet_to_person
-    );
-
-    let mut v2 = Vec::new();
-    let mut i2 = Vec::new();
-    append_voxel_colonist(&mut v2, &mut i2, &c2, Mat3::IDENTITY, false);
-    let (mn2, mx2) = measure_mesh_bounds(&v2);
-    assert!(
-        v1.len() != v2.len() || (mx1 - mn1 - (mx2 - mn2)).length() > 0.005,
-        "Procedural colonists must vary silhouette/proportions across IDs"
-    );
-
-    // Mature Oak & Pine procedural trees grounded cleanly & proportional to planet
-    for (id, kind) in [(1_u64, FloraKind::OakTree), (2_u64, FloraKind::OakTree), (3_u64, FloraKind::PineTree)] {
-        let fl = FloraEntity {
-            id,
-            body_id: 2,
-            kind,
-            local_pos: Vec3::ZERO,
-            normal: Vec3::Y,
-            stage: FloraStage::Mature,
-            health: FloraHealth::Thriving,
-            hydration: 1.0,
-            age: 5.0,
-            growth: 1.0,
-            berry_food: 0.8,
-            sway_phase: 0.0,
-        };
-        let mut fv = Vec::new();
-        let mut fi = Vec::new();
-        append_voxel_flora(&mut fv, &mut fi, &fl, Mat3::IDENTITY);
-        assert!(!fv.is_empty());
-        let (fmn, fmx) = measure_mesh_bounds(&fv);
-        let tree_h = fmx.y - fmn.y;
-        assert!(fmn.y.abs() < 0.05, "Tree must sit flush on ground, min_y={}", fmn.y);
+    {
+        let terra_r = sys.bodies[2].base_radius_m;
+        let terra = sys.bodies[2].voxel_volume.as_ref().unwrap();
         assert!(
-            tree_h >= 10.0 * terra.voxel_size && tree_h <= 0.25 * sys.bodies[2].base_radius_m,
-            "Mature {:?} height {:.2}m out of scale range relative to terrain/planet",
-            kind,
-            tree_h
+            terra_r >= 80.0,
+            "Terra Minor must be planetary scale (radius >= 80m), got {:.1}m",
+            terra_r
         );
-    }
+        assert!(
+            terra.voxel_size <= 0.30,
+            "Terra Minor base voxel size must be <= 0.30m, got {:.3}m",
+            terra.voxel_size
+        );
+        assert!(
+            terra.radius_voxels * 2.0 >= 550.0,
+            "Terra Minor diameter must span >= 550 voxels, got {:.1}",
+            terra.radius_voxels * 2.0
+        );
 
-    // Shelter, Campfire, Deer, HandCart & OutriggerRaft all build cleanly and sit grounded at y ~= 0
-    let mut sv = Vec::new();
-    let mut si = Vec::new();
-    for (id, kind) in [(10, StructureKind::Shelter), (11, StructureKind::Campfire)] {
-        sv.clear();
-        si.clear();
-        let s = WorldStructure {
-            id,
-            body_id: 2,
-            kind,
-            local_pos: Vec3::ZERO,
-            normal: Vec3::Y,
-            builder_id: None,
-            tribe_id: None,
-            built_day: 1,
-            label: "Test".to_string(),
-            epitaph: String::new(),
-            progress: 0.5,
-        };
-        append_voxel_structure(&mut sv, &mut si, &s, Mat3::IDENTITY, 1.0, false);
-        assert!(!sv.is_empty());
-        let (smn, _) = measure_mesh_bounds(&sv);
-        assert!(smn.y.abs() < 0.05, "{:?} must sit grounded at y=0, got {}", kind, smn.y);
-    }
+        // Colonists grounded cleanly at y = 0 with true planetary scale relative to Terra Minor
+        let mut c1 = sys.colonists[0].clone();
+        c1.id = 1;
+        c1.age_days = 22.0;
+        c1.local_pos = Vec3::ZERO;
+        c1.waypoints.clear();
+        c1.walk_phase = 0.0;
 
-    let deer = WildlifeAgent {
-        id: 20,
-        species: WildlifeSpecies::Deer,
-        body_id: 2,
-        local_pos: Vec3::ZERO,
-        facing: Vec3::Z,
-        walk_phase: 0.0,
-        alive: true,
-        hunger: 80.0,
-        health: 100.0,
-        age_days: 5.0,
-        max_age_days: 40.0,
-        pack_id: None,
-        target_dir: Vec3::Z,
-        reproduce_cooldown: 0.0,
-    };
-    let (mut wv, mut wi) = (Vec::new(), Vec::new());
-    append_voxel_wildlife(&mut wv, &mut wi, &deer, Mat3::IDENTITY);
-    assert!(!wv.is_empty());
-    assert!(measure_mesh_bounds(&wv).0.y.abs() < 0.05);
+        let mut c2 = c1.clone();
+        c2.id = 2;
 
-    for vkind in [VehicleKind::HandCart, VehicleKind::OutriggerRaft] {
-        let veh = Vehicle {
-            id: 30,
-            kind: vkind,
+        let mut v1 = Vec::new();
+        let mut i1 = Vec::new();
+        append_voxel_colonist(&mut v1, &mut i1, &c1, Mat3::IDENTITY, false);
+        assert!(!v1.is_empty() && !i1.is_empty());
+        let (mn1, mx1) = measure_mesh_bounds(&v1);
+        let person_h = mx1.y - mn1.y;
+        assert!(mn1.y.abs() < 0.05, "Colonist must sit flush on ground, min_y={}", mn1.y);
+        assert!(
+            (0.75..=1.05).contains(&person_h) && person_h >= 2.5 * terra.voxel_size,
+            "Colonist height {:.2}m must be 0.75..1.05m and >= 2.5x terrain voxel ({:.2}m)",
+            person_h,
+            terra.voxel_size
+        );
+        let planet_to_person = (terra_r * 2.0) / person_h;
+        assert!(
+            (150.0..=260.0).contains(&planet_to_person),
+            "Planet diameter / person height ratio must feel truly planetary (150..260x), got {:.1}x",
+            planet_to_person
+        );
+
+        let mut v2 = Vec::new();
+        let mut i2 = Vec::new();
+        append_voxel_colonist(&mut v2, &mut i2, &c2, Mat3::IDENTITY, false);
+        let (mn2, mx2) = measure_mesh_bounds(&v2);
+        assert!(
+            v1.len() != v2.len() || (mx1 - mn1 - (mx2 - mn2)).length() > 0.005,
+            "Procedural colonists must vary silhouette/proportions across IDs"
+        );
+
+        // Mature Oak & Pine procedural trees grounded cleanly & proportional to planet
+        for (id, kind) in [(1_u64, FloraKind::OakTree), (2_u64, FloraKind::OakTree), (3_u64, FloraKind::PineTree)] {
+            let fl = FloraEntity {
+                id,
+                body_id: 2,
+                kind,
+                local_pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                stage: FloraStage::Mature,
+                health: FloraHealth::Thriving,
+                hydration: 1.0,
+                age: 5.0,
+                growth: 1.0,
+                berry_food: 0.8,
+                sway_phase: 0.0,
+            };
+            let mut fv = Vec::new();
+            let mut fi = Vec::new();
+            append_voxel_flora(&mut fv, &mut fi, &fl, Mat3::IDENTITY);
+            assert!(!fv.is_empty());
+            let (fmn, fmx) = measure_mesh_bounds(&fv);
+            let tree_h = fmx.y - fmn.y;
+            assert!(fmn.y.abs() < 0.05, "Tree must sit flush on ground, min_y={}", fmn.y);
+            assert!(
+                tree_h >= 7.0 * terra.voxel_size && tree_h <= 0.10 * terra_r,
+                "Mature {:?} height {:.2}m out of scale range relative to terrain/planet",
+                kind,
+                tree_h
+            );
+        }
+
+        // Shelter, Campfire, Deer, HandCart & OutriggerRaft all build cleanly and sit grounded at y ~= 0
+        let mut sv = Vec::new();
+        let mut si = Vec::new();
+        for (id, kind) in [(10, StructureKind::Shelter), (11, StructureKind::Campfire)] {
+            sv.clear();
+            si.clear();
+            let s = WorldStructure {
+                id,
+                body_id: 2,
+                kind,
+                local_pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                builder_id: None,
+                tribe_id: None,
+                built_day: 1,
+                label: "Test".to_string(),
+                epitaph: String::new(),
+                progress: 0.5,
+            };
+            append_voxel_structure(&mut sv, &mut si, &s, Mat3::IDENTITY, 1.0, false);
+            assert!(!sv.is_empty());
+            let (smn, _) = measure_mesh_bounds(&sv);
+            assert!(smn.y.abs() < 0.05, "{:?} must sit grounded at y=0, got {}", kind, smn.y);
+        }
+
+        let deer = WildlifeAgent {
+            id: 20,
+            species: WildlifeSpecies::Deer,
             body_id: 2,
             local_pos: Vec3::ZERO,
             facing: Vec3::Z,
-            owner_id: 1,
-            rider_id: None,
-            built_day: 1,
+            walk_phase: 0.0,
+            alive: true,
+            hunger: 80.0,
+            health: 100.0,
+            age_days: 5.0,
+            max_age_days: 40.0,
+            pack_id: None,
+            target_dir: Vec3::Z,
+            reproduce_cooldown: 0.0,
         };
-        let (mut vv, mut vi) = (Vec::new(), Vec::new());
-        append_voxel_vehicle(&mut vv, &mut vi, &veh, Mat3::IDENTITY);
-        assert!(!vv.is_empty());
-        assert!(measure_mesh_bounds(&vv).0.y.abs() < 0.05);
+        let (mut wv, mut wi) = (Vec::new(), Vec::new());
+        append_voxel_wildlife(&mut wv, &mut wi, &deer, Mat3::IDENTITY);
+        assert!(!wv.is_empty());
+        assert!(measure_mesh_bounds(&wv).0.y.abs() < 0.05);
+
+        for vkind in [VehicleKind::HandCart, VehicleKind::OutriggerRaft] {
+            let veh = Vehicle {
+                id: 30,
+                kind: vkind,
+                body_id: 2,
+                local_pos: Vec3::ZERO,
+                facing: Vec3::Z,
+                owner_id: 1,
+                rider_id: None,
+                built_day: 1,
+            };
+            let (mut vv, mut vi) = (Vec::new(), Vec::new());
+            append_voxel_vehicle(&mut vv, &mut vi, &veh, Mat3::IDENTITY);
+            assert!(!vv.is_empty());
+            assert!(measure_mesh_bounds(&vv).0.y.abs() < 0.05);
+        }
+
+        // Verify 2-level Macro-Chunk shell covers planet with real relief
+        let shell_macros = list_shell_macro_chunks(terra);
+        assert!(
+            shell_macros.len() > 20 && shell_macros.len() < 1200,
+            "Macro-chunk shell count must stay clean and scalable: {}",
+            shell_macros.len()
+        );
+        let mut total_macro_verts = 0usize;
+        let mut min_r = f32::MAX;
+        let mut max_r = 0.0_f32;
+        for mc in shell_macros.iter().take(64) {
+            let (mv, _) = mesh_macro_chunk(terra, *mc);
+            total_macro_verts += mv.len();
+            for v in &mv {
+                let r = Vec3::from_array(v.pos).length();
+                min_r = min_r.min(r);
+                max_r = max_r.max(r);
+            }
+        }
+        assert!(total_macro_verts > 1500);
+        assert!(
+            max_r - min_r > 4.0,
+            "Macro-chunk LOD must preserve real planetary relief, got min_r={:.2} max_r={:.2}",
+            min_r,
+            max_r
+        );
     }
 
-    // Macro-Voxel Planet LOD preserves genuine mountain/ocean relief when zoomed out
-    let (lverts, lidx) = mesh_planet_lod(terra, 4);
-    assert!(lverts.len() > 2000 && lidx.len() > 3000);
-    let mut min_r = f32::MAX;
-    let mut max_r = 0.0_f32;
-    for v in &lverts {
-        let r = Vec3::from_array(v.pos).length();
-        min_r = min_r.min(r);
-        max_r = max_r.max(r);
-    }
-    assert!(
-        max_r - min_r > 2.5,
-        "Zoomed-out Macro-Voxel LOD must preserve relief, got min_r={:.2} max_r={:.2}",
-        min_r,
-        max_r
+    // Verify lazy fine-chunk streaming, eviction, and persistent `edits`
+    let origin = sys.bodies[2].pos + DVec3::new(0.0, sys.bodies[2].surface_outer_radius() + 30.0, 0.0);
+    let hit = sys
+        .raycast_planets(origin, DVec3::new(0.0, -1.0, 0.0), 140.0)
+        .expect("Raycast onto Terra Minor north hemisphere");
+    let target_c = hit.hit.coord;
+    let cc = IVec3::new(
+        target_c.x.div_euclid(CHUNK_SIZE as i32),
+        target_c.y.div_euclid(CHUNK_SIZE as i32),
+        target_c.z.div_euclid(CHUNK_SIZE as i32),
     );
-    let _ = &mut sys;
+    let terra_mut = sys.bodies[2].voxel_volume.as_mut().unwrap();
+    assert!(terra_mut.ensure_chunk(cc));
+    let (fv, fi) = mesh_chunk(terra_mut, cc);
+    assert!(!fv.is_empty() && !fi.is_empty());
+
+    terra_mut.place_voxel(target_c + hit.hit.normal, BlockId::Crystal).unwrap();
+    let placed_c = target_c + hit.hit.normal;
+    terra_mut.evict_chunk(cc);
+    assert_eq!(terra_mut.get_block(placed_c), BlockId::Crystal, "Placed edit must persist across chunk eviction");
+    terra_mut.ensure_chunk(cc);
+    assert_eq!(terra_mut.get_block(placed_c), BlockId::Crystal, "Placed edit must rematerialize into chunk");
 }

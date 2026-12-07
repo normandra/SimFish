@@ -87,8 +87,8 @@ fn run_screenshot_suite(out_dir: PathBuf) {
 
     // 1. Solar System Overview (Helios Sun, Dune, Terra Minor, Ember moon, Rime + orbit tracks)
     camera.mode = CameraMode::FreeRoam6Dof;
-    let sun_target = DVec3::new(145.0, 2.0, 12.0);
-    let eye1 = DVec3::new(135.0, 185.0, 415.0);
+    let sun_target = DVec3::new(480.0, 0.0, 40.0);
+    let eye1 = DVec3::new(560.0, 820.0, 1850.0);
     let fwd1 = (sun_target - eye1).normalize();
     let right1 = fwd1.cross(DVec3::Y).normalize();
     let up1 = right1.cross(fwd1).normalize();
@@ -107,9 +107,9 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         &out_dir.join("rust_solar_overview.png"),
     );
 
-    // 2. Terra Minor Close-Up (Mountains, Snowy Peaks, Caves, Oceans, Voxel Trees)
+    // 2. Terra Minor Whole-Planet Orbital View (Macro-Voxel Continents, Snowy Ranges, Oceans, Forests)
     camera.focus_on_body(2, &system);
-    camera.orbit_distance = 38.0;
+    camera.orbit_distance = 205.0;
     let sun_dir = (system.bodies[0].pos - system.bodies[2].pos).normalize();
     let look_from = (sun_dir * 0.72 + DVec3::Y * 0.56 + DVec3::Z * 0.40).normalize();
     let right2 = DVec3::Y.cross(look_from).normalize();
@@ -129,13 +129,20 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         &out_dir.join("rust_terra_closeup.png"),
     );
 
-    // 3. Free-Roam 6-DOF + Dig Mode Stepped Quarry + Glowing Voxel Cursor
+    // 3. Free-Roam 6-DOF + Dig Mode Stepped Quarry + Glowing Voxel Cursor (streamed fine 0.28m chunks)
     camera.toggle_mode(&system);
     ui_state.dig_mode = true;
-    camera.orbit_distance = 31.0;
+    let terra_surf = system.bodies[2]
+        .voxel_volume
+        .as_ref()
+        .map_or(92.0, |v| {
+            v.surface_radius_at_dir(system.bodies[2].world_to_local_dir(look_from)) as f64
+        });
+    camera.pos = system.bodies[2].pos + look_from * (terra_surf + 12.0);
+    camera.update(0.0, &Default::default(), &system);
     // Raycast from screen center onto sunlit Terra Minor surface and dig a 3-voxel shaft
     let (orig, dir) = camera.screen_ray([640.0, 360.0], [1280.0, 720.0]);
-    if let Some(first_hit) = system.raycast_planets(orig, dir, 160.0) {
+    if let Some(first_hit) = system.raycast_planets(orig, dir, 420.0) {
         let b_id = first_hit.body_id;
         let base_c = first_hit.hit.coord;
         let _ = system.dig_voxel(b_id, base_c, first_hit.hit.normal);
@@ -144,10 +151,10 @@ fn run_screenshot_suite(out_dir: PathBuf) {
     }
     // Step 0.25s so bouncy physics debris chunks appear in flight!
     system.step(0.25);
-    camera.pos = system.bodies[2].pos + look_from * 29.5;
+    camera.pos = system.bodies[2].pos + look_from * (terra_surf + 11.5);
     camera.update(0.0, &Default::default(), &system);
     let (orig2, dir2) = camera.screen_ray([640.0, 360.0], [1280.0, 720.0]);
-    let hover = system.raycast_planets(orig2, dir2, 160.0);
+    let hover = system.raycast_planets(orig2, dir2, 420.0);
     render_screenshot_frame(
         &mut renderer,
         &egui_ctx,
@@ -177,7 +184,7 @@ fn run_screenshot_suite(out_dir: PathBuf) {
 
     // 5. Mobile 360x640 Planet Orbit + Dig Mode (Break/Place toggle + zoom +/-)
     camera.toggle_mode(&system);
-    camera.orbit_distance = 32.0;
+    camera.orbit_distance = 128.0;
     camera.sync_orbit_pose(&system);
     camera.update(0.0, &Default::default(), &system);
     ui_state.dig_mode = true;
@@ -219,7 +226,7 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         let right6 = wp_dir.cross(look_from6).normalize();
         let up6 = look_from6.cross(right6).normalize();
         cam6.orbit_rot = DQuat::from_mat3(&glam::DMat3::from_cols(right6, up6, look_from6)).normalize();
-        cam6.orbit_distance = 5.2;
+        cam6.orbit_distance = 12.0;
         cam6.sync_orbit_pose(&sys6);
         cam6.update(0.0, &Default::default(), &sys6);
     }
@@ -251,12 +258,12 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         &out_dir.join("rust_history_tree.png"),
     );
 
-    // 8. Zoomed-Out Macro-Voxel Planet LOD Check (290m distance from Terra Minor)
+    // 8. Zoomed-Out Macro-Voxel Planet LOD Check (620m distance from Terra Minor + Ember)
     renderer.clear_chunks();
     let mut cam8 = CameraController::new();
     cam8.focus_on_body(2, &system);
     cam8.orbit_rot = camera.orbit_rot;
-    cam8.orbit_distance = 290.0;
+    cam8.orbit_distance = 620.0;
     cam8.sync_orbit_pose(&system);
     cam8.update(0.0, &Default::default(), &system);
     let mut ui8 = UiState::new(cfg);
