@@ -892,3 +892,108 @@ fn test_procedural_voxel_art_scale_and_macro_lod() {
     terra_mut.ensure_chunk(cc);
     assert_eq!(terra_mut.get_block(placed_c), BlockId::Crystal, "Placed edit must rematerialize into chunk");
 }
+
+#[test]
+fn test_human_possession_movement_work_chat_and_attack() {
+    use simfish::sim::colonist::{StructureKind, WeaponKind};
+    use simfish::sim::society::{pair_key, RelationKind};
+    use simfish::sim::solar_system::PlayerAction;
+    use simfish::sim::world_config::StartEra;
+
+    let mut cfg = WorldGenConfig::default();
+    cfg.start_humans = 4;
+    cfg.start_era = StartEra::Settled;
+    let mut sys = SolarSystem::new(cfg);
+
+    let c0_id = sys.colonists[0].id;
+    assert!(sys.possess_colonist(c0_id));
+    assert_eq!(sys.possessed_colonist_id, Some(c0_id));
+    assert!(sys.colonists[0].player_controlled);
+
+    // AI must NOT override or plan waypoints for a possessed colonist during simulation ticks
+    let p_before_step = sys.colonists[0].local_pos;
+    for _ in 0..10 {
+        sys.step(0.1);
+    }
+    assert!(sys.colonists[0].player_controlled);
+    assert!(sys.colonists[0].waypoints.is_empty());
+    assert!(sys.colonists[0].local_pos.distance(p_before_step) < 0.5);
+
+    // Direct tangent movement stays grounded on the curved spherical surface
+    let start_pos = sys.colonists[0].local_pos;
+    for _ in 0..12 {
+        sys.move_possessed_colonist(Vec3::Z, Vec3::X, 1.0, 0.35, true, 0.05);
+    }
+    let moved_dist = sys.colonists[0].local_pos.distance(start_pos);
+    assert!(moved_dist > 1.2, "Direct WASD movement must move possessed colonist, got {:.2}m", moved_dist);
+    let vol = sys.bodies[2].voxel_volume.as_ref().unwrap();
+    let expected_r = vol.ground_radius_at_dir(sys.colonists[0].local_pos.normalize());
+    assert!(
+        (sys.colonists[0].local_pos.length() - expected_r).abs() < 0.35,
+        "Possessed colonist must stay grounded on terrain voxels"
+    );
+
+    // Work, BuildCampfire, & CraftWeapon
+    let wood_before = sys.colonists[0].wood;
+    let stone_before = sys.colonists[0].stone;
+    let food_before = sys.colonists[0].food;
+    let work_msg = sys.perform_possessed_action(PlayerAction::Work);
+    assert!(!work_msg.is_empty());
+    assert!(
+        sys.colonists[0].wood > wood_before
+            || sys.colonists[0].stone > stone_before
+            || sys.colonists[0].food > food_before,
+        "Work action must gather resources or food: {}",
+        work_msg
+    );
+    let fires_before = sys
+        .structures
+        .iter()
+        .filter(|s| s.kind == StructureKind::Campfire)
+        .count();
+    let _ = sys.perform_possessed_action(PlayerAction::BuildCampfire);
+    let fires_after = sys
+        .structures
+        .iter()
+        .filter(|s| s.kind == StructureKind::Campfire)
+        .count();
+    assert_eq!(fires_after, fires_before + 1);
+
+    sys.colonists[0].stone = 2;
+    let _ = sys.perform_possessed_action(PlayerAction::CraftWeapon);
+    assert!(sys.colonists[0].weapon >= WeaponKind::StoneAxe);
+
+    // Chat with nearby colonist 1 -> improves affinity and records dialogue
+    let my_pos = sys.colonists[0].local_pos;
+    let c1_id = sys.colonists[1].id;
+    sys.colonists[1].local_pos = my_pos + Vec3::X * 0.5;
+    let k01 = pair_key(c0_id, c1_id);
+    let aff_before = sys.relations.get(&k01).map_or(0.0, |r| r.affinity);
+    let chat_msg = sys.perform_possessed_action(PlayerAction::Chat(Some("Meet by the fire!".to_string())));
+    assert!(chat_msg.contains("Meet by the fire!"));
+    let aff_after = sys.relations.get(&k01).map_or(0.0, |r| r.affinity);
+    assert!(aff_after > aff_before + 10.0, "Chatting must boost bond affinity");
+
+    // Attack nearby wildlife & rival colonist
+    if let Some(w) = sys.wildlife.iter_mut().find(|w| w.alive && w.body_id == 2) {
+        w.local_pos = sys.colonists[0].local_pos;
+        w.health = 10.0;
+    }
+    let atk_w = sys.perform_possessed_action(PlayerAction::Attack);
+    assert!(atk_w.contains("hunted") || atk_w.contains("struck"), "{}", atk_w);
+
+    sys.colonists[2].local_pos = sys.colonists[0].local_pos;
+    let c2_id = sys.colonists[2].id;
+    let hp_before = sys.colonists[2].health;
+    let _ = sys.perform_possessed_action(PlayerAction::Attack);
+    assert!(sys.colonists[2].health < hp_before);
+    assert_eq!(
+        sys.relations.get(&pair_key(c0_id, c2_id)).map(|r| r.kind),
+        Some(RelationKind::Rival)
+    );
+
+    // Release hands control back to autonomous simulation
+    sys.release_possession();
+    assert!(sys.possessed_colonist_id.is_none());
+    assert!(!sys.colonists[0].player_controlled);
+}

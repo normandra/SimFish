@@ -555,8 +555,19 @@ pub fn append_voxel_colonist(
         }
     }
 
-    // 6. Golden floating diamond beacon when selected
-    if selected {
+    // 6. Cyan-teal crown diamond when player-possessed, or golden beacon when selected
+    if c.player_controlled {
+        let diamond_b = basis * Mat3::from_quat(Quat::from_rotation_y(0.78) * Quat::from_rotation_x(0.65));
+        append_oriented_box(
+            verts,
+            indices,
+            origin + basis * Vec3::new(0.0, head_y + hh + 0.28, 0.0),
+            diamond_b,
+            Vec3::splat(0.095),
+            [0.24, 0.96, 0.88],
+            1.05,
+        );
+    } else if selected {
         let diamond_b = basis * Mat3::from_quat(Quat::from_rotation_y(0.78) * Quat::from_rotation_x(0.65));
         append_oriented_box(
             verts,

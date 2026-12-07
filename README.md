@@ -36,6 +36,7 @@ A high-performance 3D **Dwarf-Fortress × Outer-Wilds** voxel solar-system simul
 | :--- | :--- |
 | `Tab` or `Orbit / Free-Roam` | Toggle Planet Orbit vs Outer Wilds 6-DOF Free-Roam camera |
 | `Click / Tap` (outside Dig Mode) | Select & inspect Colonists or Structures (`Campfire`, `Shelter`, `Cairn`, `CropPlot`) |
+| `Possess` / `P` / `Esc` | Take direct control of a colonist (`WASD` walk, `Shift` sprint, `E` work, `R` chat, `Space` attack) |
 | `F` or `Follow [F]` | Smoothly follow selected colonist across rotating/orbiting terrain |
 | `1` – `5` | Focus camera on `Helios`, `Dune`, `Terra Minor`, `Ember`, or `Rime` |
 | `WASD` / Arrows | Orbit focused world (`Orbit`) or fire forward/strafe thrusters (`Free-Roam`) |

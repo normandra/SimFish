@@ -1,11 +1,13 @@
 use std::collections::{HashMap, VecDeque};
+use std::f32::consts::TAU;
 
 use glam::{DQuat, DVec3, IVec3, Vec3};
 
-use crate::sim::colonist::{step_colonists, Colonist, StructureKind, WorldStructure};
-use crate::sim::flora::{spawn_initial_flora, step_flora_and_farming, FloraEntity};
+use crate::sim::colonist::{step_colonists, Colonist, StructureKind, WeaponKind, WorldStructure};
+use crate::sim::flora::{spawn_initial_flora, step_flora_and_farming, FloraEntity, FloraKind, FloraStage};
 use crate::sim::gravity::{compute_gravity_accel, DynamicProp, GravitySource, GRAVITY_G};
-use crate::sim::society::{step_society, Relationship, Tribe};
+use crate::sim::society::{pair_key, step_society, RelationKind, Relationship, Tribe};
+use crate::sim::tech::TechId;
 use crate::sim::vehicles::{step_vehicles, Vehicle};
 use crate::sim::weather::PlanetaryWeather;
 use crate::sim::wildlife::{
@@ -14,6 +16,19 @@ use crate::sim::wildlife::{
 use crate::sim::world_config::{StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
 use crate::voxel::volume::{PlanetArchetype, PlanetVoxelVolume, VoxelHit};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerAction {
+    Work,
+    BuildCampfire,
+    BuildShelter,
+    PlantCrop,
+    CraftWeapon,
+    Eat,
+    Rest,
+    Chat(Option<String>),
+    Attack,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyKind {
@@ -106,6 +121,8 @@ pub struct SolarSystem {
     pub sim_time: f64,
     pub day_count: u32,
     pub selected_place_block: BlockId,
+    pub possessed_colonist_id: Option<u64>,
+    pub possession_feed: VecDeque<String>,
     pub last_status_msg: String,
     pub dug_total: u64,
     pub placed_total: u64,
@@ -134,6 +151,8 @@ impl SolarSystem {
             sim_time: 0.0,
             day_count: 1,
             selected_place_block: BlockId::Stone,
+            possessed_colonist_id: None,
+            possession_feed: VecDeque::new(),
             last_status_msg: "Colonists settling Terra Minor & orbiting voxel worlds".to_string(),
             dug_total: 0,
             placed_total: 0,
@@ -167,6 +186,8 @@ impl SolarSystem {
         self.relations.clear();
         self.tribes.clear();
         self.history.clear();
+        self.possessed_colonist_id = None;
+        self.possession_feed.clear();
         self.next_entity_id = 1;
         self.next_tribe_id = 1;
         self.sim_time = 0.0;
@@ -573,7 +594,563 @@ impl SolarSystem {
                 self.last_status_msg = msg.clone();
                 self.push_history(msg, eid);
             }
+
+            if let Some(pid) = self.possessed_colonist_id {
+                let still_alive = self.colonists.iter().any(|c| c.id == pid && c.alive);
+                if !still_alive {
+                    self.possessed_colonist_id = None;
+                    self.push_possession_msg("Possessed colonist fell — returned control to camera");
+                }
+            }
         }
+    }
+
+    pub fn push_possession_msg(&mut self, msg: impl Into<String>) {
+        self.possession_feed.push_front(msg.into());
+        while self.possession_feed.len() > 5 {
+            self.possession_feed.pop_back();
+        }
+    }
+
+    pub fn possess_colonist(&mut self, id: u64) -> bool {
+        for c in &mut self.colonists {
+            c.player_controlled = false;
+        }
+        if let Some(c) = self.colonists.iter_mut().find(|c| c.id == id && c.alive) {
+            c.player_controlled = true;
+            c.waypoints.clear();
+            let cname = c.name.clone();
+            self.possessed_colonist_id = Some(id);
+            self.last_status_msg = format!("Possessing {}", cname);
+            self.push_possession_msg(format!(
+                "Controlling {} — WASD walk · E work · R chat · Space attack",
+                cname
+            ));
+            true
+        } else {
+            self.possessed_colonist_id = None;
+            false
+        }
+    }
+
+    pub fn release_possession(&mut self) {
+        if let Some(pid) = self.possessed_colonist_id.take() {
+            if let Some(c) = self.colonists.iter_mut().find(|c| c.id == pid) {
+                c.player_controlled = false;
+                c.replan_timer = 0.0;
+                self.last_status_msg = format!("Released control of {}", c.name);
+            }
+        }
+    }
+
+    pub fn move_possessed_colonist(
+        &mut self,
+        world_cam_fwd: Vec3,
+        world_cam_right: Vec3,
+        move_fwd: f32,
+        move_right: f32,
+        sprint: bool,
+        dt: f32,
+    ) {
+        let Some(pid) = self.possessed_colonist_id else {
+            return;
+        };
+        if dt <= 0.0 || (move_fwd.abs() < 0.01 && move_right.abs() < 0.01) {
+            return;
+        }
+        let Some(cidx) = self.colonists.iter().position(|c| c.id == pid && c.alive) else {
+            return;
+        };
+        let body_id = self.colonists[cidx].body_id;
+        let Some(body) = self.bodies.get(body_id) else {
+            return;
+        };
+        let Some(vol) = body.voxel_volume.as_ref() else {
+            return;
+        };
+
+        let inv_rot = body.rot.inverse();
+        let cam_f_loc = (inv_rot * world_cam_fwd.as_dvec3()).as_vec3();
+        let cam_r_loc = (inv_rot * world_cam_right.as_dvec3()).as_vec3();
+        let up = self.colonists[cidx].local_up();
+
+        let tang_f = (cam_f_loc - up * cam_f_loc.dot(up)).normalize_or_zero();
+        let tang_r = (cam_r_loc - up * cam_r_loc.dot(up)).normalize_or_zero();
+        let desired = (tang_f * move_fwd + tang_r * move_right).normalize_or_zero();
+        if desired.length_squared() < 1e-4 {
+            return;
+        }
+
+        let cur_r = self.colonists[cidx].local_pos.length();
+        let speed = if sprint { 5.4 } else { 3.2 };
+        let next_pos = self.colonists[cidx].local_pos + desired * (speed * dt);
+        let next_dir = next_pos.normalize_or_zero();
+        if vol.is_submerged_at_dir(next_dir) {
+            return;
+        }
+        let next_r = vol.ground_radius_at_dir(next_dir);
+        if (next_r - cur_r).abs() > vol.voxel_size * 4.2 {
+            return;
+        }
+        self.colonists[cidx].local_pos = next_dir * (next_r + 0.04);
+        self.colonists[cidx].facing = desired;
+        self.colonists[cidx].walk_phase =
+            (self.colonists[cidx].walk_phase + dt * if sprint { 10.5 } else { 7.2 }).rem_euclid(TAU);
+        if sprint {
+            self.colonists[cidx].energy = (self.colonists[cidx].energy - dt * 1.4).max(0.0);
+        }
+    }
+
+    pub fn perform_possessed_action(&mut self, action: PlayerAction) -> String {
+        let Some(pid) = self.possessed_colonist_id else {
+            return "No colonist possessed".to_string();
+        };
+        let Some(cidx) = self.colonists.iter().position(|c| c.id == pid && c.alive) else {
+            self.possessed_colonist_id = None;
+            return "Possessed colonist is no longer alive".to_string();
+        };
+
+        let body_id = self.colonists[cidx].body_id;
+        let my_pos = self.colonists[cidx].local_pos;
+        let my_up = self.colonists[cidx].local_up();
+        let my_facing = self.colonists[cidx].facing.normalize_or_zero();
+        let my_name = self.colonists[cidx].name.clone();
+        let day = self.day_count;
+
+        let msg = match action {
+            PlayerAction::Work => {
+                // 1. Harvest ripe Farm Plot nearby
+                if let Some(sidx) = self.structures.iter().position(|s| {
+                    s.body_id == body_id
+                        && s.kind == StructureKind::CropPlot
+                        && s.progress >= 0.80
+                        && s.local_pos.distance(my_pos) < 3.6
+                }) {
+                    self.structures[sidx].progress = 0.05;
+                    self.colonists[cidx].food = (self.colonists[cidx].food + 3).min(16);
+                    self.colonists[cidx].energy = (self.colonists[cidx].energy - 4.0).max(0.0);
+                    let mut out = format!("{} harvested a Farm Plot (+3 Food)", my_name);
+                    if let Some(t) = self.colonists[cidx].tech.advance_research(TechId::Agriculture, 0.5) {
+                        out = format!("{} mastered {}", my_name, t.display_name());
+                    }
+                    self.colonists[cidx].push_bio(format!("Day {}: Harvested Farm Plot", day));
+                    out
+                } else {
+                    // 2. Check nearby living Flora (BerryBush / OakTree / PineTree)
+                    let nearest_flora = self
+                        .flora
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| {
+                            f.body_id == body_id
+                                && f.stage != FloraStage::Stump
+                                && f.local_pos.distance(my_pos) < 4.5
+                        })
+                        .min_by(|(_, a), (_, b)| {
+                            a.local_pos
+                                .distance_squared(my_pos)
+                                .partial_cmp(&b.local_pos.distance_squared(my_pos))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|(idx, f)| (idx, f.kind, f.berry_food));
+
+                    if let Some((fidx, fkind, berries)) = nearest_flora {
+                        match fkind {
+                            FloraKind::BerryBush if berries > 0.25 => {
+                                self.flora[fidx].berry_food = (self.flora[fidx].berry_food - 0.5).max(0.0);
+                                self.colonists[cidx].food = (self.colonists[cidx].food + 2).min(16);
+                                self.colonists[cidx].hunger = (self.colonists[cidx].hunger + 22.0).min(100.0);
+                                let _ = self.colonists[cidx].tech.advance_research(TechId::Foraging, 0.5);
+                                self.colonists[cidx].push_bio(format!("Day {}: Foraged wild berries", day));
+                                format!("{} foraged berries (+2 Food)", my_name)
+                            }
+                            _ => {
+                                self.colonists[cidx].wood = (self.colonists[cidx].wood + 2).min(24);
+                                self.colonists[cidx].energy = (self.colonists[cidx].energy - 5.0).max(0.0);
+                                let mut out = format!("{} chopped timber (+2 Wood)", my_name);
+                                if let Some(t) = self.colonists[cidx].tech.advance_research(TechId::Carpentry, 0.55) {
+                                    out = format!("{} discovered {}!", my_name, t.display_name());
+                                    self.push_history(out.clone(), Some(pid));
+                                }
+                                out
+                            }
+                        }
+                    } else if let Some(vol) = self.bodies.get_mut(body_id).and_then(|b| b.voxel_volume.as_mut()) {
+                        // 3. Mine nearby surface/cave voxel
+                        if let Some((coord, blk, _)) = vol.find_nearest_surface_block(
+                            my_pos,
+                            &[BlockId::OreIron, BlockId::OreCopper, BlockId::Stone, BlockId::CaveStone, BlockId::Crystal],
+                            8,
+                        ) {
+                            let _ = vol.dig_voxel(coord);
+                            match blk {
+                                BlockId::OreIron => {
+                                    self.colonists[cidx].iron = (self.colonists[cidx].iron + 1).min(16);
+                                    let _ = self.colonists[cidx].tech.advance_research(TechId::Metallurgy, 0.6);
+                                    format!("{} mined Iron Ore (+1 Iron)", my_name)
+                                }
+                                BlockId::OreCopper | BlockId::Stone | BlockId::CaveStone => {
+                                    self.colonists[cidx].stone = (self.colonists[cidx].stone + 2).min(24);
+                                    let _ = self.colonists[cidx].tech.advance_research(TechId::Knapping, 0.6);
+                                    let _ = self.colonists[cidx].tech.advance_research(TechId::Masonry, 0.45);
+                                    format!("{} quarried {} (+2 Stone)", my_name, blk.display_name())
+                                }
+                                _ => {
+                                    self.colonists[cidx].stone = (self.colonists[cidx].stone + 1).min(24);
+                                    format!("{} gathered {}", my_name, blk.display_name())
+                                }
+                            }
+                        } else {
+                            self.colonists[cidx].food = (self.colonists[cidx].food + 1).min(16);
+                            let mut out = format!("{} foraged the meadow (+1 Food)", my_name);
+                            if let Some(t) = self.colonists[cidx].tech.pick_research_target(BlockId::Grass) {
+                                if let Some(unl) = self.colonists[cidx].tech.advance_research(t, 0.6) {
+                                    out = format!("{} discovered {}!", my_name, unl.display_name());
+                                    self.push_history(out.clone(), Some(pid));
+                                }
+                            }
+                            out
+                        }
+                    } else {
+                        format!("{} searched the ground", my_name)
+                    }
+                }
+            }
+            PlayerAction::BuildCampfire => {
+                if let Some(vol) = self.bodies.get(body_id).and_then(|b| b.voxel_volume.as_ref()) {
+                    let r = vol.radius_voxels * vol.voxel_size;
+                    let ang = (2.0 / r.max(15.0)).clamp(0.015, 0.12);
+                    let dir = vol.find_dry_land_dir((my_up + my_facing * ang).normalize());
+                    let gr = vol.ground_radius_at_dir(dir);
+                    if self.colonists[cidx].wood > 0 {
+                        self.colonists[cidx].wood -= 1;
+                    }
+                    let sid = self.next_entity_id;
+                    self.next_entity_id += 1;
+                    self.structures.push(WorldStructure {
+                        id: sid,
+                        body_id,
+                        kind: StructureKind::Campfire,
+                        local_pos: dir * (gr + 0.04),
+                        normal: dir,
+                        builder_id: Some(pid),
+                        tribe_id: self.colonists[cidx].tribe_id,
+                        built_day: day,
+                        label: format!("{}'s Campfire", my_name),
+                        epitaph: String::new(),
+                        progress: 1.0,
+                    });
+                    self.colonists[cidx].tech.learn(TechId::Firemaking);
+                    self.colonists[cidx].warmth = (self.colonists[cidx].warmth + 25.0).min(100.0);
+                    let m = format!("{} lit a Campfire", my_name);
+                    self.colonists[cidx].push_bio(format!("Day {}: Lit a campfire", day));
+                    self.push_history(m.clone(), Some(sid));
+                    m
+                } else {
+                    "Cannot build here".to_string()
+                }
+            }
+            PlayerAction::BuildShelter => {
+                if self.colonists[cidx].wood < 2 && self.colonists[cidx].stone < 2 {
+                    "Need 2 Wood or 2 Stone — press Work [E] near trees or stone".to_string()
+                } else if let Some(vol) = self.bodies.get(body_id).and_then(|b| b.voxel_volume.as_ref()) {
+                    if self.colonists[cidx].wood >= 2 {
+                        self.colonists[cidx].wood -= 2;
+                    } else {
+                        self.colonists[cidx].stone -= 2;
+                    }
+                    let r = vol.radius_voxels * vol.voxel_size;
+                    let ang = (2.8 / r.max(15.0)).clamp(0.02, 0.16);
+                    let dir = vol.find_dry_land_dir((my_up + my_facing * ang).normalize());
+                    let gr = vol.ground_radius_at_dir(dir);
+                    let sid = self.next_entity_id;
+                    self.next_entity_id += 1;
+                    self.structures.push(WorldStructure {
+                        id: sid,
+                        body_id,
+                        kind: StructureKind::Shelter,
+                        local_pos: dir * (gr + 0.04),
+                        normal: dir,
+                        builder_id: Some(pid),
+                        tribe_id: self.colonists[cidx].tribe_id,
+                        built_day: day,
+                        label: format!("{}'s Cottage", my_name),
+                        epitaph: String::new(),
+                        progress: 1.0,
+                    });
+                    self.colonists[cidx].tech.learn(TechId::ShelterBuilding);
+                    let m = format!("{} built a Cottage Shelter", my_name);
+                    self.colonists[cidx].push_bio(format!("Day {}: Built a cottage", day));
+                    self.push_history(m.clone(), Some(sid));
+                    m
+                } else {
+                    "Cannot build here".to_string()
+                }
+            }
+            PlayerAction::PlantCrop => {
+                if let Some(vol) = self.bodies.get(body_id).and_then(|b| b.voxel_volume.as_ref()) {
+                    let r = vol.radius_voxels * vol.voxel_size;
+                    let ang = (2.0 / r.max(15.0)).clamp(0.015, 0.12);
+                    let dir = vol.find_dry_land_dir((my_up + my_facing * ang).normalize());
+                    let gr = vol.ground_radius_at_dir(dir);
+                    let sid = self.next_entity_id;
+                    self.next_entity_id += 1;
+                    self.structures.push(WorldStructure {
+                        id: sid,
+                        body_id,
+                        kind: StructureKind::CropPlot,
+                        local_pos: dir * (gr + 0.04),
+                        normal: dir,
+                        builder_id: Some(pid),
+                        tribe_id: self.colonists[cidx].tribe_id,
+                        built_day: day,
+                        label: format!("{}'s Farm", my_name),
+                        epitaph: String::new(),
+                        progress: 0.18,
+                    });
+                    self.colonists[cidx].tech.learn(TechId::Agriculture);
+                    let m = format!("{} planted a Farm Plot", my_name);
+                    self.colonists[cidx].push_bio(format!("Day {}: Planted a farm", day));
+                    m
+                } else {
+                    "Cannot farm here".to_string()
+                }
+            }
+            PlayerAction::CraftWeapon => {
+                let c = &mut self.colonists[cidx];
+                if c.iron >= 1 && c.weapon < WeaponKind::IronAxe {
+                    c.iron -= 1;
+                    c.weapon = WeaponKind::IronAxe;
+                    c.tech.learn(TechId::Metallurgy);
+                    let m = format!("{} forged an Iron Axe!", my_name);
+                    c.push_bio(format!("Day {}: Forged an Iron Axe", day));
+                    self.push_history(m.clone(), Some(pid));
+                    m
+                } else if c.stone >= 1 && c.weapon < WeaponKind::StoneAxe {
+                    c.stone -= 1;
+                    c.weapon = WeaponKind::StoneAxe;
+                    c.tech.learn(TechId::Knapping);
+                    let m = format!("{} crafted a Stone Axe!", my_name);
+                    c.push_bio(format!("Day {}: Crafted a Stone Axe", day));
+                    m
+                } else if c.wood >= 1 && c.weapon < WeaponKind::WoodClub {
+                    c.wood -= 1;
+                    c.weapon = WeaponKind::WoodClub;
+                    let m = format!("{} carved a Wood Club!", my_name);
+                    c.push_bio(format!("Day {}: Carved a Wood Club", day));
+                    m
+                } else {
+                    format!("Already holding {} (gather Iron/Stone/Wood with E)", c.weapon.label())
+                }
+            }
+            PlayerAction::Eat => {
+                let c = &mut self.colonists[cidx];
+                if c.food > 0 {
+                    c.food -= 1;
+                    c.hunger = (c.hunger + 42.0).min(100.0);
+                    c.health = (c.health + 12.0).min(100.0);
+                    format!("{} ate food (+42 Hunger, +12 HP)", my_name)
+                } else {
+                    "No Food in pack — use Work [E] to forage berries or hunt!".to_string()
+                }
+            }
+            PlayerAction::Rest => {
+                let near_shelter = self.structures.iter().any(|s| {
+                    s.body_id == body_id
+                        && matches!(s.kind, StructureKind::Campfire | StructureKind::Shelter)
+                        && s.local_pos.distance(my_pos) < 5.5
+                });
+                let c = &mut self.colonists[cidx];
+                c.energy = (c.energy + 34.0).min(100.0);
+                if near_shelter {
+                    c.warmth = (c.warmth + 24.0).min(100.0);
+                    format!("{} rested by hearth (+34 Energy, +24 Warmth)", my_name)
+                } else {
+                    format!("{} caught a breather (+34 Energy)", my_name)
+                }
+            }
+            PlayerAction::Chat(custom_text) => {
+                let peer = self
+                    .colonists
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, p)| *idx != cidx && p.alive && p.body_id == body_id)
+                    .map(|(idx, p)| (idx, p.local_pos.distance(my_pos)))
+                    .filter(|(_, d)| *d <= 8.5)
+                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(idx, _)| idx);
+
+                if let Some(pidx) = peer {
+                    let peer_id = self.colonists[pidx].id;
+                    let peer_name = self.colonists[pidx].name.clone();
+                    self.colonists[cidx].social = (self.colonists[cidx].social + 24.0).min(100.0);
+                    self.colonists[pidx].social = (self.colonists[pidx].social + 24.0).min(100.0);
+
+                    let rel = self.relations.entry(pair_key(pid, peer_id)).or_default();
+                    rel.affinity = (rel.affinity + 16.0).clamp(-100.0, 100.0);
+                    rel.last_day = day;
+                    if rel.kind != RelationKind::ParentChild {
+                        if rel.affinity >= 68.0
+                            && self.colonists[cidx].age_days >= 14.0
+                            && self.colonists[pidx].age_days >= 14.0
+                        {
+                            rel.kind = RelationKind::Partner;
+                        } else if rel.affinity >= 38.0 {
+                            rel.kind = RelationKind::Friend;
+                        } else if rel.affinity >= 12.0 {
+                            rel.kind = RelationKind::Acquaintance;
+                        }
+                    }
+
+                    // Face-to-face tech exchange while chatting
+                    let mut learned_note = String::new();
+                    if let Some(t) = self.colonists[pidx].tech.teachable_to(&self.colonists[cidx].tech) {
+                        self.colonists[cidx].tech.learn(t);
+                        learned_note = format!(" · Learned {}", t.display_name());
+                    } else if let Some(t) = self.colonists[cidx].tech.teachable_to(&self.colonists[pidx].tech) {
+                        self.colonists[pidx].tech.learn(t);
+                        learned_note = format!(" · Taught {}", t.display_name());
+                    }
+
+                    let clean = custom_text.unwrap_or_default().trim().to_string();
+                    let chat_msg = if clean.is_empty() {
+                        format!(
+                            "{} chatted warmly with {} (+16 Bond{})",
+                            my_name, peer_name, learned_note
+                        )
+                    } else {
+                        format!(
+                            "{} to {}: \"{}\" (+16 Bond{})",
+                            my_name, peer_name, clean, learned_note
+                        )
+                    };
+                    self.colonists[cidx].push_bio(format!("Day {}: Chatted with {}", day, peer_name));
+                    self.colonists[pidx].push_bio(format!("Day {}: Talked with {}", day, my_name));
+                    self.push_history(chat_msg.clone(), Some(pid));
+                    chat_msg
+                } else {
+                    "No colonist within 8.5m to chat with — walk closer first".to_string()
+                }
+            }
+            PlayerAction::Attack => {
+                let reach = 5.5_f32;
+                let dmg = self.colonists[cidx].weapon.combat_power() + 12.0;
+
+                let near_wild = self
+                    .wildlife
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| w.alive && w.body_id == body_id)
+                    .map(|(idx, w)| (idx, w.local_pos.distance(my_pos)))
+                    .filter(|(_, d)| *d <= reach)
+                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+                let near_human = self
+                    .colonists
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, o)| *idx != cidx && o.alive && o.body_id == body_id)
+                    .map(|(idx, o)| (idx, o.local_pos.distance(my_pos)))
+                    .filter(|(_, d)| *d <= reach)
+                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+                enum AttackTarget {
+                    Wildlife(usize),
+                    Colonist(usize),
+                }
+                let chosen = match (near_wild, near_human) {
+                    (Some((wi, wd)), Some((hi, hd))) => {
+                        if wd <= hd {
+                            Some(AttackTarget::Wildlife(wi))
+                        } else {
+                            Some(AttackTarget::Colonist(hi))
+                        }
+                    }
+                    (Some((wi, _)), None) => Some(AttackTarget::Wildlife(wi)),
+                    (None, Some((hi, _))) => Some(AttackTarget::Colonist(hi)),
+                    (None, None) => None,
+                };
+
+                match chosen {
+                    Some(AttackTarget::Wildlife(wi)) => {
+                        let sp_name = self.wildlife[wi].species.display_name();
+                        self.wildlife[wi].health = (self.wildlife[wi].health - dmg).max(0.0);
+                        if self.wildlife[wi].health <= 0.0 {
+                            self.wildlife[wi].alive = false;
+                            self.colonists[cidx].food = (self.colonists[cidx].food + 3).min(16);
+                            let m = format!("{} hunted a {} (+3 Food)", my_name, sp_name);
+                            self.colonists[cidx].push_bio(format!("Day {}: Hunted a {}", day, sp_name));
+                            self.push_history(m.clone(), Some(pid));
+                            m
+                        } else {
+                            if self.wildlife[wi].species.is_predator() {
+                                self.colonists[cidx].health =
+                                    (self.colonists[cidx].health - 6.0).max(0.0);
+                            }
+                            format!(
+                                "{} struck {} for {:.0} dmg ({:.0} HP left)",
+                                my_name, sp_name, dmg, self.wildlife[wi].health
+                            )
+                        }
+                    }
+                    Some(AttackTarget::Colonist(hi)) => {
+                        let target_id = self.colonists[hi].id;
+                        let target_name = self.colonists[hi].name.clone();
+                        let rel = self.relations.entry(pair_key(pid, target_id)).or_default();
+                        rel.affinity = (rel.affinity - 38.0).clamp(-100.0, 100.0);
+                        rel.kind = RelationKind::Rival;
+                        rel.last_day = day;
+
+                        self.colonists[hi].health = (self.colonists[hi].health - dmg).max(0.0);
+                        if self.colonists[hi].health <= 0.0 {
+                            self.colonists[hi].alive = false;
+                            self.colonists[hi].death_day = Some(day);
+                            self.colonists[hi].cause_of_death = Some(format!("Slain by {}", my_name));
+                            let n = self.colonists[hi].local_pos.normalize_or_zero();
+                            let cairn_id = self.next_entity_id;
+                            self.next_entity_id += 1;
+                            self.structures.push(WorldStructure {
+                                id: cairn_id,
+                                body_id,
+                                kind: StructureKind::Cairn,
+                                local_pos: self.colonists[hi].local_pos,
+                                normal: if n.length_squared() > 0.01 { n } else { Vec3::Y },
+                                builder_id: Some(pid),
+                                tribe_id: self.colonists[hi].tribe_id,
+                                built_day: day,
+                                label: format!("Cairn of {}", target_name),
+                                epitaph: format!(
+                                    "{} · Fallen in duel vs {} (Day {})",
+                                    target_name, my_name, day
+                                ),
+                                progress: 1.0,
+                            });
+                            let m = format!("{} defeated {} in combat", my_name, target_name);
+                            self.colonists[cidx].push_bio(format!("Day {}: Defeated {}", day, target_name));
+                            self.push_history(m.clone(), Some(cairn_id));
+                            m
+                        } else {
+                            let retal = self.colonists[hi].weapon.combat_power() * 0.45;
+                            self.colonists[cidx].health =
+                                (self.colonists[cidx].health - retal).max(0.0);
+                            format!(
+                                "{} struck {} for {:.0} dmg ({:.0} HP left)",
+                                my_name, target_name, dmg, self.colonists[hi].health
+                            )
+                        }
+                    }
+                    None => format!(
+                        "{} swung {} (no target within 5.5m)",
+                        my_name,
+                        self.colonists[cidx].weapon.label()
+                    ),
+                }
+            }
+        };
+
+        self.last_status_msg = msg.clone();
+        self.push_possession_msg(msg.clone());
+        msg
     }
 
     /// Ray-sphere intersection against living colonists & world structures for tap/click selection.

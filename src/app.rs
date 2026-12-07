@@ -11,7 +11,7 @@ use winit::window::{Window, WindowId};
 use crate::camera::touch::TouchTracker;
 use crate::camera::{CameraController, CameraInput, CameraMode};
 use crate::render::GpuRenderer;
-use crate::sim::solar_system::{PickedEntity, RaycastResult, SolarSystem};
+use crate::sim::solar_system::{PickedEntity, PlayerAction, RaycastResult, SolarSystem};
 #[cfg(target_arch = "wasm32")]
 use crate::sim::world_config::DetailLevel;
 use crate::sim::world_config::WorldGenConfig;
@@ -314,8 +314,16 @@ impl SimAppState {
     fn apply_ui_command(&mut self, cmd: UiCommand) {
         match cmd {
             UiCommand::SetSpeed(s) => self.ui_state.sim_speed = s,
-            UiCommand::FocusBody(id) => self.camera.focus_on_body(id, &self.system),
-            UiCommand::ToggleCameraMode => self.camera.toggle_mode(&self.system),
+            UiCommand::FocusBody(id) => {
+                self.system.release_possession();
+                self.ui_state.show_chat_input = false;
+                self.camera.focus_on_body(id, &self.system);
+            }
+            UiCommand::ToggleCameraMode => {
+                self.system.release_possession();
+                self.ui_state.show_chat_input = false;
+                self.camera.toggle_mode(&self.system);
+            }
             UiCommand::ToggleDigMode => self.ui_state.dig_mode = !self.ui_state.dig_mode,
             UiCommand::ToggleFreeRoamGravity => {
                 self.camera.gravity_enabled = !self.camera.gravity_enabled
@@ -331,10 +339,42 @@ impl SimAppState {
             UiCommand::ToggleFollowColonist(cid) => {
                 self.camera.toggle_follow_colonist(cid, &self.system);
             }
+            UiCommand::PossessColonist(cid) => {
+                if self.system.possess_colonist(cid) {
+                    self.ui_state.selected_entity = Some(PickedEntity::Colonist(cid));
+                    self.ui_state.dig_mode = false;
+                    self.ui_state.show_chat_input = false;
+                    self.camera.focus_possessed_colonist(cid, &self.system);
+                }
+            }
+            UiCommand::ReleasePossession => {
+                self.system.release_possession();
+                self.ui_state.show_chat_input = false;
+                self.camera.follow_colonist_id = None;
+            }
+            UiCommand::PossessedAction(act) => {
+                let is_attack = matches!(act, PlayerAction::Attack);
+                let _ = self.system.perform_possessed_action(act);
+                if let Some(pid) = self.system.possessed_colonist_id {
+                    if let Some(c) = self.system.colonists.iter().find(|c| c.id == pid && c.alive) {
+                        if let Some(b) = self.system.bodies.get(c.body_id) {
+                            let wp = b.local_to_world_pos(c.local_pos + c.local_up() * 0.55);
+                            let w_up = (b.rot * c.local_up().as_dvec3()).as_vec3();
+                            let col = if is_attack {
+                                [1.0, 0.35, 0.25, 0.9]
+                            } else {
+                                [0.35, 0.92, 0.72, 0.85]
+                            };
+                            self.renderer.particles.spawn_burst(wp, w_up, col, 6, 0.14, 0.65, 2.2);
+                        }
+                    }
+                }
+            }
             UiCommand::RegenerateWorld(cfg) => {
                 self.system = SolarSystem::new(cfg);
                 self.renderer.clear_chunks();
                 self.ui_state.selected_entity = None;
+                self.ui_state.show_chat_input = false;
                 self.camera.focus_on_body(2, &self.system);
             }
         }
@@ -424,6 +464,21 @@ impl SimAppState {
         cam_in.scroll_delta =
             self.scroll_accum + touch_delta.pinch_zoom + self.ui_state.virtual_input.zoom_delta;
         self.scroll_accum = 0.0;
+
+        if self.system.possessed_colonist_id.is_some() {
+            let cam_fwd = (-(self.camera.orient * glam::DVec3::Z)).as_vec3();
+            let cam_right = (self.camera.orient * glam::DVec3::X).as_vec3();
+            self.system.move_possessed_colonist(
+                cam_fwd,
+                cam_right,
+                cam_in.forward as f32,
+                cam_in.right as f32,
+                cam_in.boost,
+                dt_real as f32,
+            );
+            cam_in.forward = 0.0;
+            cam_in.right = 0.0;
+        }
 
         self.camera.update(dt_real, &cam_in, &self.system);
 
@@ -630,33 +685,67 @@ impl SimAppState {
                     if kev.state == ElementState::Pressed {
                         self.keys.insert(code);
                         if !kev.repeat && !self.egui_ctx.wants_keyboard_input() {
-                            match code {
-                                KeyCode::Tab => self.camera.toggle_mode(&self.system),
-                                KeyCode::KeyX => self.ui_state.dig_mode = !self.ui_state.dig_mode,
-                                KeyCode::Escape => self.ui_state.dig_mode = false,
-                                KeyCode::KeyV => {
-                                    if self.camera.mode == CameraMode::FreeRoam6Dof {
-                                        self.camera.match_nearest_velocity(&self.system);
+                            if self.system.possessed_colonist_id.is_some() {
+                                match code {
+                                    KeyCode::KeyE => {
+                                        self.apply_ui_command(UiCommand::PossessedAction(
+                                            PlayerAction::Work,
+                                        ));
                                     }
-                                }
-                                KeyCode::KeyG => {
-                                    if self.camera.mode == CameraMode::FreeRoam6Dof {
-                                        self.camera.gravity_enabled = !self.camera.gravity_enabled;
+                                    KeyCode::KeyR => {
+                                        self.apply_ui_command(UiCommand::PossessedAction(
+                                            PlayerAction::Chat(None),
+                                        ));
                                     }
-                                }
-                                KeyCode::KeyF => {
-                                    if let Some(PickedEntity::Colonist(cid)) =
-                                        self.ui_state.selected_entity
-                                    {
-                                        self.camera.toggle_follow_colonist(cid, &self.system);
+                                    KeyCode::Space => {
+                                        self.apply_ui_command(UiCommand::PossessedAction(
+                                            PlayerAction::Attack,
+                                        ));
                                     }
+                                    KeyCode::Escape | KeyCode::KeyP => {
+                                        self.apply_ui_command(UiCommand::ReleasePossession);
+                                    }
+                                    KeyCode::Tab => {
+                                        self.apply_ui_command(UiCommand::ToggleCameraMode);
+                                    }
+                                    _ => {}
                                 }
-                                KeyCode::Digit1 => self.camera.focus_on_body(0, &self.system),
-                                KeyCode::Digit2 => self.camera.focus_on_body(1, &self.system),
-                                KeyCode::Digit3 => self.camera.focus_on_body(2, &self.system),
-                                KeyCode::Digit4 => self.camera.focus_on_body(3, &self.system),
-                                KeyCode::Digit5 => self.camera.focus_on_body(4, &self.system),
-                                _ => {}
+                            } else {
+                                match code {
+                                    KeyCode::Tab => self.camera.toggle_mode(&self.system),
+                                    KeyCode::KeyX => self.ui_state.dig_mode = !self.ui_state.dig_mode,
+                                    KeyCode::Escape => self.ui_state.dig_mode = false,
+                                    KeyCode::KeyV => {
+                                        if self.camera.mode == CameraMode::FreeRoam6Dof {
+                                            self.camera.match_nearest_velocity(&self.system);
+                                        }
+                                    }
+                                    KeyCode::KeyG => {
+                                        if self.camera.mode == CameraMode::FreeRoam6Dof {
+                                            self.camera.gravity_enabled = !self.camera.gravity_enabled;
+                                        }
+                                    }
+                                    KeyCode::KeyF => {
+                                        if let Some(PickedEntity::Colonist(cid)) =
+                                            self.ui_state.selected_entity
+                                        {
+                                            self.camera.toggle_follow_colonist(cid, &self.system);
+                                        }
+                                    }
+                                    KeyCode::KeyP => {
+                                        if let Some(PickedEntity::Colonist(cid)) =
+                                            self.ui_state.selected_entity
+                                        {
+                                            self.apply_ui_command(UiCommand::PossessColonist(cid));
+                                        }
+                                    }
+                                    KeyCode::Digit1 => self.camera.focus_on_body(0, &self.system),
+                                    KeyCode::Digit2 => self.camera.focus_on_body(1, &self.system),
+                                    KeyCode::Digit3 => self.camera.focus_on_body(2, &self.system),
+                                    KeyCode::Digit4 => self.camera.focus_on_body(3, &self.system),
+                                    KeyCode::Digit5 => self.camera.focus_on_body(4, &self.system),
+                                    _ => {}
+                                }
                             }
                         }
                     } else {

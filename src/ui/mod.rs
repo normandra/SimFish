@@ -1,6 +1,6 @@
 use crate::camera::{CameraController, CameraMode};
 use crate::sim::society::{pair_key, RelationKind};
-use crate::sim::solar_system::{PickedEntity, RaycastResult, SolarSystem};
+use crate::sim::solar_system::{PickedEntity, PlayerAction, RaycastResult, SolarSystem};
 use crate::sim::world_config::{DetailLevel, StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
 
@@ -37,6 +37,9 @@ pub enum UiCommand {
     SelectPlaceBlock(BlockId),
     SelectEntity(Option<PickedEntity>),
     ToggleFollowColonist(u64),
+    PossessColonist(u64),
+    ReleasePossession,
+    PossessedAction(PlayerAction),
     RegenerateWorld(WorldGenConfig),
 }
 
@@ -53,6 +56,8 @@ pub struct UiState {
     pub show_history_drawer: bool,
     pub society_tab: SocietyTab,
     pub selected_entity: Option<PickedEntity>,
+    pub show_chat_input: bool,
+    pub chat_draft: String,
     pub draft_config: WorldGenConfig,
     pub draft_seed_str: String,
     pub last_chunks_drawn: usize,
@@ -76,6 +81,8 @@ impl UiState {
             show_history_drawer: false,
             society_tab: SocietyTab::Roster,
             selected_entity: None,
+            show_chat_input: false,
+            chat_draft: String::new(),
             draft_config: config,
             draft_seed_str,
             last_chunks_drawn: 0,
@@ -164,6 +171,21 @@ fn chip_button(ui: &mut egui::Ui, label: &str, active: bool, touch_tall: bool) -
     chip_button_sized(ui, label, active, egui::vec2(28.0, h))
 }
 
+fn tinted_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    fill: egui::Color32,
+    text_col: egui::Color32,
+    touch_tall: bool,
+) -> egui::Response {
+    let h = if touch_tall { 31.0 } else { 25.0 };
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).size(12.0).strong().color(text_col))
+            .fill(fill)
+            .min_size(egui::vec2(28.0, h)),
+    )
+}
+
 fn draw_virtual_thumbstick(ui: &mut egui::Ui, radius: f32) -> (f64, f64) {
     let size = egui::vec2(radius * 2.0, radius * 2.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
@@ -242,23 +264,24 @@ pub fn draw_ui(
     ui_state.virtual_input = VirtualTouchInput::default();
 
     let screen = ctx.screen_rect();
-    let narrow = screen.width() < 640.0;
-    let show_touch_pads = ui_state.touch_mode || narrow;
+    let narrow = screen.width() < 760.0;
+    let show_touch_pads = ui_state.touch_mode || screen.width() < 640.0;
+    let possessing = system.possessed_colonist_id;
 
-    // 1. Compact Responsive Top Toolbar
-    let toolbar_resp = egui::Area::new(egui::Id::new("top_toolbar"))
+    // 1A. Top-Left Group: World & Time Bar (Sim Day, Time Speed, Celestial Body Focus)
+    let world_bar_resp = egui::Area::new(egui::Id::new("world_time_bar"))
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(10.0, 8.0))
         .show(ctx, |ui| {
             let max_w = (screen.width() - 20.0).max(200.0);
             ui.set_max_width(max_w);
             egui::Frame::NONE
-                .fill(egui::Color32::from_rgba_unmultiplied(16, 18, 25, 234))
+                .fill(egui::Color32::from_rgba_unmultiplied(15, 18, 26, 236))
                 .stroke(egui::Stroke::new(
                     1.0_f32,
                     egui::Color32::from_rgba_unmultiplied(245, 200, 110, 64),
                 ))
                 .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(8, 6))
+                .inner_margin(egui::Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -289,14 +312,58 @@ pub fn draw_ui(
                                 2 => "Terra",
                                 _ => b.name,
                             };
-                            let active =
-                                camera.mode == CameraMode::PlanetOrbit && camera.focus_body == b.id;
+                            let active = possessing.is_none()
+                                && camera.mode == CameraMode::PlanetOrbit
+                                && camera.focus_body == b.id;
                             if chip_button(ui, short, active, show_touch_pads).clicked() {
                                 cmds.push(UiCommand::FocusBody(b.id));
                             }
                         }
+                    });
+                });
+        });
 
-                        ui.separator();
+    let world_bottom = world_bar_resp.response.rect.bottom();
+
+    // 1B. Top-Right Group: Modes, Society & System Bar (Desktop: Top-Right; Mobile: Stacked cleanly below World bar)
+    let (modes_anchor, modes_off) = if narrow {
+        (egui::Align2::LEFT_TOP, egui::vec2(10.0, world_bottom + 6.0))
+    } else {
+        (egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 8.0))
+    };
+    let modes_bar_resp = egui::Area::new(egui::Id::new("modes_views_bar"))
+        .anchor(modes_anchor, modes_off)
+        .show(ctx, |ui| {
+            let max_w = (screen.width() - 20.0).max(200.0);
+            ui.set_max_width(max_w);
+            egui::Frame::NONE
+                .fill(egui::Color32::from_rgba_unmultiplied(15, 18, 26, 236))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgba_unmultiplied(110, 198, 248, 68),
+                ))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(pid) = possessing {
+                            let pname = system
+                                .colonists
+                                .iter()
+                                .find(|c| c.id == pid)
+                                .map_or("Human", |c| c.name.as_str());
+                            if tinted_button(
+                                ui,
+                                &format!("Playing: {}", pname),
+                                egui::Color32::from_rgb(42, 178, 162),
+                                egui::Color32::from_rgb(12, 18, 20),
+                                show_touch_pads,
+                            )
+                            .clicked()
+                            {
+                                cmds.push(UiCommand::SelectEntity(Some(PickedEntity::Colonist(pid))));
+                            }
+                        }
 
                         let cam_lbl = match camera.mode {
                             CameraMode::PlanetOrbit => "Orbit",
@@ -317,17 +384,21 @@ pub fn draw_ui(
                             cmds.push(UiCommand::ToggleDigMode);
                         }
 
+                        ui.separator();
+
                         if chip_button(ui, "History", ui_state.show_history_drawer, show_touch_pads)
                             .clicked()
                         {
                             ui_state.show_history_drawer = !ui_state.show_history_drawer;
                         }
 
-                        if chip_button(ui, "Bonds", ui_state.show_colony_drawer, show_touch_pads)
+                        if chip_button(ui, "Society", ui_state.show_colony_drawer, show_touch_pads)
                             .clicked()
                         {
                             ui_state.show_colony_drawer = !ui_state.show_colony_drawer;
                         }
+
+                        ui.separator();
 
                         if chip_button(ui, "New", ui_state.show_world_modal, show_touch_pads)
                             .clicked()
@@ -342,8 +413,14 @@ pub fn draw_ui(
                 });
         });
 
-    // Dynamic vertical offset measured directly from top toolbar rect so wrapped mobile rows never overlap!
-    let narrow_top_y = (toolbar_resp.response.rect.bottom() + 6.0).max(if narrow { 92.0 } else { 48.0 });
+    let modes_bottom = modes_bar_resp.response.rect.bottom();
+    let left_top_y = if narrow {
+        modes_bottom + 6.0
+    } else {
+        world_bottom + 6.0
+    };
+    let right_top_y = modes_bottom + 6.0;
+    let narrow_top_y = left_top_y;
     let mut narrow_after_telemetry_y = narrow_top_y;
 
     // 2. Outer Wilds Free-Roam Telemetry HUD
@@ -419,6 +496,7 @@ pub fn draw_ui(
     }
 
     // 3. Dig Mode Palette + Tap/Mouse Action Toggle (Break / Place)
+    let mut dig_bottom_y = right_top_y;
     if ui_state.dig_mode {
         let anchor_dir = if narrow {
             egui::Align2::LEFT_TOP
@@ -428,9 +506,9 @@ pub fn draw_ui(
         let off = if narrow {
             egui::vec2(10.0, narrow_after_telemetry_y)
         } else {
-            egui::vec2(-10.0, 8.0)
+            egui::vec2(-10.0, right_top_y)
         };
-        egui::Area::new(egui::Id::new("dig_panel"))
+        let dig_resp = egui::Area::new(egui::Id::new("dig_panel"))
             .anchor(anchor_dir, off)
             .show(ctx, |ui| {
                 ui.set_max_width(if narrow { (screen.width() - 20.0).min(265.0) } else { 255.0 });
@@ -528,6 +606,10 @@ pub fn draw_ui(
                         }
                     });
             });
+        dig_bottom_y = dig_resp.response.rect.bottom() + 6.0;
+        if narrow {
+            narrow_after_telemetry_y = dig_bottom_y;
+        }
     }
 
     // 3b-i. World History Highlights Chronicle Drawer
@@ -678,6 +760,7 @@ pub fn draw_ui(
                                             ui_state.selected_entity,
                                             Some(PickedEntity::Colonist(id)) if id == c.id
                                         );
+                                        let is_possessed = possessing == Some(c.id);
                                         ui.horizontal(|ui| {
                                             if chip_button(ui, &c.name, selected, show_touch_pads)
                                                 .clicked()
@@ -685,6 +768,29 @@ pub fn draw_ui(
                                                 cmds.push(UiCommand::SelectEntity(Some(
                                                     PickedEntity::Colonist(c.id),
                                                 )));
+                                            }
+                                            if tinted_button(
+                                                ui,
+                                                if is_possessed { "Playing" } else { "Play" },
+                                                if is_possessed {
+                                                    egui::Color32::from_rgb(42, 178, 162)
+                                                } else {
+                                                    egui::Color32::from_rgb(42, 54, 72)
+                                                },
+                                                if is_possessed {
+                                                    egui::Color32::from_rgb(12, 18, 20)
+                                                } else {
+                                                    egui::Color32::from_rgb(180, 232, 224)
+                                                },
+                                                show_touch_pads,
+                                            )
+                                            .clicked()
+                                            {
+                                                if is_possessed {
+                                                    cmds.push(UiCommand::ReleasePossession);
+                                                } else {
+                                                    cmds.push(UiCommand::PossessColonist(c.id));
+                                                }
                                             }
                                             ui.label(
                                                 egui::RichText::new(c.action.label())
@@ -903,7 +1009,7 @@ pub fn draw_ui(
             });
     }
 
-    // 3c. Selected Colonist or Structure Inspector Card
+    // 3c. Selected Colonist or Structure Inspector Card (anchored below Top-Right Modes / Dig Panel)
     if let Some(sel) = ui_state.selected_entity.clone() {
         let insp_anchor = if narrow {
             egui::Align2::LEFT_TOP
@@ -913,14 +1019,14 @@ pub fn draw_ui(
         let insp_off = if narrow {
             egui::vec2(10.0, narrow_after_telemetry_y)
         } else if ui_state.dig_mode {
-            egui::vec2(-10.0, 215.0)
+            egui::vec2(-10.0, dig_bottom_y)
         } else {
-            egui::vec2(-10.0, 8.0)
+            egui::vec2(-10.0, right_top_y)
         };
         egui::Area::new(egui::Id::new("entity_inspector"))
             .anchor(insp_anchor, insp_off)
             .show(ctx, |ui| {
-                ui.set_max_width((screen.width() - 20.0).min(272.0));
+                ui.set_max_width((screen.width() - 20.0).min(280.0));
                 egui::Frame::NONE
                     .fill(egui::Color32::from_rgba_unmultiplied(15, 18, 26, 240))
                     .stroke(egui::Stroke::new(
@@ -932,7 +1038,8 @@ pub fn draw_ui(
                     .show(ui, |ui| match sel {
                         PickedEntity::Colonist(cid) => {
                             if let Some(col) = system.colonists.iter().find(|c| c.id == cid) {
-                                ui.horizontal(|ui| {
+                                let is_possessed = possessing == Some(cid);
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         egui::RichText::new(format!(
                                             "{} · {}y",
@@ -943,6 +1050,27 @@ pub fn draw_ui(
                                         .size(13.0)
                                         .color(egui::Color32::from_rgb(248, 210, 128)),
                                     );
+                                    if col.alive {
+                                        if tinted_button(
+                                            ui,
+                                            if is_possessed { "Release" } else { "Possess" },
+                                            if is_possessed {
+                                                egui::Color32::from_rgb(206, 84, 72)
+                                            } else {
+                                                egui::Color32::from_rgb(42, 178, 162)
+                                            },
+                                            egui::Color32::from_rgb(14, 16, 18),
+                                            show_touch_pads,
+                                        )
+                                        .clicked()
+                                        {
+                                            if is_possessed {
+                                                cmds.push(UiCommand::ReleasePossession);
+                                            } else {
+                                                cmds.push(UiCommand::PossessColonist(cid));
+                                            }
+                                        }
+                                    }
                                     let following = camera.follow_colonist_id == Some(cid);
                                     if chip_button(ui, "Follow [F]", following, show_touch_pads)
                                         .clicked()
@@ -953,14 +1081,19 @@ pub fn draw_ui(
                                         cmds.push(UiCommand::SelectEntity(None));
                                     }
                                 });
+                                let mode_line = if is_possessed {
+                                    "Player Controlled".to_string()
+                                } else {
+                                    format!("{} -> {}", col.goal.label(), col.action.label())
+                                };
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} -> {}",
-                                        col.goal.label(),
-                                        col.action.label()
-                                    ))
+                                    egui::RichText::new(mode_line)
                                     .size(11.0)
-                                    .color(egui::Color32::from_rgb(176, 216, 242)),
+                                    .color(if is_possessed {
+                                        egui::Color32::from_rgb(104, 240, 224)
+                                    } else {
+                                        egui::Color32::from_rgb(176, 216, 242)
+                                    }),
                                 );
                                 let tribe_lbl = col
                                     .tribe_id
@@ -980,6 +1113,12 @@ pub fn draw_ui(
                                         .color(egui::Color32::from_rgb(185, 192, 206)),
                                 );
                                 ui.add_space(3.0);
+                                draw_need_bar(
+                                    ui,
+                                    "Health",
+                                    col.health,
+                                    egui::Color32::from_rgb(228, 92, 92),
+                                );
                                 draw_need_bar(
                                     ui,
                                     "Food",
@@ -1062,9 +1201,218 @@ pub fn draw_ui(
             });
     }
 
-    // 4. Mobile Touch Virtual Controls (Bottom-Left Thumbstick + Bottom-Right Thrusters / Zoom)
+    // 3d. Human Possession Action Dock (Desktop: Bottom-Center; Mobile: Clean Top Strip)
+    if let Some(pid) = possessing {
+        if let Some(col) = system.colonists.iter().find(|c| c.id == pid && c.alive) {
+            let (dock_anchor, dock_off, dock_max_w) = if show_touch_pads {
+                (
+                    egui::Align2::LEFT_TOP,
+                    egui::vec2(10.0, narrow_after_telemetry_y),
+                    (screen.width() - 20.0).min(460.0),
+                )
+            } else {
+                (
+                    egui::Align2::CENTER_BOTTOM,
+                    egui::vec2(0.0, -10.0),
+                    (screen.width() - 40.0).min(660.0),
+                )
+            };
+            egui::Area::new(egui::Id::new("possession_dock"))
+                .anchor(dock_anchor, dock_off)
+                .show(ctx, |ui| {
+                    ui.set_max_width(dock_max_w);
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_rgba_unmultiplied(12, 18, 24, 242))
+                        .stroke(egui::Stroke::new(
+                            1.2_f32,
+                            egui::Color32::from_rgba_unmultiplied(64, 224, 208, 118),
+                        ))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            if let Some(last_line) = system.possession_feed.front() {
+                                ui.label(
+                                    egui::RichText::new(last_line)
+                                        .size(11.0)
+                                        .color(egui::Color32::from_rgb(138, 236, 220)),
+                                );
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} · HP {:.0}% · {} · W:{} S:{} I:{} F:{}",
+                                        col.name,
+                                        col.health,
+                                        col.weapon.label(),
+                                        col.wood,
+                                        col.stone,
+                                        col.iron,
+                                        col.food
+                                    ))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(236, 240, 246)),
+                                );
+                                if tinted_button(
+                                    ui,
+                                    "Release [Esc]",
+                                    egui::Color32::from_rgb(92, 42, 46),
+                                    egui::Color32::from_rgb(245, 218, 218),
+                                    show_touch_pads,
+                                )
+                                .clicked()
+                                {
+                                    cmds.push(UiCommand::ReleasePossession);
+                                }
+                            });
+                            ui.add_space(3.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if chip_button(ui, "Work [E]", false, show_touch_pads).clicked() {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::Work));
+                                }
+                                if chip_button(ui, "Eat", false, show_touch_pads).clicked() {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::Eat));
+                                }
+                                if chip_button(ui, "Rest", false, show_touch_pads).clicked() {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::Rest));
+                                }
+                                ui.separator();
+                                if chip_button(ui, "Fire", false, show_touch_pads).clicked() {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::BuildCampfire));
+                                }
+                                if chip_button(ui, "Shelter", false, show_touch_pads).clicked() {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::BuildShelter));
+                                }
+                                if chip_button(ui, "Farm", false, show_touch_pads).clicked() {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::PlantCrop));
+                                }
+                                if chip_button(ui, "Craft", false, show_touch_pads).clicked() {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::CraftWeapon));
+                                }
+                                ui.separator();
+                                if chip_button(
+                                    ui,
+                                    "Chat [R]",
+                                    ui_state.show_chat_input,
+                                    show_touch_pads,
+                                )
+                                .clicked()
+                                {
+                                    ui_state.show_chat_input = !ui_state.show_chat_input;
+                                }
+                                if tinted_button(
+                                    ui,
+                                    "Attack [Space]",
+                                    egui::Color32::from_rgb(196, 62, 54),
+                                    egui::Color32::from_rgb(252, 244, 240),
+                                    show_touch_pads,
+                                )
+                                .clicked()
+                                {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::Attack));
+                                }
+                            });
+                            if ui_state.show_chat_input {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    let te = ui.add(
+                                        egui::TextEdit::singleline(&mut ui_state.chat_draft)
+                                            .desired_width((dock_max_w - 175.0).max(110.0))
+                                            .hint_text("Say something to a nearby colonist..."),
+                                    );
+                                    let enter_hit = te.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    if enter_hit
+                                        || chip_button(ui, "Send", true, show_touch_pads).clicked()
+                                    {
+                                        let txt = std::mem::take(&mut ui_state.chat_draft);
+                                        cmds.push(UiCommand::PossessedAction(PlayerAction::Chat(
+                                            Some(txt),
+                                        )));
+                                        ui_state.show_chat_input = false;
+                                    }
+                                    if chip_button(ui, "Wave", false, show_touch_pads).clicked() {
+                                        cmds.push(UiCommand::PossessedAction(PlayerAction::Chat(
+                                            None,
+                                        )));
+                                        ui_state.show_chat_input = false;
+                                    }
+                                });
+                            }
+                        });
+                });
+        }
+    }
+
+    // 4. Mobile Touch Virtual Controls (Possessed Walk+Actions OR Free-Roam Thrusters OR Orbit Zoom)
     if show_touch_pads {
-        if camera.mode == CameraMode::FreeRoam6Dof {
+        if possessing.is_some() {
+            let stick_pos = egui::pos2(12.0, (screen.height() - 118.0).max(120.0));
+            egui::Area::new(egui::Id::new("touch_walk_stick"))
+                .fixed_pos(stick_pos)
+                .show(ctx, |ui| {
+                    let (fwd, right) = draw_virtual_thumbstick(ui, 52.0);
+                    ui_state.virtual_input.forward = fwd;
+                    ui_state.virtual_input.right = right;
+                });
+
+            let act_pos = egui::pos2(
+                (screen.width() - 96.0).max(140.0),
+                (screen.height() - 174.0).max(120.0),
+            );
+            egui::Area::new(egui::Id::new("touch_possess_actions"))
+                .fixed_pos(act_pos)
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_rgba_unmultiplied(12, 18, 24, 212))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            egui::Color32::from_rgba_unmultiplied(64, 224, 208, 96),
+                        ))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(8, 8))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                if chip_button_sized(ui, "WORK", false, egui::vec2(70.0, 34.0))
+                                    .clicked()
+                                {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::Work));
+                                }
+                                if chip_button_sized(ui, "CHAT", false, egui::vec2(70.0, 34.0))
+                                    .clicked()
+                                {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::Chat(None)));
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("ATK")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(egui::Color32::from_rgb(196, 62, 54))
+                                        .min_size(egui::vec2(70.0, 34.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    cmds.push(UiCommand::PossessedAction(PlayerAction::Attack));
+                                }
+                                if chip_button_sized(
+                                    ui,
+                                    "SPRINT",
+                                    ui_state.touch_boost_latched,
+                                    egui::vec2(70.0, 32.0),
+                                )
+                                .clicked()
+                                {
+                                    ui_state.touch_boost_latched = !ui_state.touch_boost_latched;
+                                }
+                                ui_state.virtual_input.boost = ui_state.touch_boost_latched;
+                            });
+                        });
+                });
+        } else if camera.mode == CameraMode::FreeRoam6Dof {
             let stick_pos = egui::pos2(12.0, (screen.height() - 118.0).max(120.0));
             egui::Area::new(egui::Id::new("touch_thumbstick"))
                 .fixed_pos(stick_pos)
@@ -1186,6 +1534,8 @@ pub fn draw_ui(
                             ("WASD + Space/C", "Thrusters (or on-screen pads)"),
                             ("V / G / Shift", "Match Velocity / Gravity / Boost"),
                             ("1 - 5 / X", "Focus Worlds / Toggle Dig Mode"),
+                            ("Possess / P / Esc", "Take or release control of a colonist"),
+                            ("WASD / E / R / Space", "Walk / Work / Chat / Attack while possessed"),
                         ] {
                             ui.label(
                                 egui::RichText::new(k)

@@ -288,6 +288,7 @@ pub fn step_society(
                     walk_phase: 0.0,
                     alive: true,
                     birth_day: day_count,
+                    player_controlled: false,
                     death_day: None,
                     cause_of_death: None,
                     age_days: 0.0,

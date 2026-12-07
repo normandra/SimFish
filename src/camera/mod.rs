@@ -94,6 +94,31 @@ impl CameraController {
         }
     }
 
+    pub fn focus_possessed_colonist(&mut self, colonist_id: u64, system: &SolarSystem) {
+        if let Some(col) = system.colonists.iter().find(|c| c.id == colonist_id && c.alive) {
+            self.focus_body = col.body_id;
+            self.follow_colonist_id = Some(colonist_id);
+            self.mode = CameraMode::PlanetOrbit;
+            self.match_velocity_enabled = false;
+            self.orbit_distance = 5.8;
+            if let Some(b) = system.bodies.get(col.body_id) {
+                let w_up = (b.rot * col.local_up().as_dvec3()).normalize();
+                let w_fwd = (b.rot * col.facing.as_dvec3())
+                    .try_normalize()
+                    .unwrap_or_else(|| {
+                        let rv = if w_up.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+                        w_up.cross(rv).normalize()
+                    });
+                let back = (-w_fwd * 0.88 + w_up * 0.44).normalize();
+                let right = w_up.cross(back).normalize();
+                let cam_up = back.cross(right).normalize();
+                self.orbit_rot =
+                    DQuat::from_mat3(&glam::DMat3::from_cols(right, cam_up, back)).normalize();
+            }
+            self.sync_orbit_pose(system);
+        }
+    }
+
     pub fn toggle_follow_colonist(&mut self, colonist_id: u64, system: &SolarSystem) {
         if self.follow_colonist_id == Some(colonist_id) {
             self.focus_on_body(self.focus_body, system);
@@ -167,8 +192,13 @@ impl CameraController {
     pub fn update(&mut self, dt_real: f64, input: &CameraInput, system: &SolarSystem) {
         let dt = dt_real.clamp(0.0, 0.05);
 
+        let possessing = system.possessed_colonist_id.is_some();
+
         match self.mode {
             CameraMode::PlanetOrbit => {
+                if possessing {
+                    self.follow_colonist_id = system.possessed_colonist_id;
+                }
                 if input.look_delta[0].abs() > 1e-4 || input.look_delta[1].abs() > 1e-4 {
                     let sens = 0.0048_f64;
                     let yaw = -(input.look_delta[0] as f64) * sens;
@@ -182,8 +212,12 @@ impl CameraController {
                             .normalize();
                 }
 
-                // WASD orbits gently around sphere too
-                if input.forward.abs() > 0.01 || input.right.abs() > 0.01 || input.roll.abs() > 0.01 {
+                // WASD orbits around the world only when NOT driving a possessed colonist
+                if !possessing
+                    && (input.forward.abs() > 0.01
+                        || input.right.abs() > 0.01
+                        || input.roll.abs() > 0.01)
+                {
                     let rate = 1.35 * dt;
                     let loc_right = self.orbit_rot * DVec3::X;
                     let loc_up = self.orbit_rot * DVec3::Y;
@@ -192,6 +226,26 @@ impl CameraController {
                         * DQuat::from_axis_angle(loc_right, input.forward * rate)
                         * DQuat::from_axis_angle(loc_fwd, input.roll * rate * 1.1);
                     self.orbit_rot = (q * self.orbit_rot).normalize();
+                }
+
+                // Keep third-person horizon level with the colonist's local planet up while walking on sphere
+                if possessing {
+                    if let Some(pid) = system.possessed_colonist_id {
+                        if let Some(col) = system.colonists.iter().find(|c| c.id == pid && c.alive) {
+                            if let Some(b) = system.bodies.get(col.body_id) {
+                                let w_up = (b.rot * col.local_up().as_dvec3()).normalize();
+                                let back = (self.orbit_rot * DVec3::Z).normalize();
+                                let new_right = w_up.cross(back);
+                                if new_right.length_squared() > 0.02 {
+                                    let r = new_right.normalize();
+                                    let u = back.cross(r).normalize();
+                                    self.orbit_rot =
+                                        DQuat::from_mat3(&glam::DMat3::from_cols(r, u, back))
+                                            .normalize();
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if input.roll_delta.abs() > 1e-4 {
@@ -203,15 +257,20 @@ impl CameraController {
 
                 if input.scroll_delta.abs() > 1e-4 {
                     let factor = (1.0 - (input.scroll_delta as f64) * 0.11).clamp(0.75, 1.35);
-                    let min_z = if self.follow_colonist_id.is_some() {
-                        3.5
+                    let (min_z, max_z) = if possessing {
+                        (3.2, 18.0)
+                    } else if self.follow_colonist_id.is_some() {
+                        (3.5, 3600.0)
                     } else {
-                        system
-                            .bodies
-                            .get(self.focus_body)
-                            .map_or(18.0, |b| b.surface_outer_radius() + 3.5)
+                        (
+                            system
+                                .bodies
+                                .get(self.focus_body)
+                                .map_or(18.0, |b| b.surface_outer_radius() + 3.5),
+                            3600.0,
+                        )
                     };
-                    self.orbit_distance = (self.orbit_distance * factor).clamp(min_z, 3600.0);
+                    self.orbit_distance = (self.orbit_distance * factor).clamp(min_z, max_z);
                 }
 
                 self.sync_orbit_pose(system);

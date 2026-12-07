@@ -266,7 +266,7 @@ fn run_screenshot_suite(out_dir: PathBuf) {
     cam8.orbit_distance = 620.0;
     cam8.sync_orbit_pose(&system);
     cam8.update(0.0, &Default::default(), &system);
-    let mut ui8 = UiState::new(cfg);
+    let mut ui8 = UiState::new(cfg.clone());
     render_screenshot_frame(
         &mut renderer,
         &egui_ctx,
@@ -278,6 +278,36 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         720,
         &out_dir.join("rust_zoomed_out_lod.png"),
     );
+
+    // 9. Human Possession Third-Person View + Reworked Grouped HUD & Action Dock
+    if let Some(c0_id) = sys6.colonists.first().map(|c| c.id) {
+        renderer.clear_chunks();
+        sys6.possess_colonist(c0_id);
+        let _ = sys6.perform_possessed_action(simfish::sim::solar_system::PlayerAction::Work);
+        if sys6.colonists.len() > 1 {
+            let p0 = sys6.colonists[0].local_pos;
+            sys6.colonists[1].local_pos = p0;
+            let _ = sys6.perform_possessed_action(simfish::sim::solar_system::PlayerAction::Chat(Some(
+                "Gather timber by the meadow!".to_string(),
+            )));
+        }
+        let mut cam9 = CameraController::new();
+        cam9.focus_possessed_colonist(c0_id, &sys6);
+        cam9.update(0.0, &Default::default(), &sys6);
+        let mut ui9 = UiState::new(cfg);
+        ui9.selected_entity = Some(PickedEntity::Colonist(c0_id));
+        render_screenshot_frame(
+            &mut renderer,
+            &egui_ctx,
+            &mut ui9,
+            &mut sys6,
+            &cam9,
+            None,
+            1280,
+            720,
+            &out_dir.join("rust_possession_hud.png"),
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -84,6 +84,7 @@ pub struct Colonist {
     pub facing: Vec3,
     pub walk_phase: f32,
     pub alive: bool,
+    pub player_controlled: bool,
     pub birth_day: u32,
     pub death_day: Option<u32>,
     pub cause_of_death: Option<String>,
@@ -192,6 +193,7 @@ impl Colonist {
             facing,
             walk_phase: (idx as f32) * 0.9,
             alive: true,
+            player_controlled: false,
             birth_day: 1,
             death_day: None,
             cause_of_death: None,
@@ -540,6 +542,13 @@ pub fn step_colonists(
             colonists[i].health = (colonists[i].health - dt_f * 1.6).max(0.0);
         } else if colonists[i].hunger > 35.0 && colonists[i].warmth > 25.0 {
             colonists[i].health = (colonists[i].health + dt_f * 0.65).min(100.0);
+        }
+
+        if colonists[i].player_controlled {
+            let snap_dir = colonists[i].local_pos.normalize_or_zero();
+            let snap_r = vol.ground_radius_at_dir(snap_dir);
+            colonists[i].local_pos = snap_dir * (snap_r + 0.04);
+            continue;
         }
 
         // Closest peer for local social / face-to-face teaching
