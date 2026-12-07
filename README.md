@@ -4,7 +4,7 @@ A high-performance 3D **Dwarf-Fortress × Outer-Wilds** voxel solar-system simul
 
 > **Legacy Godot 4.7.2 Prototype:** Archived cleanly at git branch [`godot-archive`](https://github.com/normandra/SimFish/tree/godot-archive) and tag `v1-godot-archive`.
 
-- **Live HTML5 / WebAssembly Demo:** https://normandra.github.io/SimFish/
+- **Live HTML5 / WebAssembly PWA:** https://normandra.github.io/SimFish/ *(installable offline Progressive Web App on Desktop, Android, and iOS)*
 - **Repository:** https://github.com/normandra/SimFish
 - **Rewrite Milestones Completed:** `#11` – `#16`
 

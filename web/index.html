@@ -6,8 +6,31 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
+    <meta
+      name="description"
+      content="Procedural micro-voxel solar system and colony simulation in Rust + wgpu."
+    />
+    <meta name="theme-color" content="#05070e" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="SimFish" />
     <meta name="mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="192x192"
+      href="./icons/icon-192.png"
+    />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="./icons/apple-touch-icon.png"
+    />
     <title>SimFish — Voxel Solar System (Rust + wgpu)</title>
     <style>
       html,
@@ -67,12 +90,60 @@
         font-size: 13px;
         color: #aeb6c8;
       }
+      #pwa-install-pill {
+        position: fixed;
+        top: calc(env(safe-area-inset-top, 0px) + 10px);
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 20;
+        display: none;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px 6px 12px;
+        border-radius: 999px;
+        background: rgba(14, 19, 34, 0.92);
+        border: 1px solid rgba(248, 210, 128, 0.42);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        font-size: 12px;
+        color: #ebe6dc;
+      }
+      #pwa-install-pill.visible {
+        display: inline-flex;
+      }
+      #pwa-install-btn {
+        appearance: none;
+        border: none;
+        border-radius: 999px;
+        background: #f8d280;
+        color: #0b1020;
+        font-weight: 700;
+        font-size: 12px;
+        padding: 4px 10px;
+        cursor: pointer;
+      }
+      #pwa-dismiss-btn {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: #9ba5ba;
+        font-size: 16px;
+        line-height: 1;
+        padding: 2px 4px;
+        cursor: pointer;
+      }
     </style>
   </head>
   <body>
     <div id="loading-banner">
       <div class="title">SimFish</div>
       <div class="sub" id="loading-status">Initializing Rust + wgpu solar engine…</div>
+    </div>
+    <div id="pwa-install-pill" role="region" aria-label="Install SimFish App">
+      <span>Install SimFish App</span>
+      <button id="pwa-install-btn" type="button">Install</button>
+      <button id="pwa-dismiss-btn" type="button" aria-label="Dismiss install prompt">×</button>
     </div>
     <canvas id="simfish-canvas"></canvas>
     <script type="module">
@@ -89,6 +160,67 @@
       window.__simfishReady = () => {
         if (bannerEl) bannerEl.classList.add("hidden");
       };
+
+      // Register offline Service Worker (relative scope supports /SimFish/ subpath)
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", () => {
+          navigator.serviceWorker
+            .register("./sw.js", { scope: "./" })
+            .catch((err) => console.warn("Service worker registration failed:", err));
+        });
+      }
+
+      // Subtle, non-intrusive PWA install banner when supported
+      const installPill = document.getElementById("pwa-install-pill");
+      const installBtn = document.getElementById("pwa-install-btn");
+      const dismissBtn = document.getElementById("pwa-dismiss-btn");
+      let deferredInstallPrompt = null;
+
+      if (installPill) {
+        for (const ev of ["pointerdown", "touchstart", "mousedown", "click"]) {
+          installPill.addEventListener(ev, (e) => e.stopPropagation());
+        }
+      }
+
+      const isStandalone =
+        window.matchMedia("(display-mode: standalone)").matches ||
+        window.navigator.standalone === true;
+
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        if (
+          installPill &&
+          !isStandalone &&
+          sessionStorage.getItem("simfish-pwa-dismissed") !== "1"
+        ) {
+          installPill.classList.add("visible");
+        }
+      });
+
+      if (installBtn) {
+        installBtn.addEventListener("click", async () => {
+          if (!deferredInstallPrompt) return;
+          installPill?.classList.remove("visible");
+          deferredInstallPrompt.prompt();
+          try {
+            await deferredInstallPrompt.userChoice;
+          } catch (_e) {}
+          deferredInstallPrompt = null;
+        });
+      }
+
+      if (dismissBtn) {
+        dismissBtn.addEventListener("click", () => {
+          installPill?.classList.remove("visible");
+          sessionStorage.setItem("simfish-pwa-dismissed", "1");
+        });
+      }
+
+      window.addEventListener("appinstalled", () => {
+        installPill?.classList.remove("visible");
+        deferredInstallPrompt = null;
+      });
 
       async function boot() {
         try {

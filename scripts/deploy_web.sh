@@ -19,7 +19,10 @@ wasm-bindgen \
   --no-typescript \
   "$ROOT_DIR/target/wasm32-unknown-unknown/release/simfish.wasm"
 
-cp "$ROOT_DIR/web/index.html" "$BUILD_DIR/index.html"
+cp -R "$ROOT_DIR/web/." "$BUILD_DIR/"
+CACHE_VERSION="simfish-$(git -C "$ROOT_DIR" rev-parse --short HEAD)-$(date +%s)"
+sed -i.bak "s/__SIMFISH_CACHE_VERSION__/${CACHE_VERSION}/g" "$BUILD_DIR/sw.js"
+rm -f "$BUILD_DIR/sw.js.bak"
 touch "$BUILD_DIR/.nojekyll"
 
 echo "==> Publishing build/web to gh-pages..."
