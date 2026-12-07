@@ -1,4 +1,4 @@
-const RAW_CACHE_VERSION = "simfish-365e5d5-1796641825";
+const RAW_CACHE_VERSION = "simfish-95501bc-1796644412";
 const CACHE_NAME = RAW_CACHE_VERSION.startsWith("__")
   ? "simfish-dev-v1"
   : RAW_CACHE_VERSION;
