@@ -289,6 +289,17 @@ fn test_touch_ui_button_then_world_gestures_and_simultaneous_thumbstick() {
     assert!(dual.look_delta[0] > 35.0);
     assert_eq!(dual.pinch_zoom, 0.0);
     assert_eq!(dual.twist_roll, 0.0);
+
+    // Clear recovers from orphaned touches without hanging or panicking on non-finite coords
+    tt.on_touch(30, TouchPhase::Started, [100.0, 100.0], false);
+    tt.clear();
+    assert_eq!(tt.active_world_touch_count(), 0);
+    tt.on_touch(31, TouchPhase::Started, [f32::NAN, 100.0], false);
+    tt.on_touch(32, TouchPhase::Started, [200.0, 100.0], false);
+    tt.on_touch(32, TouchPhase::Moved, [260.0, 160.0], false);
+    let safe_delta = tt.take_frame_delta();
+    assert_eq!(safe_delta.twist_roll, 0.0);
+    assert!(safe_delta.pinch_zoom.abs() <= 8.0);
 }
 
 #[test]

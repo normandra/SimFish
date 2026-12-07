@@ -102,6 +102,19 @@ pub fn mesh_chunk(
 
     let base_g = chunk_coord * CHUNK_SIZE as i32;
     let vs = volume.voxel_size;
+    let sample_block = |g: IVec3| -> BlockId {
+        let dx = g.x - base_g.x;
+        let dy = g.y - base_g.y;
+        let dz = g.z - base_g.z;
+        if (0..CHUNK_SIZE as i32).contains(&dx)
+            && (0..CHUNK_SIZE as i32).contains(&dy)
+            && (0..CHUNK_SIZE as i32).contains(&dz)
+        {
+            chunk.get(dx as usize, dy as usize, dz as usize)
+        } else {
+            volume.get_block(g)
+        }
+    };
 
     for lz in 0..CHUNK_SIZE {
         for ly in 0..CHUNK_SIZE {
@@ -119,7 +132,7 @@ pub fn mesh_chunk(
 
                 for face in &FACES {
                     let nbr = g + face.normal;
-                    if volume.get_block(nbr).is_solid() {
+                    if sample_block(nbr).is_solid() {
                         continue;
                     }
 
@@ -153,11 +166,10 @@ pub fn mesh_chunk(
                     let mut aos = [1.0_f32; 4];
 
                     for (ci, &(su, sv, uv)) in corner_signs.iter().enumerate() {
-                        let s1 = volume.get_block(nbr + face.u_axis * su).is_solid();
-                        let s2 = volume.get_block(nbr + face.v_axis * sv).is_solid();
-                        let c_solid = volume
-                            .get_block(nbr + face.u_axis * su + face.v_axis * sv)
-                            .is_solid();
+                        let s1 = sample_block(nbr + face.u_axis * su).is_solid();
+                        let s2 = sample_block(nbr + face.v_axis * sv).is_solid();
+                        let c_solid =
+                            sample_block(nbr + face.u_axis * su + face.v_axis * sv).is_solid();
                         let ao = ao_value(s1, s2, c_solid);
                         aos[ci] = ao;
 

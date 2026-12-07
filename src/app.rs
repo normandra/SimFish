@@ -32,6 +32,8 @@ struct DomTouch {
     id: u64,
     phase: winit::event::TouchPhase,
     logical_pos: [f32; 2],
+    remaining_touches: u32,
+    is_fresh_gesture: bool,
 }
 
 pub struct SimAppState {
@@ -92,8 +94,12 @@ fn attach_dom_touch_bridge(queue: Rc<RefCell<Vec<DomTouch>>>) {
             ev.prevent_default();
             let rect = canvas_el.get_bounding_client_rect();
             let touches = ev.changed_touches();
-            let mut dst = q.borrow_mut();
-            for i in 0..touches.length() {
+            let active_len = ev.touches().length();
+            let changed_len = touches.length();
+            let Ok(mut dst) = q.try_borrow_mut() else {
+                return;
+            };
+            for i in 0..changed_len {
                 if let Some(t) = touches.item(i) {
                     let lx = (t.client_x() as f64 - rect.left()) as f32;
                     let ly = (t.client_y() as f64 - rect.top()) as f32;
@@ -101,6 +107,10 @@ fn attach_dom_touch_bridge(queue: Rc<RefCell<Vec<DomTouch>>>) {
                         id: t.identifier() as u64,
                         phase,
                         logical_pos: [lx, ly],
+                        remaining_touches: active_len,
+                        is_fresh_gesture: phase == TouchPhase::Started
+                            && active_len == changed_len
+                            && i == 0,
                     });
                 }
             }
@@ -382,20 +392,37 @@ impl SimAppState {
 
     fn update_and_render(&mut self) {
         let now = Instant::now();
-        let dt_real = (now - self.last_frame).as_secs_f64().clamp(0.001, 0.05);
+        let dt_real = now
+            .saturating_duration_since(self.last_frame)
+            .as_secs_f64()
+            .clamp(0.001, 0.05);
         self.last_frame = now;
 
         // Ensure egui pixels_per_point matches CSS logical pixels 1:1 on wasm32
         #[cfg(target_arch = "wasm32")]
         let web_ppp = canvas_css_width()
-            .map(|css_w| (self.renderer.size[0] as f32 / css_w).max(0.5))
-            .unwrap_or_else(|| self.egui_ctx.pixels_per_point().max(1.0));
+            .map(|css_w| (self.renderer.size[0] as f32 / css_w).clamp(0.5, 6.0))
+            .unwrap_or_else(|| self.egui_ctx.pixels_per_point().clamp(1.0, 6.0));
         #[cfg(target_arch = "wasm32")]
         {
             self.egui_ctx.set_pixels_per_point(web_ppp);
-            let queued: Vec<DomTouch> = self.dom_touches.borrow_mut().drain(..).collect();
+            let queued: Vec<DomTouch> = self
+                .dom_touches
+                .try_borrow_mut()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
             for ev in queued {
+                if ev.is_fresh_gesture {
+                    self.touch_tracker.clear();
+                }
                 self.process_touch(ev.id, ev.phase, ev.logical_pos);
+                if matches!(
+                    ev.phase,
+                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
+                ) && ev.remaining_touches == 0
+                {
+                    self.touch_tracker.clear();
+                }
             }
         }
 
@@ -440,9 +467,10 @@ impl SimAppState {
         // Combine keyboard/mouse input with multi-touch gestures & virtual on-screen controls
         let touch_delta = self.touch_tracker.take_frame_delta();
         let touch_count = self.touch_tracker.active_world_touch_count();
+        let touch_now = Instant::now();
         let recent_touch = self
             .last_touch_time
-            .map_or(false, |t| now.duration_since(t).as_secs_f32() < 0.45);
+            .map_or(false, |t| touch_now.saturating_duration_since(t).as_secs_f32() < 0.45);
 
         let drag_active = (self.right_dragging || (self.left_dragging && !self.ui_state.dig_mode))
             && touch_count == 0
@@ -526,12 +554,18 @@ impl SimAppState {
             .egui_ctx
             .tessellate(full_output.shapes, full_output.pixels_per_point);
 
+        #[cfg(target_arch = "wasm32")]
+        let fine_budget = if self.ui_state.touch_mode { 2 } else { 6 };
+        #[cfg(not(target_arch = "wasm32"))]
+        let fine_budget = 14;
+
         match self.renderer.render_surface(
             &mut self.system,
             &self.camera,
             self.hovered_hit.as_ref(),
             self.ui_state.selected_entity.as_ref(),
             self.ui_state.dig_mode,
+            fine_budget,
             &self.egui_ctx,
             (clipped, full_output.textures_delta),
         ) {
@@ -553,7 +587,7 @@ impl SimAppState {
     pub fn handle_window_event(&mut self, event: &WindowEvent, event_loop: &ActiveEventLoop) {
         let recent_touch = self
             .last_touch_time
-            .map_or(false, |t| Instant::now().duration_since(t).as_secs_f32() < 0.45);
+            .map_or(false, |t| Instant::now().saturating_duration_since(t).as_secs_f32() < 0.45);
         let is_touch_or_compat = matches!(event, WindowEvent::Touch(_))
             || (recent_touch
                 && matches!(

@@ -1007,7 +1007,13 @@ impl GpuRenderer {
         camera: &CameraController,
         fine_budget: usize,
     ) {
+        #[cfg(target_arch = "wasm32")]
+        const FINE_ENTER_DIST: f32 = 52.0;
+        #[cfg(target_arch = "wasm32")]
+        const FINE_EXIT_DIST: f32 = 78.0;
+        #[cfg(not(target_arch = "wasm32"))]
         const FINE_ENTER_DIST: f32 = 64.0;
+        #[cfg(not(target_arch = "wasm32"))]
         const FINE_EXIT_DIST: f32 = 92.0;
         let mut budget_left = fine_budget;
 
@@ -1869,6 +1875,7 @@ impl GpuRenderer {
         hovered_hit: Option<&RaycastResult>,
         selected_entity: Option<&PickedEntity>,
         dig_mode: bool,
+        fine_budget: usize,
         egui_ctx: &egui::Context,
         egui_shapes: (Vec<egui::epaint::ClippedPrimitive>, egui::TexturesDelta),
     ) -> Result<(), wgpu::SurfaceError> {
@@ -1884,7 +1891,7 @@ impl GpuRenderer {
             hovered_hit,
             selected_entity,
             dig_mode,
-            14,
+            fine_budget,
             Some(egui_ctx),
             Some(egui_shapes),
         );

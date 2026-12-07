@@ -125,10 +125,11 @@ impl TouchTracker {
             let id = world_ids[0];
             if let Some(tp) = self.points.get_mut(&id) {
                 if tp.moved_dist > 3.0 {
-                    out.look_delta = [
-                        (tp.curr_pos[0] - tp.last_pos[0]) * 1.45,
-                        (tp.curr_pos[1] - tp.last_pos[1]) * 1.45,
-                    ];
+                    let dx = (tp.curr_pos[0] - tp.last_pos[0]) * 1.45;
+                    let dy = (tp.curr_pos[1] - tp.last_pos[1]) * 1.45;
+                    if dx.is_finite() && dy.is_finite() {
+                        out.look_delta = [dx.clamp(-160.0, 160.0), dy.clamp(-160.0, 160.0)];
+                    }
                 }
                 tp.last_pos = tp.curr_pos;
             }
@@ -141,18 +142,23 @@ impl TouchTracker {
 
             let prev_d = (prev_v[0] * prev_v[0] + prev_v[1] * prev_v[1]).sqrt();
             let curr_d = (curr_v[0] * curr_v[0] + curr_v[1] * curr_v[1]).sqrt();
-            if prev_d > 10.0 && curr_d > 10.0 {
-                out.pinch_zoom = (curr_d - prev_d) * 0.065;
+            if prev_d.is_finite() && curr_d.is_finite() && prev_d > 10.0 && curr_d > 10.0 {
+                let zoom = (curr_d - prev_d) * 0.065;
+                if zoom.is_finite() {
+                    out.pinch_zoom = zoom.clamp(-8.0, 8.0);
+                }
                 let a0 = prev_v[1].atan2(prev_v[0]);
                 let a1 = curr_v[1].atan2(curr_v[0]);
                 let mut da = a1 - a0;
-                while da > std::f32::consts::PI {
-                    da -= std::f32::consts::TAU;
+                if da.is_finite() {
+                    while da > std::f32::consts::PI {
+                        da -= std::f32::consts::TAU;
+                    }
+                    while da < -std::f32::consts::PI {
+                        da += std::f32::consts::TAU;
+                    }
+                    out.twist_roll = (da * 1.4).clamp(-0.6, 0.6);
                 }
-                while da < -std::f32::consts::PI {
-                    da += std::f32::consts::TAU;
-                }
-                out.twist_roll = da * 1.4;
             }
 
             for id in world_ids {
