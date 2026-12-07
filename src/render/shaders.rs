@@ -163,10 +163,46 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+fn hash_pos(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let r = q + vec3<f32>(dot(q, q.yxz + vec3<f32>(33.33)));
+    return fract((r.x + r.y) * r.z);
+}
+
+fn value_noise_3d(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+
+    let n000 = hash_pos(i + vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = hash_pos(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = hash_pos(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = hash_pos(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = hash_pos(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = hash_pos(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = hash_pos(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = hash_pos(i + vec3<f32>(1.0, 1.0, 1.0));
+
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    let nxy0 = mix(nx00, nx10, u.y);
+    let nxy1 = mix(nx01, nx11, u.y);
+    return mix(nxy0, nxy1, u.z);
+}
+
 fn proc_rock_noise(p: vec3<f32>) -> f32 {
-    let n1 = sin(p.x * 1.4 + p.z * 1.1) * cos(p.y * 1.3 - p.x * 0.9);
-    let n2 = sin(p.y * 3.7 - p.z * 3.1) * cos(p.x * 3.3 + p.y * 2.5);
-    return 0.5 + 0.34 * n1 + 0.16 * n2;
+    let f1 = value_noise_3d(p * 0.42);
+    let f2 = value_noise_3d(p * 1.15 + vec3<f32>(5.3, 1.7, 9.1));
+    return f1 * 0.65 + f2 * 0.35;
+}
+
+fn proc_surface_height_detail(p: vec3<f32>) -> f32 {
+    let a = value_noise_3d(p * 0.55);
+    let b = value_noise_3d(p * 1.65 + vec3<f32>(11.3, 5.7, 2.9));
+    let c = value_noise_3d(p * 4.20 - vec3<f32>(4.1, 9.2, 6.4));
+    return a * 0.54 + b * 0.31 + c * 0.15;
 }
 
 fn blackbody_lava(t: f32) -> vec3<f32> {
@@ -181,8 +217,21 @@ fn blackbody_lava(t: f32) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.world_nrm);
+    let base_n = normalize(in.world_nrm);
     let sun_dir = normalize(model.sun_to_body.xyz);
+
+    // Distance-faded 3D procedural bump mapping so close-up terrain gains crisp rock & soil grain
+    let cam_dist = length(in.rel_pos);
+    let close_detail = smoothstep(260.0, 14.0, cam_dist);
+    let eps = 0.16;
+    let h0 = proc_surface_height_detail(in.local_pos);
+    let hx = proc_surface_height_detail(in.local_pos + vec3<f32>(eps, 0.0, 0.0));
+    let hy = proc_surface_height_detail(in.local_pos + vec3<f32>(0.0, eps, 0.0));
+    let hz = proc_surface_height_detail(in.local_pos + vec3<f32>(0.0, 0.0, eps));
+    let grad_local = vec3<f32>(hx - h0, hy - h0, hz - h0) / eps;
+    let grad_world = (model.model_rel * vec4<f32>(grad_local, 0.0)).xyz;
+    let tangent_grad = grad_world - base_n * dot(grad_world, base_n);
+    let n = normalize(base_n - tangent_grad * (0.48 * close_detail));
 
     // Directional solar shadow PCF lookup (uniform control flow for WebGL2)
     let sh_ndc = in.shadow_pos.xyz / max(in.shadow_pos.w, 0.0001);
@@ -197,16 +246,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let in_sh_box = sh_uv.x > 0.01 && sh_uv.x < 0.99 && sh_uv.y > 0.01 && sh_uv.y < 0.99 && sh_ndc.z >= 0.0 && sh_ndc.z <= 1.0;
     let solar_vis = select(1.0, mix(0.34, 1.0, raw_pcf), shadow_u.params.x > 0.5 && in_sh_box);
 
-    // Multi-frequency continuous rock/soil micro-detail without voxel grid seams
+    // Multi-frequency organic 3D rock/soil micro-detail + close-up strata contrast
     let detail = proc_rock_noise(in.local_pos * 0.72);
-    let fine = proc_rock_noise(in.local_pos * 2.8 + vec3<f32>(7.1));
+    let fine = proc_rock_noise(in.local_pos * 2.4 + vec3<f32>(7.1));
     let ridge_hi = proc_rock_noise(in.local_pos * 6.5 - vec3<f32>(3.4));
-    var albedo = in.albedo_ao.rgb * (0.84 + detail * 0.16 + fine * 0.10 + ridge_hi * 0.06);
+    var albedo = in.albedo_ao.rgb * (0.82 + detail * 0.16 + fine * 0.11 + ridge_hi * (0.04 + 0.10 * close_detail));
 
     // Cooled basalt crust cracks around molten craters
     let temp_n = in.thermal_meta.x;
     let damage = in.thermal_meta.y;
-    let crack_pattern = abs(sin(in.local_pos.x * 0.95 + detail * 4.5) * cos(in.local_pos.z * 0.95 - fine * 4.0));
+    let crack_pattern = abs(value_noise_3d(in.local_pos * 0.95 + vec3<f32>(detail * 2.4)) - 0.5) * 2.0;
     let crust_mask = smoothstep(0.14, 0.56, crack_pattern);
     if temp_n > 0.02 {
         // Dark cooled magma crust plates floating over glowing molten fissures

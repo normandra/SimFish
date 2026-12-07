@@ -310,25 +310,56 @@ impl CubeSpherePlanet {
         let cos_a = dir.dot(self.tidal_axis).clamp(-1.0, 1.0);
         // Volume-preserving prolate quadrupole P2(cos theta) = 0.5 * (3 cos^2 - 1)
         let p2 = 0.5 * (3.0 * cos_a * cos_a - 1.0);
-        (1.0 + self.tidal_stretch * p2).clamp(0.68, 1.48)
+        (1.0 + self.tidal_stretch * p2).clamp(0.76, 1.32)
     }
 
     #[inline]
-    pub fn surface_radius_at_dir(&self, dir: Vec3) -> f32 {
+    pub fn procedural_micro_relief(&self, dir: Vec3, base_elev: f32, damage: f32) -> f32 {
+        let relief_amp = (self.base_radius_m * 0.015).clamp(0.35, 1.8);
+        let p = dir * 18.0 + self.seed_off * 1.7;
+        let r1 = 1.0 - ((p.x * 1.1 + p.z * 0.9).sin() * (p.y * 1.2 - p.x * 0.7).cos()).abs();
+        let p2 = dir * 44.0 - self.seed_off * 2.3;
+        let r2 = (p2.x.sin() * p2.y.cos() + p2.z.sin()).abs() * 0.5;
+        let p3 = dir * 88.0 + self.seed_off * 3.1;
+        let r3 = (p3.x * 0.8 + p3.y * 0.7 - p3.z * 0.9).sin() * 0.5 + 0.5;
+
+        // Stronger crags on high land and shattered crater zones, gentler on underwater seabeds
+        let land_mask = ((base_elev / (self.base_radius_m * 0.03).max(1.0)) + 0.45).clamp(0.18, 1.15);
+        let frac_mask = land_mask + damage * 0.75;
+        ((r1 * 0.52 + r2 * 0.30 + r3 * 0.18) - 0.42) * relief_amp * frac_mask
+    }
+
+    #[inline]
+    pub fn surface_radius_at_dir_lod(&self, dir: Vec3, micro_weight: f32) -> f32 {
         let d = dir.normalize_or_zero();
-        let (elev, ..) = self.sample_fields(d);
-        let r = (self.base_radius_m + elev).max(self.base_radius_m * 0.25);
+        let (elev, _, damage) = self.sample_fields(d);
+        let micro = if micro_weight > 0.01 {
+            self.procedural_micro_relief(d, elev, damage) * micro_weight
+        } else {
+            0.0
+        };
+        let r = (self.base_radius_m + elev + micro).max(self.base_radius_m * 0.25);
         r * self.tidal_scale_at_dir(d)
     }
 
     #[inline]
-    pub fn local_point_on_surface(&self, dir: Vec3) -> Vec3 {
-        let d = dir.normalize_or_zero();
-        d * self.surface_radius_at_dir(d)
+    pub fn surface_radius_at_dir(&self, dir: Vec3) -> f32 {
+        self.surface_radius_at_dir_lod(dir, 1.0)
     }
 
     #[inline]
-    pub fn surface_normal_at_dir(&self, dir: Vec3) -> Vec3 {
+    pub fn local_point_on_surface_lod(&self, dir: Vec3, micro_weight: f32) -> Vec3 {
+        let d = dir.normalize_or_zero();
+        d * self.surface_radius_at_dir_lod(d, micro_weight)
+    }
+
+    #[inline]
+    pub fn local_point_on_surface(&self, dir: Vec3) -> Vec3 {
+        self.local_point_on_surface_lod(dir, 1.0)
+    }
+
+    #[inline]
+    pub fn surface_normal_at_dir_lod(&self, dir: Vec3, eps: f32, micro_weight: f32) -> Vec3 {
         let d = dir.normalize_or_zero();
         if d.length_squared() < 1e-6 {
             return Vec3::Y;
@@ -336,11 +367,10 @@ impl CubeSpherePlanet {
         let ref_v = if d.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
         let t1 = d.cross(ref_v).normalize();
         let t2 = d.cross(t1).normalize();
-        let eps = 0.022;
-        let p_u0 = self.local_point_on_surface((d - t1 * eps).normalize());
-        let p_u1 = self.local_point_on_surface((d + t1 * eps).normalize());
-        let p_v0 = self.local_point_on_surface((d - t2 * eps).normalize());
-        let p_v1 = self.local_point_on_surface((d + t2 * eps).normalize());
+        let p_u0 = self.local_point_on_surface_lod((d - t1 * eps).normalize(), micro_weight);
+        let p_u1 = self.local_point_on_surface_lod((d + t1 * eps).normalize(), micro_weight);
+        let p_v0 = self.local_point_on_surface_lod((d - t2 * eps).normalize(), micro_weight);
+        let p_v1 = self.local_point_on_surface_lod((d + t2 * eps).normalize(), micro_weight);
         let n = (p_u1 - p_u0).cross(p_v1 - p_v0).normalize_or_zero();
         if n.dot(d) < 0.0 {
             -n
@@ -349,6 +379,11 @@ impl CubeSpherePlanet {
         } else {
             d
         }
+    }
+
+    #[inline]
+    pub fn surface_normal_at_dir(&self, dir: Vec3) -> Vec3 {
+        self.surface_normal_at_dir_lod(dir, 0.008, 1.0)
     }
 
     /// Carves a physically shaped impact crater (bowl, central rebound peak, raised rim,
@@ -447,6 +482,73 @@ impl CubeSpherePlanet {
         }
 
         self.crater_count = self.crater_count.saturating_add(1);
+        self.terrain_revision = self.terrain_revision.wrapping_add(1);
+        self.recompute_stats();
+    }
+
+    /// Continuously crushes and superheats a wide planetary contact zone during an active
+    /// planet-planet collision (`push_rim = true` raises molten walls on the target, while
+    /// `push_rim = false` caves in and flattens the crashing impactor's leading face).
+    pub fn apply_collision_crush(
+        &mut self,
+        local_dir: Vec3,
+        contact_radius_m: f32,
+        crush_depth_m: f32,
+        thermal_spike_k: f32,
+        push_rim: bool,
+    ) {
+        let center_dir = local_dir.normalize_or_zero();
+        if center_dir.length_squared() < 1e-6 {
+            return;
+        }
+        let ang_r = (contact_radius_m.max(4.0) / self.base_radius_m.max(8.0)).clamp(0.08, 1.85);
+        let influence_ang = (ang_r * 1.65).min(PI);
+        let cos_limit = influence_ang.cos();
+        let depth = crush_depth_m.clamp(0.1, self.base_radius_m * 0.25);
+
+        for face in 0..6 {
+            let mut touched = false;
+            for iy in 0..self.grid_res {
+                let v = (iy as f32 / (self.grid_res - 1) as f32) * 2.0 - 1.0;
+                for ix in 0..self.grid_res {
+                    let u = (ix as f32 / (self.grid_res - 1) as f32) * 2.0 - 1.0;
+                    let dir = cube_face_uv_to_dir(face, u, v);
+                    let dot = dir.dot(center_dir).clamp(-1.0, 1.0);
+                    if dot < cos_limit {
+                        continue;
+                    }
+                    let x = dot.acos() / ang_r;
+                    if x >= 1.65 {
+                        continue;
+                    }
+                    touched = true;
+                    let idx = iy * self.grid_res + ix;
+
+                    let delta_h = if x < 0.92 {
+                        -(1.0 - (x / 0.92).powi(2)) * depth
+                    } else if push_rim {
+                        let t = (x - 0.92) / 0.73;
+                        let bell = (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0);
+                        bell * depth * 0.42
+                    } else {
+                        -(1.0 - ((x - 0.92) / 0.73).clamp(0.0, 1.0)) * depth * 0.35
+                    };
+
+                    let min_elev = -self.base_radius_m * 0.68;
+                    self.faces_elevation[face][idx] = (self.faces_elevation[face][idx] + delta_h)
+                        .clamp(min_elev, self.base_radius_m * 0.48);
+
+                    let heat_f = (1.0 - x / 1.65).clamp(0.15, 1.0);
+                    self.faces_temp_k[face][idx] =
+                        (self.faces_temp_k[face][idx] + thermal_spike_k * heat_f).min(4800.0);
+                    self.faces_damage[face][idx] =
+                        (self.faces_damage[face][idx] + heat_f * 0.35).clamp(0.0, 1.0);
+                }
+            }
+            if touched {
+                self.dirty_faces[face] = true;
+            }
+        }
         self.terrain_revision = self.terrain_revision.wrapping_add(1);
         self.recompute_stats();
     }

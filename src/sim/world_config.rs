@@ -24,8 +24,8 @@ impl DetailLevel {
 
     pub fn max_quadtree_depth(self) -> u8 {
         match self {
-            DetailLevel::Compact => 2,
-            DetailLevel::Standard => 3,
+            DetailLevel::Compact => 3,
+            DetailLevel::Standard => 4,
             DetailLevel::Fine => 4,
         }
     }

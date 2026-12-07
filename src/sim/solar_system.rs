@@ -47,10 +47,12 @@ pub struct CelestialBody {
     pub spin_axis: DVec3,
     pub spin_rate: f64,
     pub mass: f64,
+    pub initial_mass: f64,
     pub base_radius_m: f32,
     pub atmosphere_color: [f32; 4],
     pub planet: Option<CubeSpherePlanet>,
     pub roche_stress: f32,
+    pub colliding_timer: f32,
     pub trail: VecDeque<DVec3>,
     trail_accum: f64,
 }
@@ -129,10 +131,12 @@ impl SolarSystem {
             spin_axis: DVec3::Y,
             spin_rate: 0.04,
             mass: sun_mass,
+            initial_mass: sun_mass,
             base_radius_m: 118.0,
             atmosphere_color: [1.0, 0.72, 0.24, 1.0],
             planet: None,
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
@@ -159,6 +163,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(0.06, 0.998, 0.0).normalize(),
             spin_rate: 0.055,
             mass: 320.0,
+            initial_mass: 320.0,
             base_radius_m: p1_r,
             atmosphere_color: [0.95, 0.62, 0.34, 0.56],
             planet: Some(CubeSpherePlanet::generate(
@@ -168,6 +173,7 @@ impl SolarSystem {
                 101,
             )),
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
@@ -193,6 +199,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(0.11, 0.994, 0.0).normalize(),
             spin_rate: 0.036,
             mass: p2_mass,
+            initial_mass: p2_mass,
             base_radius_m: p2_r,
             atmosphere_color: [0.38, 0.72, 1.0, 0.78],
             planet: Some(CubeSpherePlanet::generate(
@@ -202,6 +209,7 @@ impl SolarSystem {
                 202,
             )),
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
@@ -224,6 +232,7 @@ impl SolarSystem {
             spin_axis: DVec3::Y,
             spin_rate: 0.09,
             mass: 48.0,
+            initial_mass: 48.0,
             base_radius_m: moon_r,
             atmosphere_color: [0.98, 0.42, 0.16, 0.58],
             planet: Some(CubeSpherePlanet::generate(
@@ -233,6 +242,7 @@ impl SolarSystem {
                 303,
             )),
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
@@ -257,6 +267,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(-0.14, 0.99, 0.0).normalize(),
             spin_rate: 0.048,
             mass: 540.0,
+            initial_mass: 540.0,
             base_radius_m: p4_r,
             atmosphere_color: [0.62, 0.88, 1.0, 0.65],
             planet: Some(CubeSpherePlanet::generate(
@@ -266,6 +277,7 @@ impl SolarSystem {
                 404,
             )),
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
@@ -533,6 +545,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(0.25, 0.94, 0.22).normalize(),
             spin_rate: 0.14,
             mass,
+            initial_mass: mass,
             base_radius_m: r,
             atmosphere_color: [1.0, 0.48, 0.22, 0.62],
             planet: Some(CubeSpherePlanet::generate(
@@ -542,6 +555,7 @@ impl SolarSystem {
                 900 + new_id as u64 * 37,
             )),
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
@@ -569,7 +583,7 @@ impl SolarSystem {
         let approach = DVec3::new(-0.82, 0.18, 0.54).normalize();
         let impact_offset = DVec3::new(0.15, 0.22, 0.96).normalize() * (t_r as f64 * 0.42);
         let spawn_pos = t_pos + approach * ((t_r as f64) * 3.1) + impact_offset;
-        let spawn_vel = t_vel - approach * 44.0;
+        let spawn_vel = t_vel - approach * 34.0;
         let theia_r = (t_r * 0.56).clamp(24.0, 62.0);
         let theia_mass = (self.bodies[terra_idx].mass * 0.24).max(85.0);
         let new_id = self.bodies.iter().map(|b| b.id).max().unwrap_or(0) + 1;
@@ -588,6 +602,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(0.2, 0.96, 0.18).normalize(),
             spin_rate: 0.18,
             mass: theia_mass,
+            initial_mass: theia_mass,
             base_radius_m: theia_r,
             atmosphere_color: [1.0, 0.52, 0.24, 0.65],
             planet: Some(CubeSpherePlanet::generate(
@@ -597,12 +612,13 @@ impl SolarSystem {
                 777 + new_id as u64,
             )),
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
         self.recompute_body_accelerations();
         self.push_event(format!(
-            "Collision alert: Theia approaching {} at 44 m/s!",
+            "Collision alert: Theia approaching {} at 34 m/s!",
             self.bodies[terra_idx].name
         ));
         Some(new_id)
@@ -798,7 +814,7 @@ impl SolarSystem {
                 let bj = &self.bodies[j];
                 let dist = bi.pos.distance(bj.pos);
                 let sum_r = (bi.base_radius_m + bj.base_radius_m) as f64;
-                if i < j && dist < sum_r * 0.96 {
+                if i < j && dist < sum_r * 1.02 {
                     collision_pairs.push((i, j));
                 }
 
@@ -871,15 +887,18 @@ impl SolarSystem {
         }
 
         for (i, j) in collision_pairs {
-            self.resolve_body_collision(i, j);
+            self.step_body_collision(i, j, h);
         }
     }
 
-    fn resolve_body_collision(&mut self, i: usize, j: usize) {
+    /// Continuous multi-substep planet collision simulation:
+    /// transfers momentum/spin inelastically, crushes & melts both worlds' contact hemispheres,
+    /// sprays glowing SPH collar jets, shrinks the impactor gradually, and shatters its residual
+    /// core once pulverized into a molten orbital debris ring.
+    fn step_body_collision(&mut self, i: usize, j: usize, h: f64) {
         if !self.bodies[i].alive || !self.bodies[j].alive {
             return;
         }
-        // Survivor is always Star > larger mass body
         let (surv, imp) = if self.bodies[i].kind == BodyKind::Star {
             (i, j)
         } else if self.bodies[j].kind == BodyKind::Star {
@@ -901,86 +920,209 @@ impl SolarSystem {
         let i_pos = self.bodies[imp].pos;
         let i_vel = self.bodies[imp].vel;
         let i_mass = self.bodies[imp].mass;
+        let i_init_mass = self.bodies[imp].initial_mass.max(1.0);
         let i_r = self.bodies[imp].base_radius_m;
+        let i_rot = self.bodies[imp].rot;
         let i_name = self.bodies[imp].name.clone();
+        let first_contact = self.bodies[imp].colliding_timer == 0.0;
+        self.bodies[imp].colliding_timer += h as f32;
+
+        let delta = i_pos - s_pos;
+        let dist = delta.length().max(1.0);
+        let sum_r = (s_r + i_r) as f64;
+        let overlap = (sum_r - dist).max(0.0);
+        let overlap_frac = (overlap / (i_r as f64 * 1.45)).clamp(0.05, 1.0);
+        let impact_dir_world = delta / dist;
+        let contact_world = s_pos + impact_dir_world * (s_r as f64).min(dist * 0.65);
 
         let rel_vel = i_vel - s_vel;
         let rel_speed = rel_vel.length();
-        let impact_dir_world = (i_pos - s_pos).normalize_or_zero();
-        let world_hit = s_pos + impact_dir_world * (s_r as f64);
+        let v_close = -rel_vel.dot(impact_dir_world);
+        let v_tan = rel_vel + impact_dir_world * v_close;
 
-        // Conserve linear momentum and merge fractional mass (remainder goes into molten debris ring)
-        let retained_frac = if s_is_star { 1.0 } else { 0.72 };
-        let absorbed_mass = i_mass * retained_frac;
-        let eject_mass = i_mass * (1.0 - retained_frac);
-        let new_mass = s_mass + absorbed_mass;
-        let new_vel = (s_vel * s_mass + i_vel * i_mass) / (s_mass + i_mass).max(1.0);
-
-        self.bodies[surv].vel = new_vel;
-        self.bodies[surv].mass = new_mass;
-        self.bodies[imp].alive = false;
+        // 1. Continuous inelastic drag & angular spin-up (conserving linear momentum)
+        let mu = (s_mass * i_mass) / (s_mass + i_mass).max(1.0);
+        let mut dp = DVec3::ZERO;
+        if v_close > 0.0 {
+            let brake = ((0.85 + 3.2 * overlap_frac) * h).clamp(0.0, 0.92);
+            dp += impact_dir_world * (-v_close * brake * mu);
+        }
+        dp += v_tan * ((0.35 * overlap_frac * h).clamp(0.0, 0.6) * mu);
 
         if !s_is_star {
-            // Grow radius conservatively by cube-root volume minus excavated mantle
-            let vol_scale = ((s_mass + absorbed_mass * 0.55) / s_mass).cbrt() as f32;
-            let new_r = (s_r * vol_scale).clamp(s_r, s_r * 1.28);
-            self.bodies[surv].base_radius_m = new_r;
+            self.bodies[surv].vel += dp / s_mass.max(1.0);
+            self.bodies[surv].spin_rate += 0.05 * h;
+        }
+        self.bodies[imp].vel -= dp / i_mass.max(1.0);
+        self.bodies[imp].spin_rate += 0.14 * h;
 
-            let local_hit_dir = (s_rot.inverse() * impact_dir_world)
-                .as_vec3()
-                .normalize_or_zero();
-            let impact_ke = 0.5 * i_mass * rel_speed * rel_speed;
-            let heat_spike = (impact_ke / (s_mass * 0.25).max(1.0)).clamp(1400.0, 4600.0) as f32;
+        if first_contact {
+            self.push_event(format!(
+                "GIANT IMPACT: {} is crushing into {} ({:.0} m/s)!",
+                i_name, s_name, rel_speed
+            ));
+            self.pending_flashes.push(ExplosionFlash {
+                world_pos: contact_world,
+                world_normal: impact_dir_world,
+                color: [1.0, 0.80, 0.34, 1.0],
+                particle_count: 52,
+                base_speed: (rel_speed as f32 * 0.65).clamp(12.0, 48.0),
+                size: (i_r * 0.22).clamp(2.0, 8.5),
+                lifetime: 1.4,
+            });
+        }
 
-            if let Some(pl) = self.bodies[surv].planet.as_mut() {
-                pl.base_radius_m = new_r;
-                let basin_r = (i_r * 1.65).clamp(new_r * 0.35, new_r * 0.95);
-                let basin_depth = (i_r * 0.48).clamp(4.0, new_r * 0.35);
-                pl.apply_crater_impact(local_hit_dir, basin_r, basin_depth, heat_spike);
-                pl.apply_global_heating(heat_spike * 0.22, 0.32);
-            }
-
-            // Spawn a swirling incandescent SPH debris cloud & ring along tangent orbital plane!
-            let tangent = (rel_vel - impact_dir_world * rel_vel.dot(impact_dir_world))
-                .try_normalize()
-                .unwrap_or_else(|| {
-                    let rv = if impact_dir_world.y.abs() > 0.9 {
-                        DVec3::X
-                    } else {
-                        DVec3::Y
-                    };
-                    impact_dir_world.cross(rv).normalize()
-                });
-            let binorm = impact_dir_world.cross(tangent).normalize();
-            let frag_count = if cfg!(target_arch = "wasm32") {
-                120usize
+        // 2. Star swallow path
+        if s_is_star {
+            let dm = (i_mass * (0.65 + 1.8 * overlap_frac) * h).min(i_mass);
+            let new_i_m = (i_mass - dm).max(0.0);
+            self.bodies[surv].mass += dm;
+            if new_i_m < i_init_mass * 0.12 || dist < (s_r as f64) * 0.55 {
+                self.bodies[surv].mass += new_i_m;
+                self.bodies[imp].alive = false;
+                self.push_event(format!("{} was vaporized inside {}!", i_name, s_name));
             } else {
-                200usize
-            };
-            let frag_mass = (eject_mass / frag_count as f64).max(0.15);
-            let circ_v = (GRAVITY_G * new_mass / ((new_r as f64) * 1.65)).sqrt();
+                let scale_r = ((new_i_m / i_mass).cbrt() as f32).clamp(0.5, 1.0);
+                let new_r = (i_r * scale_r).max(6.0);
+                self.bodies[imp].mass = new_i_m;
+                self.bodies[imp].base_radius_m = new_r;
+                if let Some(pl) = self.bodies[imp].planet.as_mut() {
+                    pl.base_radius_m = new_r;
+                    pl.apply_global_heating((1200.0 * h) as f32, 0.15 * h as f32);
+                }
+            }
+            return;
+        }
 
-            for k in 0..frag_count {
+        // 3. Bilateral surface crushing + thermal melt + molten collar jets
+        let contact_r = (i_r * (0.48 + 0.72 * overlap_frac as f32)).clamp(10.0, s_r * 0.92);
+        let crush_depth = ((i_r * 0.32 + rel_speed as f32 * 0.14) * (h as f32 * 1.35)).clamp(0.35, i_r * 0.22);
+        let heat_step = ((950.0 + rel_speed as f32 * 38.0) * (h as f32 * 1.4)).clamp(40.0, 1450.0);
+
+        let surv_local_dir = (s_rot.inverse() * impact_dir_world).as_vec3().normalize_or_zero();
+        let imp_local_dir = (i_rot.inverse() * (-impact_dir_world)).as_vec3().normalize_or_zero();
+
+        if let Some(pl) = self.bodies[surv].planet.as_mut() {
+            pl.apply_collision_crush(surv_local_dir, contact_r, crush_depth, heat_step, true);
+            pl.apply_global_heating(heat_step * 0.12, 0.04 * h as f32);
+        }
+        if let Some(pl) = self.bodies[imp].planet.as_mut() {
+            pl.apply_collision_crush(imp_local_dir, contact_r * 1.15, crush_depth * 1.45, heat_step * 1.4, false);
+            pl.apply_global_heating(heat_step * 0.28, 0.12 * h as f32);
+        }
+
+        // Continuous mass ablation & molten SPH collar spray
+        let col_t = self.bodies[imp].colliding_timer as f64;
+        let dm = (i_mass * (0.45 + 1.25 * overlap_frac + (col_t * 0.24).min(1.1)) * h)
+            .min(i_mass * 0.65);
+        let absorbed = dm * 0.58;
+        let ejected = dm * 0.42;
+
+        let new_s_mass = s_mass + absorbed;
+        let grow_s = ((new_s_mass / s_mass).cbrt() as f32).clamp(1.0, 1.05);
+        let new_s_r = (s_r * grow_s).min(s_r * 1.28);
+        self.bodies[surv].mass = new_s_mass;
+        self.bodies[surv].base_radius_m = new_s_r;
+        if let Some(pl) = self.bodies[surv].planet.as_mut() {
+            pl.base_radius_m = new_s_r;
+        }
+
+        let new_i_mass = (i_mass - dm).max(0.0);
+        let shrink_i = ((new_i_mass / i_mass.max(1.0)).cbrt() as f32).clamp(0.4, 1.0);
+        let new_i_r = (i_r * shrink_i).max(6.0);
+        let rel_shrink = (new_i_r / i_r.max(1.0)).clamp(0.4, 1.0);
+        self.bodies[imp].mass = new_i_mass;
+        self.bodies[imp].base_radius_m = new_i_r;
+        self.bodies[imp].atmosphere_color[3] =
+            (self.bodies[imp].atmosphere_color[3] * (1.0 - 0.85 * h as f32)).max(0.0);
+        if let Some(pl) = self.bodies[imp].planet.as_mut() {
+            pl.base_radius_m = new_i_r;
+            for f in 0..6 {
+                for e in &mut pl.faces_elevation[f] {
+                    *e *= rel_shrink;
+                }
+            }
+            pl.recompute_stats();
+        }
+
+        let tangent = v_tan
+            .try_normalize()
+            .unwrap_or_else(|| {
+                let rv = if impact_dir_world.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+                impact_dir_world.cross(rv).normalize()
+            });
+        let binorm = impact_dir_world.cross(tangent).normalize();
+        let circ_v = (GRAVITY_G * new_s_mass / ((s_r as f64) * 1.55)).sqrt();
+
+        let jet_count = if cfg!(target_arch = "wasm32") { 4usize } else { 7usize };
+        let frag_mass = (ejected / jet_count as f64).max(0.12);
+        for k in 0..jet_count {
+            let phase = ((self.sim_time * 17.0 + k as f64 * 0.618).fract()) as f32;
+            let phi = phase * std::f32::consts::TAU;
+            let radial_collar = (tangent * (phi.cos() as f64) + binorm * (phi.sin() as f64)).normalize();
+            let spray_dir = (radial_collar * 0.85 + impact_dir_world * (0.25 + 0.45 * phase as f64)).normalize();
+            let orb_dir = spray_dir.cross(binorm).try_normalize().unwrap_or(tangent);
+            let jet_v = self.bodies[surv].vel
+                + orb_dir * (circ_v * (0.65 + 0.55 * phase as f64))
+                + spray_dir * (10.0 + rel_speed * 0.45 * (0.4 + phase as f64));
+            self.debris.push(DebrisParticle {
+                pos: contact_world + radial_collar * (contact_r as f64 * 0.55),
+                vel: jet_v,
+                rot: DQuat::IDENTITY,
+                ang_vel: Vec3::new((phase - 0.5) * 6.0, (0.5 - phase) * 5.0, phase * 4.0),
+                mass: frag_mass,
+                radius: (1.5 + phase * 3.0).clamp(1.3, 4.8),
+                temp_k: (2600.0 + phase * 1800.0).min(4600.0),
+                base_color: [0.38, 0.22, 0.14],
+                age: 0.0,
+                max_age: 65.0,
+                source_body_id: self.bodies[surv].id,
+                is_molten: true,
+                is_impactor: false,
+            });
+        }
+
+        if ((self.sim_time * 14.0) as u64) % 4 == 0 {
+            self.pending_flashes.push(ExplosionFlash {
+                world_pos: contact_world,
+                world_normal: tangent,
+                color: [1.0, 0.56, 0.18, 0.88],
+                particle_count: 14,
+                base_speed: (rel_speed as f32 * 0.55).clamp(12.0, 36.0),
+                size: (i_r * 0.16).clamp(1.6, 6.0),
+                lifetime: 0.95,
+            });
+        }
+
+        // 4. Final core shatter once the impactor has lost >80% mass, shrunk tiny, or deeply merged
+        if new_i_mass < i_init_mass * 0.20 || new_i_r <= 14.0 || dist < (s_r as f64) * 0.50 {
+            let rem_m = self.bodies[imp].mass;
+            let s_cur_m = self.bodies[surv].mass;
+            let total_m = (s_cur_m + rem_m * 0.55).max(1.0);
+            self.bodies[surv].vel = (self.bodies[surv].vel * s_cur_m + self.bodies[imp].vel * rem_m)
+                / (s_cur_m + rem_m).max(1.0);
+            self.bodies[surv].mass = total_m;
+            self.bodies[imp].alive = false;
+
+            let burst_n = if cfg!(target_arch = "wasm32") { 42usize } else { 70usize };
+            let b_mass = ((rem_m * 0.45) / burst_n as f64).max(0.15);
+            for k in 0..burst_n {
                 let u = ((k as f32 * 0.618_034).fract()).abs();
-                let v = (((k + 7) as f32 * 0.754_877).fract()).abs();
+                let v = (((k + 5) as f32 * 0.754_877).fract()).abs();
                 let phi = u * std::f32::consts::TAU;
-                let radial_out = (impact_dir_world * (0.65 + (v as f64) * 0.55)
-                    + (tangent * (phi.cos() as f64) + binorm * (phi.sin() as f64)) * 0.85)
+                let out_d = (impact_dir_world * (0.35 + v as f64 * 0.55)
+                    + (tangent * (phi.cos() as f64) + binorm * (phi.sin() as f64)) * 0.92)
                     .normalize();
-                let dist_out = (new_r as f64) * (1.12 + (u as f64) * 0.85);
-                let orb_dir = radial_out.cross(binorm).try_normalize().unwrap_or(tangent);
-                let frag_v = new_vel
-                    + orb_dir * (circ_v * (0.82 + 0.36 * v as f64))
-                    + radial_out * (rel_speed * 0.14 * (0.4 + u as f64));
+                let orb_d = out_d.cross(binorm).try_normalize().unwrap_or(tangent);
                 self.debris.push(DebrisParticle {
-                    pos: s_pos + radial_out * dist_out,
-                    vel: frag_v,
+                    pos: i_pos + out_d * (new_i_r as f64 * (0.6 + u as f64)),
+                    vel: self.bodies[surv].vel + orb_d * (circ_v * (0.85 + 0.35 * v as f64)) + out_d * (8.0 + u as f64 * 12.0),
                     rot: DQuat::IDENTITY,
-                    ang_vel: Vec3::new((u - 0.5) * 4.5, (v - 0.5) * 4.5, (u * v - 0.25) * 4.5),
-                    mass: frag_mass,
-                    radius: (1.4 + v * 3.4).clamp(1.2, 5.5),
-                    temp_k: (2400.0 + u * 1900.0).min(4500.0),
-                    base_color: [0.38, 0.24, 0.16],
+                    ang_vel: Vec3::new((u - 0.5) * 5.0, (v - 0.5) * 5.0, 2.5),
+                    mass: b_mass,
+                    radius: (1.6 + v * 3.2).clamp(1.4, 5.2),
+                    temp_k: (2800.0 + u * 1600.0).min(4600.0),
+                    base_color: [0.40, 0.24, 0.16],
                     age: 0.0,
                     max_age: 65.0,
                     source_body_id: self.bodies[surv].id,
@@ -988,22 +1130,21 @@ impl SolarSystem {
                     is_impactor: false,
                 });
             }
+
+            self.pending_flashes.push(ExplosionFlash {
+                world_pos: i_pos,
+                world_normal: impact_dir_world,
+                color: [1.0, 0.74, 0.30, 1.0],
+                particle_count: 68,
+                base_speed: 38.0,
+                size: (i_r * 0.25).clamp(2.5, 9.0),
+                lifetime: 1.6,
+            });
+            self.push_event(format!(
+                "{} shattered into a molten debris ring around {}!",
+                i_name, s_name
+            ));
         }
-
-        self.pending_flashes.push(ExplosionFlash {
-            world_pos: world_hit,
-            world_normal: impact_dir_world,
-            color: [1.0, 0.72, 0.28, 1.0],
-            particle_count: 85,
-            base_speed: (rel_speed as f32 * 0.85).clamp(16.0, 65.0),
-            size: (i_r * 0.28).clamp(2.5, 11.0),
-            lifetime: 1.8,
-        });
-
-        self.push_event(format!(
-            "GIANT IMPACT: {} collided with {} ({:.0} m/s)!",
-            i_name, s_name, rel_speed
-        ));
     }
 
     fn check_moon_coalescence(&mut self) {
@@ -1058,6 +1199,7 @@ impl SolarSystem {
             spin_axis: DVec3::Y,
             spin_rate: 0.14,
             mass: total_m.max(12.0),
+            initial_mass: total_m.max(12.0),
             base_radius_m: moon_r,
             atmosphere_color: [1.0, 0.56, 0.24, 0.55],
             planet: Some(CubeSpherePlanet::generate(
@@ -1067,6 +1209,7 @@ impl SolarSystem {
                 1200 + new_id as u64,
             )),
             roche_stress: 0.0,
+            colliding_timer: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });

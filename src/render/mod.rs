@@ -976,7 +976,9 @@ impl GpuRenderer {
         patch_budget: usize,
     ) {
         let mut budget_left = patch_budget;
-        let mut alive_keys: HashSet<(usize, PatchKey)> = HashSet::new();
+        let mut keep_keys: HashSet<(usize, PatchKey)> = HashSet::new();
+        let mut build_queue: Vec<(f32, usize, PatchKey)> = Vec::new();
+        let mut body_desired_leaves: Vec<(usize, Vec<PatchKey>)> = Vec::new();
         self.active_leaves.clear();
 
         for body in &system.bodies {
@@ -989,53 +991,106 @@ impl GpuRenderer {
             let cam_local = (body.rot.inverse() * (camera.pos - body.pos)).as_vec3();
             let leaves = select_visible_leaves(pl, cam_local, pl.max_quadtree_depth);
 
+            for face in 0..6u8 {
+                keep_keys.insert((
+                    body.id,
+                    PatchKey {
+                        face,
+                        level: 0,
+                        x: 0,
+                        y: 0,
+                    },
+                ));
+            }
+
             for &key in &leaves {
                 let map_key = (body.id, key);
-                alive_keys.insert(map_key);
                 let needs_build = match self.planet_patches.get(&map_key) {
                     Some(pg) => pg.revision != pl.terrain_revision,
                     None => true,
                 };
-                if needs_build && (budget_left > 0 || key.level == 0) {
-                    if budget_left > 0 {
-                        budget_left -= 1;
-                    }
-                    let (verts, idx) = build_patch_mesh(pl, key);
-                    if !idx.is_empty() {
-                        let (u0, u1, v0, v1) = key.uv_bounds();
-                        let dir_c = cube_face_uv_to_dir(key.face as usize, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
-                        let local_center = pl.local_point_on_surface(dir_c);
-                        let span = pl.base_radius_m * (u1 - u0);
-                        let bounding_radius = span * 1.15 + pl.base_radius_m * 0.14;
-                        let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("PlanetPatch VBuf"),
-                            contents: bytemuck::cast_slice(&verts),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        });
-                        let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("PlanetPatch IBuf"),
-                            contents: bytemuck::cast_slice(&idx),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
-                        self.planet_patches.insert(
-                            map_key,
-                            PatchGpu {
-                                vbuf,
-                                ibuf,
-                                index_count: idx.len() as u32,
-                                local_center,
-                                bounding_radius,
-                                revision: pl.terrain_revision,
-                            },
-                        );
-                    }
+                if needs_build {
+                    let (u0, u1, v0, v1) = key.uv_bounds();
+                    let dir_c = cube_face_uv_to_dir(key.face as usize, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                    let d2 = pl.local_point_on_surface(dir_c).distance_squared(cam_local);
+                    // Always prioritize level 0 roots, then closest patches to camera
+                    let priority = if key.level == 0 { -1.0 } else { d2 };
+                    build_queue.push((priority, body.id, key));
                 }
             }
-            self.active_leaves.insert(body.id, leaves);
+            body_desired_leaves.push((body.id, leaves));
         }
 
-        // Prune dead bodies / unused deep quadtree nodes
-        self.planet_patches.retain(|k, _| alive_keys.contains(k));
+        build_queue.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (priority, body_id, key) in build_queue {
+            if budget_left == 0 && priority >= 0.0 {
+                break;
+            }
+            let Some(pl) = system
+                .bodies
+                .iter()
+                .find(|b| b.id == body_id && b.alive)
+                .and_then(|b| b.planet.as_ref())
+            else {
+                continue;
+            };
+            if budget_left > 0 {
+                budget_left -= 1;
+            }
+            let (verts, idx) = build_patch_mesh(pl, key);
+            if !idx.is_empty() {
+                let (u0, u1, v0, v1) = key.uv_bounds();
+                let dir_c = cube_face_uv_to_dir(key.face as usize, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                let local_center = pl.local_point_on_surface(dir_c);
+                let span = pl.base_radius_m * (u1 - u0);
+                let bounding_radius = span * 1.18 + pl.base_radius_m * 0.14;
+                let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("PlanetPatch VBuf"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("PlanetPatch IBuf"),
+                    contents: bytemuck::cast_slice(&idx),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                self.planet_patches.insert(
+                    (body_id, key),
+                    PatchGpu {
+                        vbuf,
+                        ibuf,
+                        index_count: idx.len() as u32,
+                        local_center,
+                        bounding_radius,
+                        revision: pl.terrain_revision,
+                    },
+                );
+            }
+        }
+
+        // Resolve each desired leaf to itself or its nearest cached ancestor so zooming in
+        // NEVER drops coverage / exposes sky holes while deeper patches finish building.
+        for (body_id, leaves) in body_desired_leaves {
+            let mut render_set: HashSet<PatchKey> = HashSet::with_capacity(leaves.len());
+            let mut render_list = Vec::with_capacity(leaves.len());
+            for leaf in leaves {
+                let mut cur = Some(leaf);
+                while let Some(k) = cur {
+                    if self.planet_patches.contains_key(&(body_id, k)) {
+                        keep_keys.insert((body_id, k));
+                        if render_set.insert(k) {
+                            render_list.push(k);
+                        }
+                        break;
+                    }
+                    cur = k.parent();
+                }
+            }
+            self.active_leaves.insert(body_id, render_list);
+        }
+
+        self.planet_patches.retain(|k, _| keep_keys.contains(k));
     }
 
     fn encode_scene_and_ui(
@@ -1148,14 +1203,16 @@ impl GpuRenderer {
                     water_draws.push(push_model(&mut model_bytes, &wm, self.model_stride));
                 }
 
-                let atmo_r = (body.base_radius_m * 1.13).max(pl.peak_radius_m + 3.8);
-                let am = ModelUniform {
-                    model_rel: (Mat4::from_translation(rel) * Mat4::from_scale(Vec3::splat(atmo_r)))
-                        .to_cols_array_2d(),
-                    sun_to_body: [sun_dir.x, sun_dir.y, sun_dir.z, 1.0],
-                    atmo_tint: body.atmosphere_color,
-                };
-                atmo_draws.push(push_model(&mut model_bytes, &am, self.model_stride));
+                if body.atmosphere_color[3] > 0.02 {
+                    let atmo_r = (body.base_radius_m * 1.13).max(pl.peak_radius_m + 3.8);
+                    let am = ModelUniform {
+                        model_rel: (Mat4::from_translation(rel) * Mat4::from_scale(Vec3::splat(atmo_r)))
+                            .to_cols_array_2d(),
+                        sun_to_body: [sun_dir.x, sun_dir.y, sun_dir.z, 1.0],
+                        atmo_tint: body.atmosphere_color,
+                    };
+                    atmo_draws.push(push_model(&mut model_bytes, &am, self.model_stride));
+                }
             }
         }
 

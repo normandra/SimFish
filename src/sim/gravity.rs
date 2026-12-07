@@ -68,7 +68,7 @@ pub fn compute_tidal_stretch(
     // Planets stay spherical at normal orbital radii; strong quadrupole stretching engages
     // smoothly as bodies approach or enter the Roche disruption zone.
     let ratio = (other_mass / body_mass.max(1.0)) * (body_radius_m / dist).powi(3);
-    let tide_onset = ((roche_stress - 0.55).max(0.0) * 0.42).clamp(0.0, 0.36);
-    let stretch = tide_onset.max(((ratio * 0.85 - 0.02).max(0.0)) as f32).clamp(0.0, 0.36);
+    let tide_onset = ((roche_stress - 0.55).max(0.0) * 0.32).clamp(0.0, 0.26);
+    let stretch = tide_onset.max(((ratio * 0.65 - 0.02).max(0.0)) as f32).clamp(0.0, 0.26);
     (axis, stretch, roche_stress)
 }

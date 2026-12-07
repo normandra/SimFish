@@ -49,6 +49,11 @@ fn test_quadtree_adaptive_subdivision_and_skirt_mesh() {
     );
 
     for key in near_leaves.iter().take(12) {
+        if key.level > 0 {
+            assert!(key.parent().is_some());
+        } else {
+            assert!(key.parent().is_none());
+        }
         let (verts, idx) = build_patch_mesh(&planet, *key);
         assert!(!verts.is_empty());
         assert!(!idx.is_empty());
@@ -58,6 +63,15 @@ fn test_quadtree_adaptive_subdivision_and_skirt_mesh() {
             assert!(v.normal.iter().all(|x| x.is_finite()));
         }
     }
+
+    // Verify micro-relief adds crisp local height variation beyond coarse grid
+    let d_test = cube_face_uv_to_dir(0, 0.25, 0.35);
+    let r_coarse = planet.surface_radius_at_dir_lod(d_test, 0.0);
+    let r_fine = planet.surface_radius_at_dir_lod(d_test, 1.0);
+    assert!(
+        (r_fine - r_coarse).abs() > 1e-4,
+        "Close-up LOD micro-relief should enrich surface geometry"
+    );
 }
 
 #[test]
@@ -113,27 +127,39 @@ fn test_nbody_stability_and_planet_collision_with_debris() {
 
     // Spawn Mars-sized rogue planet Theia on collision course with Terra Minor
     let theia_id = sys.spawn_collision_scenario().expect("Spawn Theia");
-    let pre_momentum = sys.bodies[2].vel * sys.bodies[2].mass
-        + sys.bodies.iter().find(|b| b.id == theia_id).unwrap().vel
-            * sys.bodies.iter().find(|b| b.id == theia_id).unwrap().mass;
+    let theia_init_m = sys.bodies.iter().find(|b| b.id == theia_id).unwrap().mass;
+    let theia_init_r = sys.bodies.iter().find(|b| b.id == theia_id).unwrap().base_radius_m;
 
-    let mut collided = false;
-    for _ in 0..160 {
+    let mut saw_mid_crushing = false;
+    let mut shattered = false;
+    for _ in 0..220 {
         sys.step(0.08);
-        let theia_alive = sys
-            .bodies
-            .iter()
-            .find(|b| b.id == theia_id)
-            .map_or(false, |b| b.alive);
-        if !theia_alive {
-            collided = true;
-            break;
+        if let Some(t) = sys.bodies.iter().find(|b| b.id == theia_id) {
+            if t.alive && t.colliding_timer > 0.15 {
+                saw_mid_crushing = true;
+                assert!(
+                    t.mass < theia_init_m && t.base_radius_m < theia_init_r,
+                    "Theia must visibly ablate & shrink during impact instead of popping out"
+                );
+                assert!(
+                    !sys.debris.is_empty(),
+                    "Active crushing collision must spray SPH debris jets"
+                );
+            }
+            if !t.alive {
+                shattered = true;
+                break;
+            }
         }
     }
-    assert!(collided, "Theia must physically collide with Terra Minor");
+    assert!(
+        saw_mid_crushing,
+        "Theia must stay alive across multiple substeps while crushing into Terra Minor"
+    );
+    assert!(shattered, "Theia must eventually shatter once its core is pulverized");
     assert!(
         sys.debris.len() >= 40,
-        "Giant planet collision must eject molten SPH debris cloud: {}",
+        "Giant planet collision must leave a molten SPH debris cloud: {}",
         sys.debris.len()
     );
     let terra = &sys.bodies[2];
@@ -141,7 +167,6 @@ fn test_nbody_stability_and_planet_collision_with_debris() {
         terra.planet.as_ref().unwrap().max_temp_k > 1400.0,
         "Giant collision must melt impact basin"
     );
-    let _ = pre_momentum;
 }
 
 #[test]

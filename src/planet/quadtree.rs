@@ -22,6 +22,20 @@ pub struct PatchKey {
 
 impl PatchKey {
     #[inline]
+    pub fn parent(self) -> Option<Self> {
+        if self.level == 0 {
+            None
+        } else {
+            Some(Self {
+                face: self.face,
+                level: self.level - 1,
+                x: self.x / 2,
+                y: self.y / 2,
+            })
+        }
+    }
+
+    #[inline]
     pub fn uv_bounds(self) -> (f32, f32, f32, f32) {
         let cells = (1u32 << self.level) as f32;
         let inv = 2.0 / cells;
@@ -69,18 +83,23 @@ fn subdivide_patch(
     let vm = 0.5 * (v0 + v1);
     let dir_c = cube_face_uv_to_dir(key.face as usize, um, vm);
     let surf_c = planet.local_point_on_surface(dir_c);
-
-    // Backface horizon cull only when deeply sub-level and clearly occluded far around globe
     let patch_arc_m = planet.base_radius_m * (u1 - u0) * 0.95;
-    let dist = cam_local_pos.distance(surf_c).max(4.0);
+
+    // Back-hemisphere patches behind the planet horizon stay coarse so quadtree budget
+    // concentrates 100% on the foreground terrain the player is zooming into.
+    if key.level >= 1 && (surf_c - cam_local_pos).dot(dir_c) > patch_arc_m * 1.15 {
+        out.push(key);
+        return;
+    }
+
+    let dist = cam_local_pos.distance(surf_c).max(2.5);
     let ratio = patch_arc_m / dist;
 
-    // Require sufficient projected angular size to split, capping per-body patch explosion
     let split_thresh = match key.level {
-        0 => 0.42,
-        1 => 0.46,
-        2 => 0.50,
-        _ => 0.55,
+        0 => 0.36,
+        1 => 0.40,
+        2 => 0.44,
+        _ => 0.48,
     };
 
     if key.level < max_depth && ratio > split_thresh {
@@ -190,10 +209,13 @@ pub fn build_patch_mesh(
     let mut verts = Vec::with_capacity(N * N + N * 4);
     let mut indices = Vec::with_capacity((N - 1) * (N - 1) * 6 + (N - 1) * 24);
 
+    let normal_eps = (0.012 / (1u32 << key.level) as f32).clamp(0.0009, 0.012);
+    let micro_weight = (0.35 + (key.level as f32) * 0.22).clamp(0.35, 1.0);
+
     let make_vertex = |dir: Vec3, extra_inward: f32| -> PlanetVertex {
         let (elev, temp_k, damage) = planet.sample_fields(dir);
-        let surf_p = planet.local_point_on_surface(dir) - dir * extra_inward;
-        let nrm = planet.surface_normal_at_dir(dir);
+        let surf_p = planet.local_point_on_surface_lod(dir, micro_weight) - dir * extra_inward;
+        let nrm = planet.surface_normal_at_dir_lod(dir, normal_eps, micro_weight);
         let albedo = surface_biome_color(planet, dir, nrm, elev, damage);
         let cur_ao = (1.0 - (1.0 - nrm.dot(dir).clamp(0.0, 1.0)) * 0.22).clamp(0.65, 1.0);
 

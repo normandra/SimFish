@@ -96,32 +96,34 @@ pub fn append_impact_reticle(
 }
 
 /// Batches all active SPH/ejecta debris & asteroid impactors into camera-relative
-/// irregular octahedral rocky chunks shaded by `PLANET_WGSL`.
+/// irregular 12-vertex icosahedral rocky/molten boulders shaded by `PLANET_WGSL`.
 pub fn build_debris_batch_mesh(
     debris: &[DebrisParticle],
     camera_pos: DVec3,
 ) -> (Vec<PlanetVertex>, Vec<u32>) {
-    // 6-vertex octahedron -> 8 triangles per fragment
-    let mut verts = Vec::with_capacity(debris.len() * 24);
-    let mut indices = Vec::with_capacity(debris.len() * 24);
+    let mut verts = Vec::with_capacity(debris.len() * 60);
+    let mut indices = Vec::with_capacity(debris.len() * 60);
 
-    let oct_dirs = [
-        Vec3::X,
-        Vec3::NEG_X,
-        Vec3::Y,
-        Vec3::NEG_Y,
-        Vec3::Z,
-        Vec3::NEG_Z,
+    let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
+    let raw_ico: [Vec3; 12] = [
+        Vec3::new(-1.0, t, 0.0).normalize(),
+        Vec3::new(1.0, t, 0.0).normalize(),
+        Vec3::new(-1.0, -t, 0.0).normalize(),
+        Vec3::new(1.0, -t, 0.0).normalize(),
+        Vec3::new(0.0, -1.0, t).normalize(),
+        Vec3::new(0.0, 1.0, t).normalize(),
+        Vec3::new(0.0, -1.0, -t).normalize(),
+        Vec3::new(0.0, 1.0, -t).normalize(),
+        Vec3::new(t, 0.0, -1.0).normalize(),
+        Vec3::new(t, 0.0, 1.0).normalize(),
+        Vec3::new(-t, 0.0, -1.0).normalize(),
+        Vec3::new(-t, 0.0, 1.0).normalize(),
     ];
-    let oct_tris: [(usize, usize, usize); 8] = [
-        (0, 2, 4),
-        (4, 2, 1),
-        (1, 2, 5),
-        (5, 2, 0),
-        (4, 3, 0),
-        (1, 3, 4),
-        (5, 3, 1),
-        (0, 3, 5),
+    let ico_tris: [(usize, usize, usize); 20] = [
+        (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
+        (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+        (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
+        (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
     ];
 
     for (idx, p) in debris.iter().enumerate() {
@@ -130,21 +132,27 @@ pub fn build_debris_batch_mesh(
             continue;
         }
         let rot = Mat3::from_quat(p.rot.as_quat());
-        // Slightly irregular rock proportions per particle ID
-        let sx = p.radius * (0.85 + ((idx * 37) % 5) as f32 * 0.08);
-        let sy = p.radius * (0.78 + ((idx * 53) % 5) as f32 * 0.09);
-        let sz = p.radius * (0.82 + ((idx * 71) % 5) as f32 * 0.08);
+        let sx = p.radius * (0.84 + ((idx * 37) % 5) as f32 * 0.09);
+        let sy = p.radius * (0.76 + ((idx * 53) % 5) as f32 * 0.09);
+        let sz = p.radius * (0.82 + ((idx * 71) % 5) as f32 * 0.09);
+        let scale_v = Vec3::new(sx, sy, sz);
+
+        let perturbed: [Vec3; 12] = std::array::from_fn(|vi| {
+            let jitter = 0.78 + (((idx * 19 + vi * 43) % 11) as f32) * 0.042;
+            rel + rot * (raw_ico[vi] * scale_v * jitter)
+        });
+
         let temp_norm = ((p.temp_k - 580.0) / 2200.0).clamp(0.0, 1.4);
         let col = if p.is_impactor {
-            [0.52, 0.48, 0.44]
+            [0.50, 0.46, 0.42]
         } else {
             p.base_color
         };
 
-        for (a, b, c) in oct_tris {
-            let pa = rel + rot * (oct_dirs[a] * Vec3::new(sx, sy, sz));
-            let pb = rel + rot * (oct_dirs[b] * Vec3::new(sx, sy, sz));
-            let pc = rel + rot * (oct_dirs[c] * Vec3::new(sx, sy, sz));
+        for (a, b, c) in ico_tris {
+            let pa = perturbed[a];
+            let pb = perturbed[b];
+            let pc = perturbed[c];
             let mut n = (pb - pa).cross(pc - pa).normalize_or_zero();
             if n.dot(pa - rel) < 0.0 {
                 n = -n;
@@ -154,8 +162,8 @@ pub fn build_debris_batch_mesh(
                 verts.push(PlanetVertex {
                     pos: pos.to_array(),
                     normal: n.to_array(),
-                    albedo_ao: [col[0], col[1], col[2], 0.95],
-                    thermal_meta: [temp_norm, 0.4, 0.0, 0.0],
+                    albedo_ao: [col[0], col[1], col[2], 0.92],
+                    thermal_meta: [temp_norm, 0.42, 0.0, 0.0],
                 });
             }
             indices.extend_from_slice(&[base, base + 1, base + 2]);

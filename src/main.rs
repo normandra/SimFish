@@ -129,6 +129,25 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         &out_dir.join("terra_smooth_closeup.png"),
     );
 
+    // 2b. Deep Close-Up Zoom onto Terra Minor surface (~18m above mountain ridge)
+    camera.orbit_distance = 114.0;
+    camera.sync_orbit_pose(&system);
+    camera.update(0.0, &Default::default(), &system);
+    render_screenshot_frame(
+        &mut renderer,
+        &egui_ctx,
+        &mut ui_state,
+        &mut system,
+        &camera,
+        None,
+        1280,
+        720,
+        &out_dir.join("terra_surface_zoom.png"),
+    );
+    camera.orbit_distance = 225.0;
+    camera.sync_orbit_pose(&system);
+    camera.update(0.0, &Default::default(), &system);
+
     // 3. Giant Bomb Crater + Shockwave Ring + Molten Lava + Ejecta
     ui_state.active_tool = SandboxTool::GiantBomb;
     let hit_local_dir = system.bodies[2].world_to_local_dir(look_from);
@@ -150,10 +169,39 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         &out_dir.join("giant_bomb_crater.png"),
     );
 
-    // 4. Planet-Planet Collision (Theia collides with Terra Minor -> molten basin + SPH debris ring)
-    let _ = system.spawn_collision_scenario();
-    for _ in 0..85 {
-        system.step(0.1);
+    // 4a. Mid-Collision: Theia actively crushing into Terra Minor while both planets are alive!
+    let theia_id = system.spawn_collision_scenario().expect("Spawn Theia");
+    for _ in 0..160 {
+        system.step(0.08);
+        let theia_colliding = system
+            .bodies
+            .iter()
+            .find(|b| b.id == theia_id)
+            .map_or(false, |b| b.alive && b.colliding_timer > 0.35);
+        if theia_colliding {
+            camera.focus_on_body(2, &system);
+            camera.orbit_distance = 285.0;
+            camera.sync_orbit_pose(&system);
+            camera.update(0.0, &Default::default(), &system);
+            ui_state.active_tool = SandboxTool::Inspect;
+            render_screenshot_frame(
+                &mut renderer,
+                &egui_ctx,
+                &mut ui_state,
+                &mut system,
+                &camera,
+                None,
+                1280,
+                720,
+                &out_dir.join("planet_mid_collision.png"),
+            );
+            break;
+        }
+    }
+
+    // 4b. Post-shatter Debris Ring around molten Terra Minor
+    for _ in 0..70 {
+        system.step(0.08);
     }
     camera.focus_on_body(2, &system);
     camera.orbit_distance = 310.0;
