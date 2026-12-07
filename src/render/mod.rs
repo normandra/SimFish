@@ -1,11 +1,12 @@
 pub mod mesh_gen;
+pub mod particles;
 pub mod shaders;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Mat4, Vec3};
+use glam::{IVec3, Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
@@ -14,8 +15,43 @@ use crate::render::mesh_gen::{
     append_voxel_cursor, build_body_entities_mesh, build_unit_cube_voxel_mesh, build_uv_sphere,
     LineVertex, SphereVertex,
 };
+use crate::render::particles::{ParticleSystem, ParticleVertex};
 use crate::sim::solar_system::{BodyKind, PickedEntity, RaycastResult, SolarSystem};
+use crate::voxel::chunk::CHUNK_SIZE;
 use crate::voxel::mesher::{mesh_chunk, VoxelVertex};
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShadowUniform {
+    light_vp_rel: [[f32; 4]; 4],
+    params: [f32; 4],
+}
+
+/// Extracts the 6 normalized Gribb-Hartmann frustum planes from a column-major view-projection matrix.
+pub fn extract_frustum_planes(vp: Mat4) -> [Vec4; 6] {
+    let r0 = Vec4::new(vp.x_axis.x, vp.y_axis.x, vp.z_axis.x, vp.w_axis.x);
+    let r1 = Vec4::new(vp.x_axis.y, vp.y_axis.y, vp.z_axis.y, vp.w_axis.y);
+    let r2 = Vec4::new(vp.x_axis.z, vp.y_axis.z, vp.z_axis.z, vp.w_axis.z);
+    let r3 = Vec4::new(vp.x_axis.w, vp.y_axis.w, vp.z_axis.w, vp.w_axis.w);
+    let raw = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2];
+    let mut out = [Vec4::ZERO; 6];
+    for (i, p) in raw.iter().enumerate() {
+        let len = p.truncate().length().max(1e-6);
+        out[i] = *p / len;
+    }
+    out
+}
+
+#[inline]
+pub fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    for p in planes {
+        let dist = p.x * center.x + p.y * center.y + p.z * center.z + p.w;
+        if dist < -radius {
+            return false;
+        }
+    }
+    true
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -38,6 +74,8 @@ struct ChunkGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     index_count: u32,
+    local_center: Vec3,
+    bounding_radius: f32,
 }
 
 pub struct GpuRenderer {
@@ -55,12 +93,19 @@ pub struct GpuRenderer {
     model_buf: wgpu::Buffer,
     model_bg: wgpu::BindGroup,
 
+    shadow_view: wgpu::TextureView,
+    shadow_buf: wgpu::Buffer,
+    shadow_pass_bg: wgpu::BindGroup,
+    shadow_sample_bg: wgpu::BindGroup,
+
     sky_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     voxel_pipeline: wgpu::RenderPipeline,
     sun_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     atmo_pipeline: wgpu::RenderPipeline,
     lines_pipeline: wgpu::RenderPipeline,
+    particle_pipeline: wgpu::RenderPipeline,
 
     sphere_vbuf: wgpu::Buffer,
     sphere_ibuf: wgpu::Buffer,
@@ -78,9 +123,15 @@ pub struct GpuRenderer {
     entity_ibuf: wgpu::Buffer,
     entity_icap: usize,
 
+    particle_vbuf: wgpu::Buffer,
+    particle_ibuf: wgpu::Buffer,
+    particle_max_verts: usize,
+    pub particles: ParticleSystem,
+
     chunks: HashMap<(usize, IVec3), ChunkGpu>,
     pub egui_renderer: egui_wgpu::Renderer,
     pub last_rendered_chunks: usize,
+    pub last_culled_chunks: usize,
     pub last_rendered_triangles: u64,
 }
 
@@ -278,6 +329,122 @@ impl GpuRenderer {
             push_constant_ranges: &[],
         });
 
+        // Directional Solar Shadow resources (1024x1024 Depth32Float, WebGL2 safe)
+        const SHADOW_RES: u32 = 1024;
+        let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Solar Shadow Map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_RES,
+                height: SHADOW_RES,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_tex.create_view(&Default::default());
+        let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Shadow Compare Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let init_shadow = ShadowUniform {
+            light_vp_rel: Mat4::IDENTITY.to_cols_array_2d(),
+            params: [0.0, 1.0 / (SHADOW_RES as f32), 0.0, 0.0],
+        };
+        let shadow_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Shadow Uniform"),
+            contents: bytemuck::bytes_of(&init_shadow),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let shadow_pass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ShadowPass BGL"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let shadow_pass_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ShadowPass BG"),
+            layout: &shadow_pass_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: shadow_buf.as_entire_binding(),
+            }],
+        });
+        let shadow_sample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ShadowSample BGL"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let shadow_sample_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ShadowSample BG"),
+            layout: &shadow_sample_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: shadow_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shadow_samp),
+                },
+            ],
+        });
+        let layout_shadow_pass = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ShadowPass Layout"),
+            bind_group_layouts: &[&shadow_pass_bgl, &model_bgl],
+            push_constant_ranges: &[],
+        });
+        let layout_voxel_shadow = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("VoxelShadow Layout"),
+            bind_group_layouts: &[&frame_bgl, &model_bgl, &shadow_sample_bgl],
+            push_constant_ranges: &[],
+        });
+
         let format = config.format;
 
         // 1. Sky pipeline
@@ -348,9 +515,44 @@ impl GpuRenderer {
                 },
             ],
         };
+        let shadow_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shadow WGSL"),
+            source: wgpu::ShaderSource::Wgsl(shaders::SHADOW_WGSL.into()),
+        });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Shadow Pipeline"),
+            layout: Some(&layout_shadow_pass),
+            vertex: wgpu::VertexState {
+                module: &shadow_sm,
+                entry_point: Some("vs_main"),
+                buffers: &[voxel_vbl.clone()],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.5,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
         let voxel_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Voxel Pipeline"),
-            layout: Some(&layout_frame_model),
+            layout: Some(&layout_voxel_shadow),
             vertex: wgpu::VertexState {
                 module: &voxel_sm,
                 entry_point: Some("vs_main"),
@@ -574,6 +776,67 @@ impl GpuRenderer {
             cache: None,
         });
 
+        // 5. Alpha-blended camera-facing Particle VFX pipeline
+        let part_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Particle WGSL"),
+            source: wgpu::ShaderSource::Wgsl(shaders::PARTICLE_WGSL.into()),
+        });
+        let part_vbl = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ParticleVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 0,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 12,
+                    shader_location: 1,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 28,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Float32x2,
+                },
+            ],
+        };
+        let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Particle Pipeline"),
+            layout: Some(&layout_frame_only),
+            vertex: wgpu::VertexState {
+                module: &part_sm,
+                entry_point: Some("vs_main"),
+                buffers: &[part_vbl],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &part_sm,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let (sv, si) = build_uv_sphere(28, 44);
         let sphere_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Sphere VBuf"),
@@ -621,6 +884,20 @@ impl GpuRenderer {
             mapped_at_creation: false,
         });
 
+        let particle_max_verts = 4096;
+        let particle_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Particle VBuf"),
+            size: (particle_max_verts * std::mem::size_of::<ParticleVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let particle_ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Particle IBuf"),
+            size: ((particle_max_verts / 4 * 6) * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
 
         Self {
@@ -635,12 +912,18 @@ impl GpuRenderer {
             model_stride,
             model_buf,
             model_bg,
+            shadow_view,
+            shadow_buf,
+            shadow_pass_bg,
+            shadow_sample_bg,
             sky_pipeline,
+            shadow_pipeline,
             voxel_pipeline,
             sun_pipeline,
             water_pipeline,
             atmo_pipeline,
             lines_pipeline,
+            particle_pipeline,
             sphere_vbuf,
             sphere_ibuf,
             sphere_index_count: si.len() as u32,
@@ -653,9 +936,14 @@ impl GpuRenderer {
             entity_vcap,
             entity_ibuf,
             entity_icap,
+            particle_vbuf,
+            particle_ibuf,
+            particle_max_verts,
+            particles: ParticleSystem::new(1024),
             chunks: HashMap::new(),
             egui_renderer,
             last_rendered_chunks: 0,
+            last_culled_chunks: 0,
             last_rendered_triangles: 0,
         }
     }
@@ -733,12 +1021,19 @@ impl GpuRenderer {
                         contents: bytemuck::cast_slice(&idx),
                         usage: wgpu::BufferUsages::INDEX,
                     });
+                let chunk_span = (CHUNK_SIZE as f32) * vol.voxel_size;
+                let local_center =
+                    (coord.as_vec3() * (CHUNK_SIZE as f32) + Vec3::splat(CHUNK_SIZE as f32 * 0.5))
+                        * vol.voxel_size;
+                let bounding_radius = chunk_span * 0.87 + vol.voxel_size;
                 self.chunks.insert(
                     (body_id, coord),
                     ChunkGpu {
                         vbuf,
                         ibuf,
                         index_count: idx.len() as u32,
+                        local_center,
+                        bounding_radius,
                     },
                 );
             }
@@ -791,7 +1086,7 @@ impl GpuRenderer {
         };
 
         let mut sun_draw: Option<(u32, f32)> = None;
-        let mut body_voxel_draws: Vec<(usize, u32)> = Vec::new();
+        let mut body_voxel_draws: Vec<(usize, u32, Vec3, glam::Quat)> = Vec::new();
         let mut water_draws: Vec<u32> = Vec::new();
         let mut atmo_draws: Vec<u32> = Vec::new();
         let mut prop_draws: Vec<u32> = Vec::new();
@@ -821,13 +1116,19 @@ impl GpuRenderer {
                 continue;
             }
 
+            let body_q = body.rot.as_quat();
             let m = ModelUniform {
-                model_rel: (Mat4::from_translation(rel) * Mat4::from_quat(body.rot.as_quat()))
+                model_rel: (Mat4::from_translation(rel) * Mat4::from_quat(body_q))
                     .to_cols_array_2d(),
                 sun_to_body: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
                 atmo_tint: body.atmosphere_color,
             };
-            body_voxel_draws.push((body.id, push_model(&mut model_bytes, &m, self.model_stride)));
+            body_voxel_draws.push((
+                body.id,
+                push_model(&mut model_bytes, &m, self.model_stride),
+                rel,
+                body_q,
+            ));
 
             if let Some(vol) = &body.voxel_volume {
                 if let Some(wr) = vol.water_radius_m {
@@ -960,11 +1261,11 @@ impl GpuRenderer {
             );
         }
 
-        // Batch planet-local articulated colonists & structures per body
+        // Batch planet-local articulated colonists, structures, flora, wildlife & vehicles per body
         let mut all_ev: Vec<VoxelVertex> = Vec::with_capacity(2048);
         let mut all_ei: Vec<u32> = Vec::with_capacity(3072);
-        let mut body_entity_ranges: Vec<(u32, u32, u32)> = Vec::new(); // (mod_off, first_idx, idx_count)
-        for &(body_id, mod_off) in &body_voxel_draws {
+        let mut body_entity_ranges: Vec<(usize, u32, u32, u32)> = Vec::new(); // (body_id, mod_off, first_idx, idx_count)
+        for &(body_id, mod_off, _, _) in &body_voxel_draws {
             let (ev, ei) = build_body_entities_mesh(system, body_id, selected_entity);
             if ei.is_empty() {
                 continue;
@@ -973,7 +1274,7 @@ impl GpuRenderer {
             let i_start = all_ei.len() as u32;
             all_ev.extend_from_slice(&ev);
             all_ei.extend(ei.into_iter().map(|ix| ix + v_base));
-            body_entity_ranges.push((mod_off, i_start, all_ei.len() as u32 - i_start));
+            body_entity_ranges.push((body_id, mod_off, i_start, all_ei.len() as u32 - i_start));
         }
 
         if all_ev.len() > self.entity_vcap {
@@ -999,13 +1300,123 @@ impl GpuRenderer {
             self.queue.write_buffer(&self.entity_ibuf, 0, bytemuck::cast_slice(&all_ei));
         }
 
+        // Update Particle VFX billboards in camera-relative world coordinates
+        self.particles.step(system, 0.016);
+        let cam_right = (camera.orient * glam::DVec3::X).as_vec3();
+        let (p_verts, p_idx) = self
+            .particles
+            .build_billboard_vertices(camera.pos, cam_right, cam_up);
+        let particle_idx_count = p_idx
+            .len()
+            .min((self.particle_max_verts / 4) * 6) as u32;
+        if !p_verts.is_empty() && particle_idx_count > 0 {
+            let max_v = p_verts.len().min(self.particle_max_verts);
+            self.queue.write_buffer(
+                &self.particle_vbuf,
+                0,
+                bytemuck::cast_slice(&p_verts[..max_v]),
+            );
+            self.queue.write_buffer(
+                &self.particle_ibuf,
+                0,
+                bytemuck::cast_slice(&p_idx[..particle_idx_count as usize]),
+            );
+        }
+
+        // Configure Directional Solar Shadow Map centered on the nearest/focused voxel planet
+        let shadow_caster = body_voxel_draws
+            .iter()
+            .filter(|(bid, _, rel, _)| {
+                system
+                    .bodies
+                    .get(*bid)
+                    .map_or(false, |b| b.voxel_volume.is_some())
+                    && rel.length() < 160.0
+            })
+            .min_by(|a, b| {
+                a.2.length_squared()
+                    .partial_cmp(&b.2.length_squared())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .copied()
+            .or_else(|| {
+                body_voxel_draws
+                    .iter()
+                    .find(|(bid, ..)| *bid == camera.focus_body)
+                    .copied()
+            });
+
+        if let Some((sh_bid, _, sh_rel, _)) = shadow_caster {
+            let body_r = system
+                .bodies
+                .get(sh_bid)
+                .map_or(24.0, |b| b.surface_outer_radius() as f32 + 4.0);
+            let sun_dir = (sun_rel - sh_rel).normalize_or_zero();
+            let up_ref = if sun_dir.y.abs() > 0.92 { Vec3::X } else { Vec3::Y };
+            let light_eye = sh_rel + sun_dir * (body_r + 36.0);
+            let l_view = Mat4::look_to_rh(light_eye, -sun_dir, up_ref);
+            let l_proj = Mat4::orthographic_rh(-body_r, body_r, -body_r, body_r, 4.0, body_r * 2.0 + 72.0);
+            let su = ShadowUniform {
+                light_vp_rel: (l_proj * l_view).to_cols_array_2d(),
+                params: [1.0, 1.0 / 1024.0, 0.0, 0.0],
+            };
+            self.queue
+                .write_buffer(&self.shadow_buf, 0, bytemuck::bytes_of(&su));
+        } else {
+            let su = ShadowUniform {
+                light_vp_rel: Mat4::IDENTITY.to_cols_array_2d(),
+                params: [0.0, 1.0 / 1024.0, 0.0, 0.0],
+            };
+            self.queue
+                .write_buffer(&self.shadow_buf, 0, bytemuck::bytes_of(&su));
+        }
+
+        let frustum = extract_frustum_planes(view_proj);
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Main Frame Encoder"),
             });
 
+        // Pass 0: Helios Directional Depth Shadow Map
+        if let Some((sh_bid, sh_mod_off, _, _)) = shadow_caster {
+            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Solar Shadow Pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            spass.set_pipeline(&self.shadow_pipeline);
+            spass.set_bind_group(0, &self.shadow_pass_bg, &[]);
+            spass.set_bind_group(1, &self.model_bg, &[sh_mod_off]);
+            for (&(bid, _), ch) in &self.chunks {
+                if bid == sh_bid && ch.index_count > 0 {
+                    spass.set_vertex_buffer(0, ch.vbuf.slice(..));
+                    spass.set_index_buffer(ch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.draw_indexed(0..ch.index_count, 0, 0..1);
+                }
+            }
+            for &(ebid, e_off, first_i, cnt_i) in &body_entity_ranges {
+                if ebid == sh_bid {
+                    spass.set_bind_group(1, &self.model_bg, &[e_off]);
+                    spass.set_vertex_buffer(0, self.entity_vbuf.slice(..));
+                    spass.set_index_buffer(self.entity_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.draw_indexed(first_i..(first_i + cnt_i), 0, 0..1);
+                }
+            }
+        }
+
         let mut total_chunks_drawn = 0usize;
+        let mut total_chunks_culled = 0usize;
         let mut total_tris = 0u64;
 
         {
@@ -1046,13 +1457,24 @@ impl GpuRenderer {
                 rpass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
             }
 
-            // 3. Planet voxel chunks & dynamic gravity debris props
+            // 3. Planet voxel chunks (with Frustum & Distance LOD culling + Solar Shadows), props & entities
             rpass.set_pipeline(&self.voxel_pipeline);
             rpass.set_bind_group(0, &self.frame_bg, &[]);
-            for (body_id, mod_off) in body_voxel_draws {
+            rpass.set_bind_group(2, &self.shadow_sample_bg, &[]);
+            for (body_id, mod_off, rel, body_q) in body_voxel_draws {
                 rpass.set_bind_group(1, &self.model_bg, &[mod_off]);
+                let far_lod = rel.length() > 540.0;
                 for (&(bid, _), ch) in &self.chunks {
                     if bid == body_id && ch.index_count > 0 {
+                        if far_lod {
+                            total_chunks_culled += 1;
+                            continue;
+                        }
+                        let chunk_rel = rel + body_q * ch.local_center;
+                        if !sphere_in_frustum(&frustum, chunk_rel, ch.bounding_radius) {
+                            total_chunks_culled += 1;
+                            continue;
+                        }
                         rpass.set_vertex_buffer(0, ch.vbuf.slice(..));
                         rpass.set_index_buffer(ch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         rpass.draw_indexed(0..ch.index_count, 0, 0..1);
@@ -1071,7 +1493,7 @@ impl GpuRenderer {
             if !body_entity_ranges.is_empty() {
                 rpass.set_vertex_buffer(0, self.entity_vbuf.slice(..));
                 rpass.set_index_buffer(self.entity_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                for (mod_off, first_i, cnt_i) in body_entity_ranges {
+                for (_, mod_off, first_i, cnt_i) in body_entity_ranges {
                     rpass.set_bind_group(1, &self.model_bg, &[mod_off]);
                     rpass.draw_indexed(first_i..(first_i + cnt_i), 0, 0..1);
                     total_tris += (cnt_i as u64) / 3;
@@ -1088,7 +1510,7 @@ impl GpuRenderer {
                 rpass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
             }
 
-            // 5. Atmosphere halos & solar corona
+            // 5. Volumetric Atmosphere halos & solar corona
             rpass.set_pipeline(&self.atmo_pipeline);
             rpass.set_bind_group(0, &self.frame_bg, &[]);
             for a_off in atmo_draws {
@@ -1103,9 +1525,19 @@ impl GpuRenderer {
                 rpass.set_vertex_buffer(0, self.lines_vbuf.slice(..));
                 rpass.draw(0..line_count as u32, 0..1);
             }
+
+            // 7. Particle VFX billboards
+            if particle_idx_count > 0 {
+                rpass.set_pipeline(&self.particle_pipeline);
+                rpass.set_bind_group(0, &self.frame_bg, &[]);
+                rpass.set_vertex_buffer(0, self.particle_vbuf.slice(..));
+                rpass.set_index_buffer(self.particle_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                rpass.draw_indexed(0..particle_idx_count, 0, 0..1);
+            }
         }
 
         self.last_rendered_chunks = total_chunks_drawn;
+        self.last_culled_chunks = total_chunks_culled;
         self.last_rendered_triangles = total_tris;
 
         // 7. Overlay egui pass

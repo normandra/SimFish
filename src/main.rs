@@ -28,6 +28,7 @@ fn render_screenshot_frame(
 ) {
     renderer.resize(width, height);
     ui_state.last_chunks_drawn = renderer.last_rendered_chunks;
+    ui_state.last_chunks_culled = renderer.last_culled_chunks;
     ui_state.last_tris_drawn = renderer.last_rendered_triangles;
 
     let raw = egui::RawInput {

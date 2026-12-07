@@ -623,3 +623,45 @@ fn test_wildlife_ecosystem_fish_schools_and_vehicles() {
     assert!(sys.vehicles.iter().any(|v| v.kind == VehicleKind::HandCart));
     assert!(sys.vehicles.iter().any(|v| v.kind == VehicleKind::OutriggerRaft));
 }
+
+#[test]
+fn test_frustum_culling_and_particle_lifecycle() {
+    use glam::Mat4;
+    use simfish::render::particles::ParticleSystem;
+    use simfish::render::{extract_frustum_planes, sphere_in_frustum};
+
+    // View looking down -Z from origin
+    let view = Mat4::look_to_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+    let proj = Mat4::perspective_rh(60.0_f32.to_radians(), 16.0 / 9.0, 0.25, 400.0);
+    let planes = extract_frustum_planes(proj * view);
+
+    assert!(
+        sphere_in_frustum(&planes, Vec3::new(0.0, 0.0, -35.0), 4.0),
+        "Sphere directly ahead in view must pass frustum cull"
+    );
+    assert!(
+        !sphere_in_frustum(&planes, Vec3::new(0.0, 0.0, 35.0), 4.0),
+        "Sphere behind camera must be culled cleanly"
+    );
+    assert!(
+        !sphere_in_frustum(&planes, Vec3::new(150.0, 0.0, -30.0), 4.0),
+        "Sphere far outside right frustum plane must be culled cleanly"
+    );
+
+    // Particle burst spawns, animates camera-aligned billboards, and expires cleanly
+    let sys = SolarSystem::new(WorldGenConfig::default());
+    let mut ps = ParticleSystem::new(256);
+    ps.spawn_burst(DVec3::ZERO, Vec3::Y, [1.0, 0.7, 0.2, 1.0], 10, 0.2, 0.5, 2.0);
+    assert_eq!(ps.particles.len(), 10);
+    let (verts, idx) = ps.build_billboard_vertices(DVec3::new(0.0, 0.0, 10.0), Vec3::X, Vec3::Y);
+    assert_eq!(verts.len(), 40);
+    assert_eq!(idx.len(), 60);
+
+    for _ in 0..8 {
+        ps.step(&sys, 0.1);
+    }
+    assert!(
+        ps.particles.iter().all(|p| p.age < p.max_age),
+        "Expired particles must be pruned"
+    );
+}

@@ -278,11 +278,22 @@ impl SimAppState {
                 if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
                     match self.ui_state.touch_dig_action {
                         TouchDigAction::Break => {
-                            let _ = self.system.dig_voxel(
+                            if let Ok((blk, _)) = self.system.dig_voxel(
                                 hit.body_id,
                                 hit.hit.coord,
                                 hit.hit.normal,
-                            );
+                            ) {
+                                let c = blk.base_color();
+                                self.renderer.particles.spawn_burst(
+                                    hit.world_hit_pos,
+                                    hit.world_normal.as_vec3(),
+                                    [c[0], c[1], c[2], 0.92],
+                                    8,
+                                    0.18,
+                                    0.75,
+                                    2.4,
+                                );
+                            }
                         }
                         TouchDigAction::Place => {
                             let place_c = hit.hit.coord + hit.hit.normal;
@@ -429,6 +440,7 @@ impl SimAppState {
 
         // 4. Build egui frame & dispatch UI commands
         self.ui_state.last_chunks_drawn = self.renderer.last_rendered_chunks;
+        self.ui_state.last_chunks_culled = self.renderer.last_culled_chunks;
         self.ui_state.last_tris_drawn = self.renderer.last_rendered_triangles;
 
         let mut raw_input = self.egui_winit.take_egui_input(&self.window);
@@ -584,11 +596,22 @@ impl SimAppState {
                             if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
                                 match self.ui_state.touch_dig_action {
                                     TouchDigAction::Break => {
-                                        let _ = self.system.dig_voxel(
+                                        if let Ok((blk, _)) = self.system.dig_voxel(
                                             hit.body_id,
                                             hit.hit.coord,
                                             hit.hit.normal,
-                                        );
+                                        ) {
+                                            let c = blk.base_color();
+                                            self.renderer.particles.spawn_burst(
+                                                hit.world_hit_pos,
+                                                hit.world_normal.as_vec3(),
+                                                [c[0], c[1], c[2], 0.92],
+                                                8,
+                                                0.18,
+                                                0.75,
+                                                2.4,
+                                            );
+                                        }
                                     }
                                     TouchDigAction::Place => {
                                         let place_c = hit.hit.coord + hit.hit.normal;

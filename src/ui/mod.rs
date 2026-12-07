@@ -56,6 +56,7 @@ pub struct UiState {
     pub draft_config: WorldGenConfig,
     pub draft_seed_str: String,
     pub last_chunks_drawn: usize,
+    pub last_chunks_culled: usize,
     pub last_tris_drawn: u64,
 }
 
@@ -78,6 +79,7 @@ impl UiState {
             draft_config: config,
             draft_seed_str,
             last_chunks_drawn: 0,
+            last_chunks_culled: 0,
             last_tris_drawn: 0,
         }
     }
@@ -399,8 +401,10 @@ pub fn draw_ui(
                             if !show_touch_pads {
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{} chunks · {} tris",
-                                        ui_state.last_chunks_drawn, ui_state.last_tris_drawn
+                                        "{} chunks ({} culled) · {} tris",
+                                        ui_state.last_chunks_drawn,
+                                        ui_state.last_chunks_culled,
+                                        ui_state.last_tris_drawn
                                     ))
                                     .size(10.5)
                                     .color(egui::Color32::from_rgb(138, 148, 166)),

@@ -74,6 +74,37 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+pub const SHADOW_WGSL: &str = r#"
+struct ShadowUniform {
+    light_vp_rel: mat4x4<f32>,
+    params: vec4<f32>, // x = enabled (1.0/0.0)
+};
+
+struct ModelUniform {
+    model_rel: mat4x4<f32>,
+    sun_to_body: vec4<f32>,
+    atmo_tint: vec4<f32>,
+};
+
+@group(0) @binding(0)
+var<uniform> shadow_u: ShadowUniform;
+@group(1) @binding(0)
+var<uniform> model: ModelUniform;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color_ao: vec4<f32>,
+    @location(3) uv_emissive: vec4<f32>,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> @builtin(position) vec4<f32> {
+    let rp = (model.model_rel * vec4<f32>(in.pos, 1.0)).xyz;
+    return shadow_u.light_vp_rel * vec4<f32>(rp, 1.0);
+}
+"#;
+
 pub const VOXEL_WGSL: &str = r#"
 struct FrameUniform {
     view_proj: mat4x4<f32>,
@@ -88,10 +119,21 @@ struct ModelUniform {
     atmo_tint: vec4<f32>,   // rgb = atmo color, w = strength
 };
 
+struct ShadowUniform {
+    light_vp_rel: mat4x4<f32>,
+    params: vec4<f32>, // x = shadow_enabled (1.0/0.0), y = shadow_texel
+};
+
 @group(0) @binding(0)
 var<uniform> frame: FrameUniform;
 @group(1) @binding(0)
 var<uniform> model: ModelUniform;
+@group(2) @binding(0)
+var<uniform> shadow_u: ShadowUniform;
+@group(2) @binding(1)
+var shadow_tex: texture_depth_2d;
+@group(2) @binding(2)
+var shadow_samp: sampler_comparison;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
@@ -106,6 +148,7 @@ struct VsOut {
     @location(1) world_nrm: vec3<f32>,
     @location(2) color_ao: vec4<f32>,
     @location(3) uv_emissive: vec4<f32>,
+    @location(4) shadow_pos: vec4<f32>,
 };
 
 @vertex
@@ -117,6 +160,8 @@ fn vs_main(in: VsIn) -> VsOut {
     out.world_nrm = normalize((model.model_rel * vec4<f32>(in.normal, 0.0)).xyz);
     out.color_ao = in.color_ao;
     out.uv_emissive = in.uv_emissive;
+    // Slight normal offset reduces shadow acne without peter-panning
+    out.shadow_pos = shadow_u.light_vp_rel * vec4<f32>(rp + out.world_nrm * 0.14, 1.0);
     return out;
 }
 
@@ -125,6 +170,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(in.world_nrm);
     let sun_dir = normalize(model.sun_to_body.xyz);
     let block_id = i32(round(in.uv_emissive.w));
+
+    // Directional solar shadow PCF lookup (uniform control flow for WebGL2)
+    let sh_ndc = in.shadow_pos.xyz / max(in.shadow_pos.w, 0.0001);
+    let sh_uv = vec2<f32>(sh_ndc.x * 0.5 + 0.5, 0.5 - sh_ndc.y * 0.5);
+    let sh_z = clamp(sh_ndc.z - 0.0022, 0.0, 1.0);
+    let tx = max(shadow_u.params.y, 0.00097);
+    let s0 = textureSampleCompare(shadow_tex, shadow_samp, clamp(sh_uv + vec2<f32>(-tx, -tx), vec2<f32>(0.0), vec2<f32>(1.0)), sh_z);
+    let s1 = textureSampleCompare(shadow_tex, shadow_samp, clamp(sh_uv + vec2<f32>(tx, -tx), vec2<f32>(0.0), vec2<f32>(1.0)), sh_z);
+    let s2 = textureSampleCompare(shadow_tex, shadow_samp, clamp(sh_uv + vec2<f32>(-tx, tx), vec2<f32>(0.0), vec2<f32>(1.0)), sh_z);
+    let s3 = textureSampleCompare(shadow_tex, shadow_samp, clamp(sh_uv + vec2<f32>(tx, tx), vec2<f32>(0.0), vec2<f32>(1.0)), sh_z);
+    let raw_pcf = (s0 + s1 + s2 + s3) * 0.25;
+    let in_sh_box = sh_uv.x > 0.01 && sh_uv.x < 0.99 && sh_uv.y > 0.01 && sh_uv.y < 0.99 && sh_ndc.z >= 0.0 && sh_ndc.z <= 1.0;
+    let solar_vis = select(1.0, mix(0.32, 1.0, raw_pcf), shadow_u.params.x > 0.5 && in_sh_box);
 
     // Procedural 8x8 blocky texel variation per voxel face (zero external texture dependency)
     let gx = floor(in.uv_emissive.x * 8.0);
@@ -158,22 +216,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Ambient bounces (sunlit atmosphere fill vs cool starlight on night side)
     let sky_fill = mix(vec3<f32>(0.08, 0.10, 0.18), model.atmo_tint.rgb * 0.42 + vec3<f32>(0.18, 0.20, 0.24), clamp(ndl * 0.5 + 0.5, 0.0, 1.0));
-    let direct_sun = vec3<f32>(1.14, 1.07, 0.96) * wrap_diff + vec3<f32>(0.95, 0.44, 0.18) * twilight * 0.26;
+    let direct_sun = (vec3<f32>(1.14, 1.07, 0.96) * wrap_diff + vec3<f32>(0.95, 0.44, 0.18) * twilight * 0.26) * solar_vis;
 
     let ao = in.color_ao.a;
     var lit = albedo * (sky_fill * 0.52 + direct_sun) * mix(0.55, 1.0, ao);
 
-    // Emissive magma & luminescent crystals
+    // Emissive magma, campfire flames & luminescent crystals
     let em = in.uv_emissive.z;
     if em > 0.05 {
         let pulse = 0.85 + 0.22 * sin(frame.sun_rel_pos.w * 2.4 + gx * 0.7 + gy);
         lit += albedo * em * pulse;
     }
 
-    // Subtle atmospheric rim scattering
+    // Subtle volumetric atmospheric aerial perspective rim
     let view_dir = normalize(-in.rel_pos);
-    let rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.2);
-    lit = mix(lit, model.atmo_tint.rgb, rim * model.atmo_tint.w * clamp(ndl + 0.35, 0.08, 1.0) * 0.38);
+    let dist_fog = smoothstep(55.0, 260.0, length(in.rel_pos)) * 0.16;
+    let rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0);
+    lit = mix(lit, model.atmo_tint.rgb, (rim * model.atmo_tint.w * 0.40 + dist_fog) * clamp(ndl + 0.35, 0.08, 1.0));
 
     return vec4<f32>(lit, 1.0);
 }
@@ -291,11 +350,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ndl = dot(n, sun_dir);
 
     if model.sun_to_body.w > 0.5 {
-        // Soft atmospheric halo fading cleanly around planetary limb
-        let day_f = smoothstep(-0.28, 0.38, ndl);
-        let alpha = clamp(fresnel * model.atmo_tint.a * (0.14 + 0.86 * day_f), 0.0, 0.62);
+        // Volumetric Rayleigh/Mie limb twilight & planetary atmospheric haze
+        let day_f = smoothstep(-0.32, 0.40, ndl);
+        let forward_mie = pow(max(dot(view_dir, -sun_dir), 0.0), 6.0) * 0.32;
+        let alpha = clamp((fresnel * 0.88 + forward_mie) * model.atmo_tint.a * (0.16 + 0.84 * day_f), 0.0, 0.68);
         let twilight = exp(-pow((ndl - 0.02) / 0.24, 2.0));
-        let col = mix(model.atmo_tint.rgb, vec3<f32>(1.0, 0.58, 0.30), twilight * 0.45);
+        let col = mix(model.atmo_tint.rgb, vec3<f32>(1.0, 0.56, 0.26), twilight * 0.52);
         return vec4<f32>(col, alpha);
     }
 
@@ -345,5 +405,48 @@ fn vs_main(in: VsIn) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return in.color;
+}
+"#;
+
+pub const PARTICLE_WGSL: &str = r#"
+struct FrameUniform {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    sun_rel_pos: vec4<f32>,
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0)
+var<uniform> frame: FrameUniform;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    var out: VsOut;
+    out.clip_pos = frame.view_proj * vec4<f32>(in.pos, 1.0);
+    out.color = in.color;
+    out.uv = in.uv;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let d = length(in.uv - vec2<f32>(0.5, 0.5)) * 2.0;
+    let soft = clamp(1.0 - d * d, 0.0, 1.0);
+    if soft <= 0.02 {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb, in.color.a * soft);
 }
 "#;
