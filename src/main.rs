@@ -37,9 +37,24 @@ fn render_screenshot_frame(
         )),
         ..Default::default()
     };
-    let out = egui_ctx.run(raw, |ctx| {
-        let _ = draw_ui(ctx, ui_state, system, camera, hovered);
-    });
+    let mut out = egui::FullOutput::default();
+    for pass in 0..3 {
+        let mut r = raw.clone();
+        r.time = Some(pass as f64 * 0.25);
+        out = egui_ctx.run(r, |ctx| {
+            let _ = draw_ui(ctx, ui_state, system, camera, hovered);
+        });
+        if pass < 2 {
+            for (id, delta) in &out.textures_delta.set {
+                renderer
+                    .egui_renderer
+                    .update_texture(&renderer.device, &renderer.queue, *id, delta);
+            }
+            for id in &out.textures_delta.free {
+                renderer.egui_renderer.free_texture(id);
+            }
+        }
+    }
     let prims = egui_ctx.tessellate(out.shapes, out.pixels_per_point);
     renderer
         .render_to_png(
@@ -143,7 +158,9 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         &out_dir.join("rust_freeroam_dug.png"),
     );
 
-    // 4. Mobile 360x640 Responsive HUD Verification
+    // 4. Mobile 360x640 Free-Roam Touch Controls (thumbstick + thruster pad)
+    ui_state.touch_mode = true;
+    ui_state.dig_mode = false;
     render_screenshot_frame(
         &mut renderer,
         &egui_ctx,
@@ -154,6 +171,24 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         360,
         640,
         &out_dir.join("rust_mobile_360.png"),
+    );
+
+    // 5. Mobile 360x640 Planet Orbit + Dig Mode (Break/Place toggle + zoom +/-)
+    camera.toggle_mode(&system);
+    camera.orbit_distance = 32.0;
+    camera.sync_orbit_pose(&system);
+    camera.update(0.0, &Default::default(), &system);
+    ui_state.dig_mode = true;
+    render_screenshot_frame(
+        &mut renderer,
+        &egui_ctx,
+        &mut ui_state,
+        &mut system,
+        &camera,
+        hover.as_ref(),
+        360,
+        640,
+        &out_dir.join("rust_mobile_dig_360.png"),
     );
 }
 

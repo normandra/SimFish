@@ -1,9 +1,11 @@
 use glam::{DVec3, IVec3, Vec3};
+use simfish::camera::touch::TouchTracker;
 use simfish::camera::{CameraController, CameraInput, CameraMode};
 use simfish::sim::gravity::DynamicProp;
 use simfish::sim::solar_system::SolarSystem;
 use simfish::sim::world_config::WorldGenConfig;
 use simfish::voxel::block::BlockId;
+use winit::event::TouchPhase;
 
 #[test]
 fn test_nbody_orbital_stability_and_moon_capture() {
@@ -193,4 +195,59 @@ fn test_freeroam_6dof_camera_match_velocity_and_gravity() {
         "Free-Roam gravity should pull camera toward dominant planet: dv={:?}",
         dv
     );
+}
+
+#[test]
+fn test_touch_gestures_orbit_pinch_twist_and_tap_dig() {
+    let mut tt = TouchTracker::new();
+
+    // 1. UI-originating touches are ignored by world camera/dig gestures
+    assert!(tt.on_touch(99, TouchPhase::Started, [20.0, 20.0], true).is_none());
+    assert!(tt.on_touch(99, TouchPhase::Moved, [60.0, 20.0], true).is_none());
+    assert_eq!(tt.active_world_touch_count(), 0);
+    let d_ui = tt.take_frame_delta();
+    assert_eq!(d_ui.look_delta, [0.0, 0.0]);
+    assert!(tt.on_touch(99, TouchPhase::Ended, [60.0, 20.0], true).is_none());
+
+    // 2. Quick single-finger tap outside UI returns Tap position
+    assert!(tt.on_touch(1, TouchPhase::Started, [200.0, 300.0], false).is_none());
+    assert!(tt.on_touch(1, TouchPhase::Moved, [203.0, 304.0], false).is_none());
+    let tap = tt.on_touch(1, TouchPhase::Ended, [204.0, 304.0], false);
+    assert_eq!(tap, Some([204.0, 304.0]));
+
+    // 3. Single-finger drag produces look_delta after slop threshold
+    tt.on_touch(2, TouchPhase::Started, [100.0, 100.0], false);
+    tt.on_touch(2, TouchPhase::Moved, [132.0, 114.0], false);
+    let drag = tt.take_frame_delta();
+    assert!((drag.look_delta[0] - 32.0).abs() < 0.01);
+    assert!((drag.look_delta[1] - 14.0).abs() < 0.01);
+
+    // 4. Two-finger pinch zoom & twist roll + clean 2 -> 1 transition without camera snap
+    tt.on_touch(3, TouchPhase::Started, [232.0, 114.0], false);
+    let _ = tt.take_frame_delta();
+    // Spread fingers outward and rotate counter-clockwise
+    tt.on_touch(2, TouchPhase::Moved, [102.0, 114.0], false);
+    tt.on_touch(3, TouchPhase::Moved, [262.0, 154.0], false);
+    let multi = tt.take_frame_delta();
+    assert!(multi.pinch_zoom > 0.5, "Pinch spread must zoom in: {}", multi.pinch_zoom);
+    assert!(multi.twist_roll.abs() > 0.1, "Two-finger twist must roll camera: {}", multi.twist_roll);
+
+    // Lifting finger 3 snaps remaining finger anchor so next take_frame_delta has zero jump
+    assert!(tt.on_touch(3, TouchPhase::Ended, [262.0, 154.0], false).is_none());
+    let after_lift = tt.take_frame_delta();
+    assert_eq!(after_lift.look_delta, [0.0, 0.0]);
+    tt.on_touch(2, TouchPhase::Ended, [102.0, 114.0], false);
+
+    // 5. Verify pinch zoom & roll_delta drive CameraController in PlanetOrbit
+    let sys = SolarSystem::new(WorldGenConfig::default());
+    let mut cam = CameraController::new();
+    cam.focus_on_body(2, &sys);
+    let init_dist = cam.orbit_distance;
+    let init_orient = cam.orient;
+    let mut ci = CameraInput::default();
+    ci.scroll_delta = multi.pinch_zoom;
+    ci.roll_delta = multi.twist_roll;
+    cam.update(0.016, &ci, &sys);
+    assert!(cam.orbit_distance < init_dist);
+    assert!(cam.orient.angle_between(init_orient) > 0.05);
 }

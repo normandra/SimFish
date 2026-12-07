@@ -44,6 +44,10 @@ A high-performance 3D **Dwarf-Fortress × Outer-Wilds** voxel solar-system simul
 | `Left-Click` (in Dig Mode) | Excavate targeted voxel block & spawn gravity debris |
 | `Right-Click` (in Dig Mode) | Place selected palette block on hit face normal |
 | `Right-Drag` / `Scroll` | Look / orbit camera & zoom or apply impulse |
+| `1-Finger Drag` (Mobile) | Orbit world or Free-Roam look |
+| `2-Finger Pinch / Twist` | Zoom / thrust forward & roll camera |
+| `Tap` (Mobile `Dig` Mode) | Break or Place block (`Break` / `Place` toggle in Dig panel) |
+| `Thumbstick + UP/DN/BOOST` | On-screen 6-DOF Free-Roam flight controls on mobile/touch viewports |
 
 ## Building, Testing & Deploying Locally
 

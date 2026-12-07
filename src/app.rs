@@ -8,11 +8,14 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use crate::camera::touch::TouchTracker;
 use crate::camera::{CameraController, CameraInput, CameraMode};
 use crate::render::GpuRenderer;
 use crate::sim::solar_system::{RaycastResult, SolarSystem};
+#[cfg(target_arch = "wasm32")]
+use crate::sim::world_config::DetailLevel;
 use crate::sim::world_config::WorldGenConfig;
-use crate::ui::{apply_simfish_theme, draw_ui, UiCommand, UiState};
+use crate::ui::{apply_simfish_theme, draw_ui, TouchDigAction, UiCommand, UiState};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -33,8 +36,35 @@ pub struct SimAppState {
     pub right_dragging: bool,
     pub left_dragging: bool,
     pub scroll_accum: f32,
+    pub touch_tracker: TouchTracker,
+    pub last_touch_time: Option<Instant>,
     pub hovered_hit: Option<RaycastResult>,
     pub last_frame: Instant,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn detect_web_mobile() -> bool {
+    if let Some(win) = web_sys::window() {
+        let narrow = win
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .map_or(false, |w| w < 820.0);
+        let has_touch = win.navigator().max_touch_points() > 0;
+        return narrow || has_touch;
+    }
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_web_ready() {
+    if let Some(win) = web_sys::window() {
+        if let Ok(val) = js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("__simfishReady")) {
+            if let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val) {
+                let _ = func.call0(&win);
+            }
+        }
+    }
 }
 
 impl SimAppState {
@@ -55,11 +85,24 @@ impl SimAppState {
             None,
         );
 
-        let cfg = WorldGenConfig::default();
+        #[allow(unused_mut)]
+        let mut cfg = WorldGenConfig::default();
+        #[allow(unused_assignments, unused_mut)]
+        let mut is_mobile_touch = false;
+        #[cfg(target_arch = "wasm32")]
+        {
+            is_mobile_touch = detect_web_mobile();
+            if is_mobile_touch {
+                cfg.detail = DetailLevel::Compact;
+            }
+            notify_web_ready();
+        }
+
         let system = SolarSystem::new(cfg.clone());
         let mut camera = CameraController::new();
         camera.focus_on_body(2, &system);
-        let ui_state = UiState::new(cfg);
+        let mut ui_state = UiState::new(cfg);
+        ui_state.touch_mode = is_mobile_touch;
 
         Self {
             window,
@@ -75,6 +118,8 @@ impl SimAppState {
             right_dragging: false,
             left_dragging: false,
             scroll_accum: 0.0,
+            touch_tracker: TouchTracker::new(),
+            last_touch_time: None,
             hovered_hit: None,
             last_frame: Instant::now(),
         }
@@ -142,14 +187,32 @@ impl SimAppState {
                 || self.keys.contains(&KeyCode::ShiftRight);
         }
 
-        let drag_active = self.right_dragging || (self.left_dragging && !self.ui_state.dig_mode);
+        // Combine keyboard/mouse input with multi-touch gestures & virtual on-screen controls
+        let touch_delta = self.touch_tracker.take_frame_delta();
+        let touch_count = self.touch_tracker.active_world_touch_count();
+        let recent_touch = self
+            .last_touch_time
+            .map_or(false, |t| now.duration_since(t).as_secs_f32() < 0.25);
+
+        let drag_active = (self.right_dragging || (self.left_dragging && !self.ui_state.dig_mode))
+            && touch_count == 0
+            && !recent_touch;
         if drag_active && !self.egui_ctx.wants_pointer_input() {
             if let Some(prev) = self.prev_mouse_pos {
                 cam_in.look_delta = [self.mouse_pos[0] - prev[0], self.mouse_pos[1] - prev[1]];
             }
         }
+        cam_in.look_delta[0] += touch_delta.look_delta[0];
+        cam_in.look_delta[1] += touch_delta.look_delta[1];
+        cam_in.forward += self.ui_state.virtual_input.forward;
+        cam_in.right += self.ui_state.virtual_input.right;
+        cam_in.up += self.ui_state.virtual_input.up;
+        cam_in.boost |= self.ui_state.virtual_input.boost;
+        cam_in.roll_delta = touch_delta.twist_roll;
+
         self.prev_mouse_pos = Some(self.mouse_pos);
-        cam_in.scroll_delta = self.scroll_accum;
+        cam_in.scroll_delta =
+            self.scroll_accum + touch_delta.pinch_zoom + self.ui_state.virtual_input.zoom_delta;
         self.scroll_accum = 0.0;
 
         self.camera.update(dt_real, &cam_in, &self.system);
@@ -229,13 +292,59 @@ impl SimAppState {
                     self.scroll_accum += y;
                 }
             }
+            WindowEvent::Touch(touch) => {
+                self.ui_state.touch_mode = true;
+                self.last_touch_time = Some(Instant::now());
+                let pos = [touch.location.x as f32, touch.location.y as f32];
+                let ppp = self.egui_ctx.pixels_per_point().max(1.0);
+                let pt_pos = egui::pos2(pos[0] / ppp, pos[1] / ppp);
+                let over_ui = egui_resp.consumed
+                    || self.egui_ctx.layer_id_at(pt_pos).is_some()
+                    || self.egui_ctx.is_pointer_over_area();
+
+                if !over_ui {
+                    self.mouse_pos = pos;
+                }
+
+                if let Some(tap_pos) =
+                    self.touch_tracker
+                        .on_touch(touch.id, touch.phase, pos, over_ui)
+                {
+                    if self.ui_state.dig_mode {
+                        let sz = self.renderer.size;
+                        let vp = [sz[0] as f32, sz[1] as f32];
+                        let (orig, dir) = self.camera.screen_ray(tap_pos, vp);
+                        if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
+                            match self.ui_state.touch_dig_action {
+                                TouchDigAction::Break => {
+                                    let _ = self.system.dig_voxel(
+                                        hit.body_id,
+                                        hit.hit.coord,
+                                        hit.hit.normal,
+                                    );
+                                }
+                                TouchDigAction::Place => {
+                                    let place_c = hit.hit.coord + hit.hit.normal;
+                                    let blk = self.system.selected_place_block;
+                                    let _ = self.system.place_voxel(hit.body_id, place_c, blk);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             WindowEvent::MouseInput { button, state, .. } => {
                 let pressed = *state == ElementState::Pressed;
+                let recent_touch = self
+                    .last_touch_time
+                    .map_or(false, |t| Instant::now().duration_since(t).as_secs_f32() < 0.25);
+                if recent_touch {
+                    return;
+                }
                 match button {
                     MouseButton::Right => {
                         self.right_dragging = pressed;
                         if pressed && self.ui_state.dig_mode && !egui_resp.consumed {
-                            // Right-click places block if hovering and not dragging, else also allows drag
                             if let Some(hit) = self.hovered_hit.clone() {
                                 let place_c = hit.hit.coord + hit.hit.normal;
                                 let blk = self.system.selected_place_block;
@@ -250,11 +359,20 @@ impl SimAppState {
                             let vp = [sz[0] as f32, sz[1] as f32];
                             let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
                             if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
-                                let _ = self.system.dig_voxel(
-                                    hit.body_id,
-                                    hit.hit.coord,
-                                    hit.hit.normal,
-                                );
+                                match self.ui_state.touch_dig_action {
+                                    TouchDigAction::Break => {
+                                        let _ = self.system.dig_voxel(
+                                            hit.body_id,
+                                            hit.hit.coord,
+                                            hit.hit.normal,
+                                        );
+                                    }
+                                    TouchDigAction::Place => {
+                                        let place_c = hit.hit.coord + hit.hit.normal;
+                                        let blk = self.system.selected_place_block;
+                                        let _ = self.system.place_voxel(hit.body_id, place_c, blk);
+                                    }
+                                }
                             }
                         }
                     }

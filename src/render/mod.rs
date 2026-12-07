@@ -80,8 +80,13 @@ pub struct GpuRenderer {
 
 impl GpuRenderer {
     pub async fn new_with_window(window: Arc<Window>, width: u32, height: u32) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let backends = wgpu::Backends::GL;
+        #[cfg(not(target_arch = "wasm32"))]
+        let backends = wgpu::Backends::all();
+
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
+            backends,
             ..Default::default()
         });
         let surface = instance
@@ -118,10 +123,11 @@ impl GpuRenderer {
             .await
             .expect("Failed to request wgpu device");
 
-        let w = width.max(1);
-        let h = height.max(1);
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let w = width.clamp(1, max_dim);
+        let h = height.clamp(1, max_dim);
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: w,
             height: h,
@@ -648,8 +654,9 @@ impl GpuRenderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
+        let w = width.clamp(1, max_dim);
+        let h = height.clamp(1, max_dim);
         if self.size == [w, h] {
             return;
         }

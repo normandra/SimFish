@@ -20,5 +20,16 @@
 
 - Toggling **Dig Mode** (`X` key or HUD `Dig` button; `Esc` exits) casts an **Amanatides–Woo 3D DDA ray** (`SolarSystem::raycast_planets`) through the planet's local rotated voxel grid on mouse hover.
 - Renders a **3D wireframe voxel box cursor** (`amber` on breakable blocks, `red` on unbreakable core `Bedrock`) and displays block type + integer chunk coordinates in the Excavation panel.
-- **Left-Click**: Breaks the targeted voxel (`dig_voxel`), marks only the touched `16³` chunk (+ face neighbors if on chunk edge) dirty for instant remeshing, and ejects **2 rotating `DynamicProp` mineral chunks** that fall and bounce under planetary gravity.
-- **Right-Click**: Places the selected block from the palette onto the hit face (`coord + normal`).
+- **Left-Click / Tap**: Breaks the targeted voxel (`dig_voxel`), marks only the touched `16³` chunk (+ face neighbors if on chunk edge) dirty for instant remeshing, and ejects **2 rotating `DynamicProp` mineral chunks** that fall and bounce under planetary gravity. When `Place` is toggled on mobile Dig Mode (or on desktop **Right-Click**), places the selected block from the palette onto the hit face normal (`coord + normal`).
+
+## Mobile & Multi-Touch Controls (`src/camera/touch.rs`, `src/ui/mod.rs`, `web/index.html`)
+
+- **Auto-Detection & WebGL2 Compatibility**: Mobile/touch browsers (`innerWidth < 820px` or `maxTouchPoints > 0`, or upon receiving `WindowEvent::Touch`) enable larger touch buttons, compact planetary voxel detail (`DetailLevel::Compact`) for smooth mobile frame rates, and clamp backing canvas DPR to `<= 2x` (capping surface dimensions within WebGL2 limits).
+- **Multi-Touch Gestures (`TouchTracker`)**:
+  - **1-Finger Drag**: Orbits the camera around the focused planet or steers pitch/yaw in Free-Roam (automatically resets anchor on `2 -> 1` transitions so lifting one finger never jerks the camera, and ignores UI-started touches).
+  - **2-Finger Pinch**: Smoothly zooms in/out in Orbit mode or pulses forward/back thrust in Free-Roam.
+  - **2-Finger Twist**: Rolls the camera smoothly around its look axis.
+  - **Quick Tap (<= 14 px movement)**: Breaks or places the targeted block when **Dig Mode** is active.
+- **On-Screen Virtual Flight & Zoom Pads**:
+  - In **Free-Roam (`FreeRoam6Dof`)**: Displays a bottom-left **virtual analog thumbstick** (forward/back + strafe) and bottom-right **`UP` / `DN` / `BOOST`** thruster cluster alongside one-tap **`Match [V]`** and **`Grav [G]`** toggles.
+  - In **Planet Orbit (`PlanetOrbit`)**: Displays compact bottom-right **`+` / `-`** zoom buttons for comfortable one-handed mobile viewing.

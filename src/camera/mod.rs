@@ -1,3 +1,5 @@
+pub mod touch;
+
 use glam::{DQuat, DVec3, Vec3};
 
 use crate::sim::solar_system::SolarSystem;
@@ -14,6 +16,7 @@ pub struct CameraInput {
     pub right: f64,
     pub up: f64,
     pub roll: f64,
+    pub roll_delta: f32,
     pub boost: bool,
     pub look_delta: [f32; 2],
     pub scroll_delta: f32,
@@ -155,6 +158,13 @@ impl CameraController {
                     self.orbit_rot = (q * self.orbit_rot).normalize();
                 }
 
+                if input.roll_delta.abs() > 1e-4 {
+                    let loc_fwd = -(self.orbit_rot * DVec3::Z);
+                    self.orbit_rot =
+                        (DQuat::from_axis_angle(loc_fwd, input.roll_delta as f64) * self.orbit_rot)
+                            .normalize();
+                }
+
                 if input.scroll_delta.abs() > 1e-4 {
                     let factor = (1.0 - (input.scroll_delta as f64) * 0.11).clamp(0.75, 1.35);
                     let min_z = system
@@ -184,6 +194,12 @@ impl CameraController {
                     let loc_fwd = -(self.orient * DVec3::Z);
                     let q = DQuat::from_axis_angle(loc_fwd, input.roll * 1.65 * dt);
                     self.orient = (q * self.orient).normalize();
+                }
+                if input.roll_delta.abs() > 1e-4 {
+                    let loc_fwd = -(self.orient * DVec3::Z);
+                    self.orient =
+                        (DQuat::from_axis_angle(loc_fwd, input.roll_delta as f64) * self.orient)
+                            .normalize();
                 }
 
                 let fwd = -(self.orient * DVec3::Z);

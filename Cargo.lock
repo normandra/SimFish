@@ -1888,6 +1888,7 @@ dependencies = [
  "glam",
  "image",
  "instant",
+ "js-sys",
  "log",
  "pollster",
  "wasm-bindgen",
