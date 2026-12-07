@@ -21,6 +21,18 @@ use crate::ui::{apply_simfish_theme, draw_ui, TouchDigAction, UiCommand, UiState
 use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 use instant::Instant;
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
+#[cfg(target_arch = "wasm32")]
+use std::rc::Rc;
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug)]
+struct DomTouch {
+    id: u64,
+    phase: winit::event::TouchPhase,
+    logical_pos: [f32; 2],
+}
 
 pub struct SimAppState {
     pub window: Arc<Window>,
@@ -38,8 +50,76 @@ pub struct SimAppState {
     pub scroll_accum: f32,
     pub touch_tracker: TouchTracker,
     pub last_touch_time: Option<Instant>,
+    pub pending_egui_events: Vec<egui::Event>,
+    #[cfg(target_arch = "wasm32")]
+    dom_touches: Rc<RefCell<Vec<DomTouch>>>,
     pub hovered_hit: Option<RaycastResult>,
     pub last_frame: Instant,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn attach_dom_touch_bridge(queue: Rc<RefCell<Vec<DomTouch>>>) {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+    use winit::event::TouchPhase;
+
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let Some(doc) = win.document() else {
+        return;
+    };
+    let Some(el) = doc.get_element_by_id("simfish-canvas") else {
+        return;
+    };
+    let Ok(target) = el.clone().dyn_into::<web_sys::EventTarget>() else {
+        return;
+    };
+
+    let opts = web_sys::AddEventListenerOptions::new();
+    opts.set_passive(false);
+
+    for (ev_name, phase) in [
+        ("touchstart", TouchPhase::Started),
+        ("touchmove", TouchPhase::Moved),
+        ("touchend", TouchPhase::Ended),
+        ("touchcancel", TouchPhase::Cancelled),
+    ] {
+        let q = queue.clone();
+        let canvas_el = el.clone();
+        let cb = Closure::<dyn FnMut(web_sys::TouchEvent)>::new(move |ev: web_sys::TouchEvent| {
+            ev.prevent_default();
+            let rect = canvas_el.get_bounding_client_rect();
+            let touches = ev.changed_touches();
+            let mut dst = q.borrow_mut();
+            for i in 0..touches.length() {
+                if let Some(t) = touches.item(i) {
+                    let lx = (t.client_x() as f64 - rect.left()) as f32;
+                    let ly = (t.client_y() as f64 - rect.top()) as f32;
+                    dst.push(DomTouch {
+                        id: t.identifier() as u64,
+                        phase,
+                        logical_pos: [lx, ly],
+                    });
+                }
+            }
+        });
+        let _ = target.add_event_listener_with_callback_and_add_event_listener_options(
+            ev_name,
+            cb.as_ref().unchecked_ref(),
+            &opts,
+        );
+        cb.forget();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn canvas_css_width() -> Option<f32> {
+    let win = web_sys::window()?;
+    let doc = win.document()?;
+    let el = doc.get_element_by_id("simfish-canvas")?;
+    let w = el.get_bounding_client_rect().width() as f32;
+    (w > 1.0).then_some(w)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -90,11 +170,14 @@ impl SimAppState {
         #[allow(unused_assignments, unused_mut)]
         let mut is_mobile_touch = false;
         #[cfg(target_arch = "wasm32")]
+        let dom_touches = Rc::new(RefCell::new(Vec::new()));
+        #[cfg(target_arch = "wasm32")]
         {
             is_mobile_touch = detect_web_mobile();
             if is_mobile_touch {
                 cfg.detail = DetailLevel::Compact;
             }
+            attach_dom_touch_bridge(dom_touches.clone());
             notify_web_ready();
         }
 
@@ -120,8 +203,93 @@ impl SimAppState {
             scroll_accum: 0.0,
             touch_tracker: TouchTracker::new(),
             last_touch_time: None,
+            pending_egui_events: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            dom_touches,
             hovered_hit: None,
             last_frame: Instant::now(),
+        }
+    }
+
+    fn process_touch(
+        &mut self,
+        id: u64,
+        phase: winit::event::TouchPhase,
+        logical_pos: [f32; 2],
+    ) {
+        use winit::event::TouchPhase;
+
+        self.ui_state.touch_mode = true;
+        self.last_touch_time = Some(Instant::now());
+
+        let pt_pos = egui::pos2(logical_pos[0], logical_pos[1]);
+        let over_ui = match phase {
+            TouchPhase::Started => {
+                // Only fresh geometric layer hit-testing determines UI ownership — never
+                // stale egui_resp.consumed / is_pointer_over_area() from a previous tap.
+                self.egui_ctx.layer_id_at(pt_pos).is_some()
+            }
+            TouchPhase::Moved | TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.touch_tracker.is_ui_touch(id)
+            }
+        };
+
+        let ppp = self.egui_ctx.pixels_per_point().max(1.0);
+        if !over_ui {
+            self.mouse_pos = [logical_pos[0] * ppp, logical_pos[1] * ppp];
+        }
+
+        if over_ui {
+            let _ = self.touch_tracker.on_touch(id, phase, logical_pos, true);
+            match phase {
+                TouchPhase::Started => {
+                    self.pending_egui_events.push(egui::Event::PointerMoved(pt_pos));
+                    self.pending_egui_events.push(egui::Event::PointerButton {
+                        pos: pt_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                TouchPhase::Moved => {
+                    self.pending_egui_events.push(egui::Event::PointerMoved(pt_pos));
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    self.pending_egui_events.push(egui::Event::PointerButton {
+                        pos: pt_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    self.pending_egui_events.push(egui::Event::PointerGone);
+                }
+            }
+            return;
+        }
+
+        if let Some(tap_logical) = self.touch_tracker.on_touch(id, phase, logical_pos, false) {
+            if self.ui_state.dig_mode {
+                let sz = self.renderer.size;
+                let vp = [sz[0] as f32, sz[1] as f32];
+                let fb_tap = [tap_logical[0] * ppp, tap_logical[1] * ppp];
+                let (orig, dir) = self.camera.screen_ray(fb_tap, vp);
+                if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
+                    match self.ui_state.touch_dig_action {
+                        TouchDigAction::Break => {
+                            let _ = self.system.dig_voxel(
+                                hit.body_id,
+                                hit.hit.coord,
+                                hit.hit.normal,
+                            );
+                        }
+                        TouchDigAction::Place => {
+                            let place_c = hit.hit.coord + hit.hit.normal;
+                            let blk = self.system.selected_place_block;
+                            let _ = self.system.place_voxel(hit.body_id, place_c, blk);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -148,6 +316,20 @@ impl SimAppState {
         let now = Instant::now();
         let dt_real = (now - self.last_frame).as_secs_f64().clamp(0.001, 0.05);
         self.last_frame = now;
+
+        // Ensure egui pixels_per_point matches CSS logical pixels 1:1 on wasm32
+        #[cfg(target_arch = "wasm32")]
+        let web_ppp = canvas_css_width()
+            .map(|css_w| (self.renderer.size[0] as f32 / css_w).max(0.5))
+            .unwrap_or_else(|| self.egui_ctx.pixels_per_point().max(1.0));
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.egui_ctx.set_pixels_per_point(web_ppp);
+            let queued: Vec<DomTouch> = self.dom_touches.borrow_mut().drain(..).collect();
+            for ev in queued {
+                self.process_touch(ev.id, ev.phase, ev.logical_pos);
+            }
+        }
 
         // 1. Advance N-body orbital solar system
         let sim_dt = dt_real * (self.ui_state.sim_speed as f64);
@@ -192,7 +374,7 @@ impl SimAppState {
         let touch_count = self.touch_tracker.active_world_touch_count();
         let recent_touch = self
             .last_touch_time
-            .map_or(false, |t| now.duration_since(t).as_secs_f32() < 0.25);
+            .map_or(false, |t| now.duration_since(t).as_secs_f32() < 0.45);
 
         let drag_active = (self.right_dragging || (self.left_dragging && !self.ui_state.dig_mode))
             && touch_count == 0
@@ -221,7 +403,7 @@ impl SimAppState {
         let sz = self.renderer.size;
         let vp = [sz[0] as f32, sz[1] as f32];
         let over_ui = self.egui_ctx.is_pointer_over_area();
-        if self.ui_state.dig_mode && !over_ui {
+        if self.ui_state.dig_mode && !over_ui && !recent_touch {
             let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
             self.hovered_hit = self.system.raycast_planets(orig, dir, 140.0);
         } else {
@@ -232,7 +414,18 @@ impl SimAppState {
         self.ui_state.last_chunks_drawn = self.renderer.last_rendered_chunks;
         self.ui_state.last_tris_drawn = self.renderer.last_rendered_triangles;
 
-        let raw_input = self.egui_winit.take_egui_input(&self.window);
+        let mut raw_input = self.egui_winit.take_egui_input(&self.window);
+        if !self.pending_egui_events.is_empty() {
+            raw_input.events.extend(self.pending_egui_events.drain(..));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            raw_input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .and_modify(|v| v.native_pixels_per_point = Some(web_ppp));
+        }
+
         let mut pending_cmds = Vec::new();
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
             pending_cmds = draw_ui(
@@ -273,7 +466,27 @@ impl SimAppState {
     }
 
     pub fn handle_window_event(&mut self, event: &WindowEvent, event_loop: &ActiveEventLoop) {
-        let egui_resp = self.egui_winit.on_window_event(&self.window, event);
+        let recent_touch = self
+            .last_touch_time
+            .map_or(false, |t| Instant::now().duration_since(t).as_secs_f32() < 0.45);
+        let is_touch_or_compat = matches!(event, WindowEvent::Touch(_))
+            || (recent_touch
+                && matches!(
+                    event,
+                    WindowEvent::CursorMoved { .. }
+                        | WindowEvent::MouseInput { .. }
+                        | WindowEvent::CursorLeft { .. }
+                        | WindowEvent::CursorEntered { .. }
+                ));
+
+        let egui_resp = if is_touch_or_compat {
+            egui_winit::EventResponse {
+                consumed: false,
+                repaint: false,
+            }
+        } else {
+            self.egui_winit.on_window_event(&self.window, event)
+        };
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -281,7 +494,9 @@ impl SimAppState {
                 self.renderer.resize(new_size.width, new_size.height);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos = [position.x as f32, position.y as f32];
+                if !recent_touch {
+                    self.mouse_pos = [position.x as f32, position.y as f32];
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if !egui_resp.consumed && !self.egui_ctx.is_pointer_over_area() {
@@ -292,55 +507,22 @@ impl SimAppState {
                     self.scroll_accum += y;
                 }
             }
-            WindowEvent::Touch(touch) => {
-                self.ui_state.touch_mode = true;
-                self.last_touch_time = Some(Instant::now());
-                let pos = [touch.location.x as f32, touch.location.y as f32];
-                let ppp = self.egui_ctx.pixels_per_point().max(1.0);
-                let pt_pos = egui::pos2(pos[0] / ppp, pos[1] / ppp);
-                let over_ui = egui_resp.consumed
-                    || self.egui_ctx.layer_id_at(pt_pos).is_some()
-                    || self.egui_ctx.is_pointer_over_area();
-
-                if !over_ui {
-                    self.mouse_pos = pos;
-                }
-
-                if let Some(tap_pos) =
-                    self.touch_tracker
-                        .on_touch(touch.id, touch.phase, pos, over_ui)
+            WindowEvent::Touch(_touch) => {
+                #[cfg(not(target_arch = "wasm32"))]
                 {
-                    if self.ui_state.dig_mode {
-                        let sz = self.renderer.size;
-                        let vp = [sz[0] as f32, sz[1] as f32];
-                        let (orig, dir) = self.camera.screen_ray(tap_pos, vp);
-                        if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
-                            match self.ui_state.touch_dig_action {
-                                TouchDigAction::Break => {
-                                    let _ = self.system.dig_voxel(
-                                        hit.body_id,
-                                        hit.hit.coord,
-                                        hit.hit.normal,
-                                    );
-                                }
-                                TouchDigAction::Place => {
-                                    let place_c = hit.hit.coord + hit.hit.normal;
-                                    let blk = self.system.selected_place_block;
-                                    let _ = self.system.place_voxel(hit.body_id, place_c, blk);
-                                }
-                            }
-                        }
-                    }
+                    let ppp = self.egui_ctx.pixels_per_point().max(1.0);
+                    let logical_pos = [
+                        _touch.location.x as f32 / ppp,
+                        _touch.location.y as f32 / ppp,
+                    ];
+                    self.process_touch(_touch.id, _touch.phase, logical_pos);
                 }
             }
             WindowEvent::MouseInput { button, state, .. } => {
-                let pressed = *state == ElementState::Pressed;
-                let recent_touch = self
-                    .last_touch_time
-                    .map_or(false, |t| Instant::now().duration_since(t).as_secs_f32() < 0.25);
                 if recent_touch {
                     return;
                 }
+                let pressed = *state == ElementState::Pressed;
                 match button {
                     MouseButton::Right => {
                         self.right_dragging = pressed;

@@ -77,30 +77,13 @@
     <canvas id="simfish-canvas"></canvas>
     <script type="module">
       import init from "./pkg/simfish.js";
-      const canvas = document.getElementById("simfish-canvas");
       const statusEl = document.getElementById("loading-status");
       const bannerEl = document.getElementById("loading-banner");
 
-      function syncCanvasBackingSize() {
-        if (!canvas) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = Math.max(1, Math.min(2048, Math.floor(window.innerWidth * dpr)));
-        const h = Math.max(1, Math.min(2048, Math.floor(window.innerHeight * dpr)));
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-      }
-
-      syncCanvasBackingSize();
-      window.addEventListener("resize", syncCanvasBackingSize);
-      window.addEventListener("orientationchange", () => setTimeout(syncCanvasBackingSize, 80));
-      if (window.visualViewport) {
-        window.visualViewport.addEventListener("resize", syncCanvasBackingSize);
-      }
-
-      // Suppress iOS double-tap zoom and context menu while keeping multi-touch active for winit
+      // Suppress iOS double-tap zoom, pinch-page zoom, and context menu while keeping multi-touch active
       document.addEventListener("gesturestart", (e) => e.preventDefault(), { passive: false });
+      document.addEventListener("gesturechange", (e) => e.preventDefault(), { passive: false });
+      document.addEventListener("gestureend", (e) => e.preventDefault(), { passive: false });
       document.addEventListener("contextmenu", (e) => e.preventDefault());
 
       window.__simfishReady = () => {

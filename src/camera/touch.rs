@@ -31,8 +31,25 @@ impl TouchTracker {
         self.points.values().filter(|p| !p.started_over_ui).count()
     }
 
-    /// Processes a winit TouchPhase event. Returns `Some(pos)` if a quick world tap
-    /// (zero multi-touch & moved <= 14 px) ended outside UI panels.
+    pub fn is_ui_touch(&self, id: u64) -> bool {
+        self.points
+            .get(&id)
+            .map_or(false, |p| p.started_over_ui)
+    }
+
+    pub fn active_ui_touch_id(&self) -> Option<u64> {
+        self.points
+            .iter()
+            .find_map(|(&id, p)| if p.started_over_ui { Some(id) } else { None })
+    }
+
+    pub fn clear(&mut self) {
+        self.points.clear();
+        self.multi_touch_active = false;
+    }
+
+    /// Processes a touch event in logical CSS coordinates. Returns `Some(pos)` if a quick
+    /// world tap (zero multi-touch & moved <= 14 px) ended outside UI panels.
     pub fn on_touch(
         &mut self,
         id: u64,
@@ -71,7 +88,9 @@ impl TouchTracker {
                 if remaining_world == 1 {
                     // Reset remaining finger anchor so 2 -> 1 transitions never snap the camera
                     for tp in self.points.values_mut() {
-                        tp.last_pos = tp.curr_pos;
+                        if !tp.started_over_ui {
+                            tp.last_pos = tp.curr_pos;
+                        }
                     }
                 }
                 let was_multi = self.multi_touch_active;
@@ -90,7 +109,8 @@ impl TouchTracker {
         }
     }
 
-    /// Computes incremental look, pinch-zoom, and twist-roll deltas since the previous frame.
+    /// Computes incremental look, pinch-zoom, and twist-roll deltas since the previous frame
+    /// in logical CSS points.
     pub fn take_frame_delta(&mut self) -> TouchFrameDelta {
         let mut world_ids: Vec<u64> = self
             .points
@@ -104,8 +124,11 @@ impl TouchTracker {
         if world_ids.len() == 1 {
             let id = world_ids[0];
             if let Some(tp) = self.points.get_mut(&id) {
-                if tp.moved_dist > 5.0 {
-                    out.look_delta = [tp.curr_pos[0] - tp.last_pos[0], tp.curr_pos[1] - tp.last_pos[1]];
+                if tp.moved_dist > 3.0 {
+                    out.look_delta = [
+                        (tp.curr_pos[0] - tp.last_pos[0]) * 1.45,
+                        (tp.curr_pos[1] - tp.last_pos[1]) * 1.45,
+                    ];
                 }
                 tp.last_pos = tp.curr_pos;
             }
@@ -119,7 +142,7 @@ impl TouchTracker {
             let prev_d = (prev_v[0] * prev_v[0] + prev_v[1] * prev_v[1]).sqrt();
             let curr_d = (curr_v[0] * curr_v[0] + curr_v[1] * curr_v[1]).sqrt();
             if prev_d > 10.0 && curr_d > 10.0 {
-                out.pinch_zoom = (curr_d - prev_d) * 0.045;
+                out.pinch_zoom = (curr_d - prev_d) * 0.065;
                 let a0 = prev_v[1].atan2(prev_v[0]);
                 let a1 = curr_v[1].atan2(curr_v[0]);
                 let mut da = a1 - a0;

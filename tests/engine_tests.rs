@@ -219,8 +219,8 @@ fn test_touch_gestures_orbit_pinch_twist_and_tap_dig() {
     tt.on_touch(2, TouchPhase::Started, [100.0, 100.0], false);
     tt.on_touch(2, TouchPhase::Moved, [132.0, 114.0], false);
     let drag = tt.take_frame_delta();
-    assert!((drag.look_delta[0] - 32.0).abs() < 0.01);
-    assert!((drag.look_delta[1] - 14.0).abs() < 0.01);
+    assert!((drag.look_delta[0] - 32.0 * 1.45).abs() < 0.05);
+    assert!((drag.look_delta[1] - 14.0 * 1.45).abs() < 0.05);
 
     // 4. Two-finger pinch zoom & twist roll + clean 2 -> 1 transition without camera snap
     tt.on_touch(3, TouchPhase::Started, [232.0, 114.0], false);
@@ -250,4 +250,36 @@ fn test_touch_gestures_orbit_pinch_twist_and_tap_dig() {
     cam.update(0.016, &ci, &sys);
     assert!(cam.orbit_distance < init_dist);
     assert!(cam.orient.angle_between(init_orient) > 0.05);
+}
+
+#[test]
+fn test_touch_ui_button_then_world_gestures_and_simultaneous_thumbstick() {
+    let mut tt = TouchTracker::new();
+
+    // Tapping a UI button first should mark only that touch as UI-owned
+    tt.on_touch(10, TouchPhase::Started, [42.0, 22.0], true);
+    assert!(tt.is_ui_touch(10));
+    tt.on_touch(10, TouchPhase::Ended, [42.0, 22.0], true);
+    assert!(!tt.is_ui_touch(10));
+
+    // Immediately dragging the 3D world afterwards must orbit freely
+    tt.on_touch(11, TouchPhase::Started, [180.0, 320.0], false);
+    assert!(!tt.is_ui_touch(11));
+    tt.on_touch(11, TouchPhase::Moved, [220.0, 300.0], false);
+    let d1 = tt.take_frame_delta();
+    assert!(d1.look_delta[0] > 40.0);
+    assert!(d1.look_delta[1] < -20.0);
+    tt.on_touch(11, TouchPhase::Ended, [220.0, 300.0], false);
+
+    // Holding a thumbstick touch (over_ui=true) while dragging a 2nd finger on the world (over_ui=false)
+    // must keep 1-finger world look active instead of entering pinch/twist mode
+    tt.on_touch(20, TouchPhase::Started, [50.0, 560.0], true);
+    tt.on_touch(21, TouchPhase::Started, [260.0, 300.0], false);
+    tt.on_touch(20, TouchPhase::Moved, [75.0, 540.0], true);
+    tt.on_touch(21, TouchPhase::Moved, [295.0, 315.0], false);
+    assert_eq!(tt.active_world_touch_count(), 1);
+    let dual = tt.take_frame_delta();
+    assert!(dual.look_delta[0] > 35.0);
+    assert_eq!(dual.pinch_zoom, 0.0);
+    assert_eq!(dual.twist_roll, 0.0);
 }
