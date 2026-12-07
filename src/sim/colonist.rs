@@ -615,7 +615,7 @@ pub fn step_colonists(
             let picked_target: Option<(Vec3, Option<IVec3>)> = match next_act {
                 GoapAction::ForageBerries | GoapAction::GatherWood => {
                     if let Some((c, _, wp)) =
-                        vol.find_nearest_surface_block(lp, &[BlockId::Leaves, BlockId::Wood, BlockId::Grass], 15)
+                        vol.find_nearest_surface_block(lp, &[BlockId::Leaves, BlockId::Wood, BlockId::Grass], 18)
                     {
                         Some((wp, Some(c)))
                     } else {
@@ -623,18 +623,18 @@ pub fn step_colonists(
                     }
                 }
                 GoapAction::MineStone => {
-                    vol.find_nearest_surface_block(lp, &[BlockId::Stone, BlockId::CaveStone, BlockId::OreCopper], 15)
+                    vol.find_nearest_surface_block(lp, &[BlockId::Stone, BlockId::CaveStone, BlockId::OreCopper], 18)
                         .map(|(c, _, wp)| (wp, Some(c)))
                 }
                 GoapAction::MineIron => {
-                    vol.find_nearest_surface_block(lp, &[BlockId::OreIron, BlockId::Stone], 16)
+                    vol.find_nearest_surface_block(lp, &[BlockId::OreIron, BlockId::Stone], 18)
                         .map(|(c, _, wp)| (wp, Some(c)))
                 }
                 GoapAction::StudyObject => {
                     vol.find_nearest_surface_block(
                         lp,
                         &[BlockId::Stone, BlockId::Wood, BlockId::OreIron, BlockId::Leaves, BlockId::Grass, BlockId::Sand],
-                        14,
+                        18,
                     )
                     .map(|(c, _, wp)| (wp, Some(c)))
                 }

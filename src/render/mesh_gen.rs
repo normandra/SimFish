@@ -1,13 +1,12 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat3, Quat, Vec3};
 
-use crate::render::kenney_assets::{append_kenney_mesh, global_kenney_library};
-use crate::sim::colonist::{StructureKind, WeaponKind};
-use crate::sim::flora::{FloraHealth, FloraKind, FloraStage};
+use crate::render::voxel_art::{
+    append_voxel_colonist, append_voxel_flora, append_voxel_structure, append_voxel_vehicle,
+    append_voxel_wildlife,
+};
 use crate::sim::solar_system::{PickedEntity, SolarSystem};
-use crate::sim::vehicles::VehicleKind;
 use crate::sim::weather::StormKind;
-use crate::sim::wildlife::WildlifeSpecies;
 use crate::voxel::mesher::VoxelVertex;
 
 #[repr(C)]
@@ -187,8 +186,8 @@ pub fn sphere_tangent_basis(up: Vec3, facing_hint: Vec3) -> Mat3 {
     Mat3::from_cols(right, u, fwd)
 }
 
-/// Batches all articulated colonists and structures on a given planet (`body_id`) into a single
-/// planet-local VoxelVertex mesh drawn with the planet's `model_rel` matrix.
+/// Batches all articulated colonists, flora, structures, wildlife, vehicles, storms & fish
+/// on a given planet (`body_id`) into a single planet-local VoxelVertex mesh.
 pub fn build_body_entities_mesh(
     system: &SolarSystem,
     body_id: usize,
@@ -197,9 +196,8 @@ pub fn build_body_entities_mesh(
     let mut verts = Vec::with_capacity(4096);
     let mut indices = Vec::with_capacity(6144);
     let t = (system.sim_time as f32).rem_euclid(std::f32::consts::TAU);
-    let kenney = global_kenney_library();
 
-    // 1. Structures on this planet (Kenney Survival & Nature kits)
+    // 1. Structures on this planet (100% procedural Kenney-style voxel buildings)
     for s in &system.structures {
         if s.body_id != body_id {
             continue;
@@ -207,305 +205,62 @@ pub fn build_body_entities_mesh(
         let rot_y = ((s.id as f32) * 1.37).rem_euclid(std::f32::consts::TAU);
         let basis = sphere_tangent_basis(s.normal, Vec3::X)
             * Mat3::from_quat(Quat::from_rotation_y(rot_y));
-        let up = basis.y_axis;
         let is_sel = matches!(selected, Some(PickedEntity::Structure(id)) if *id == s.id);
-        match s.kind {
-            StructureKind::Campfire => {
-                append_kenney_mesh(
-                    &kenney.campfire_pit,
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos,
-                    basis,
-                    1.0,
-                    None,
-                    None,
-                    0.0,
-                    0.0,
-                );
-                let pulse = 0.85 + 0.18 * (t * 6.0 + s.id as f32).sin();
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * (0.28 * pulse),
-                    basis,
-                    Vec3::new(0.11, 0.16 * pulse, 0.11),
-                    [1.0, 0.56, 0.14],
-                    0.95,
-                );
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * (0.44 * pulse),
-                    basis,
-                    Vec3::new(0.06, 0.10 * pulse, 0.06),
-                    [1.0, 0.88, 0.34],
-                    1.15,
-                );
-            }
-            StructureKind::Shelter => {
-                append_kenney_mesh(
-                    &kenney.tent_canvas,
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos,
-                    basis,
-                    1.05,
-                    None,
-                    None,
-                    0.0,
-                    0.0,
-                );
-                // Warm interior lantern glow
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * 0.28 + basis.z_axis * 0.18,
-                    basis,
-                    Vec3::new(0.12, 0.14, 0.12),
-                    [0.98, 0.74, 0.28],
-                    0.65,
-                );
-            }
-            StructureKind::Stockpile => {
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * 0.16,
-                    basis,
-                    Vec3::new(0.42, 0.16, 0.42),
-                    [0.52, 0.50, 0.46],
-                    0.0,
-                );
-            }
-            StructureKind::Cairn => {
-                append_kenney_mesh(
-                    &kenney.rock_cairn,
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos,
-                    basis,
-                    1.0,
-                    None,
-                    None,
-                    0.0,
-                    0.10,
-                );
-            }
-            StructureKind::CropPlot => {
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * 0.04,
-                    basis,
-                    Vec3::new(0.55, 0.04, 0.55),
-                    [0.34, 0.22, 0.12],
-                    0.0,
-                );
-                let h = 0.06 + s.progress.clamp(0.0, 1.0) * 0.24;
-                let stalk_col = if s.progress >= 0.85 {
-                    [0.88, 0.76, 0.24]
-                } else {
-                    [0.34, 0.74, 0.26]
-                };
-                for &(ox, oz) in &[(-0.24, -0.24), (0.24, -0.24), (-0.24, 0.24), (0.24, 0.24)] {
-                    append_oriented_box(
-                        &mut verts,
-                        &mut indices,
-                        s.local_pos + up * (0.08 + h * 0.5) + basis.x_axis * ox + basis.z_axis * oz,
-                        basis,
-                        Vec3::new(0.08, h * 0.5, 0.08),
-                        stalk_col,
-                        0.0,
-                    );
-                }
-            }
-        }
-        if is_sel {
-            append_oriented_box(
-                &mut verts,
-                &mut indices,
-                s.local_pos + up * 1.42,
-                basis,
-                Vec3::new(0.10, 0.10, 0.10),
-                [1.0, 0.88, 0.25],
-                0.9,
-            );
-        }
+        append_voxel_structure(&mut verts, &mut indices, s, basis, t, is_sel);
     }
 
-    // 2. Colonists on this planet (Stylized Kenney Mini-Characters!)
+    // 2. Colonists on this planet (100% procedural Kenney-style micro-voxel characters)
     for c in &system.colonists {
         if !c.alive || c.body_id != body_id {
             continue;
         }
         let basis = sphere_tangent_basis(c.local_up(), c.facing);
-        let up = basis.y_axis;
-        let right = basis.x_axis;
-        let fwd = basis.z_axis;
-        let child_scale = if c.age_days < 14.0 { 0.70 } else { 1.0 };
-        let moving = !c.waypoints.is_empty();
-        let stride = if moving { c.walk_phase.sin() } else { 0.0 };
-        let bob = if moving { (c.walk_phase * 2.0).sin().abs() * 0.045 * child_scale } else { 0.0 };
-
-        let char_mesh = match c.id % 3 {
-            0 => &kenney.char_female,
-            1 => &kenney.char_male,
-            _ => &kenney.char_worker,
-        };
-        let char_origin = c.local_pos + up * bob;
-        append_kenney_mesh(
-            char_mesh,
-            &mut verts,
-            &mut indices,
-            char_origin,
-            basis,
-            child_scale,
-            None,
-            Some(c.tunic_color),
-            stride,
-            0.0,
-        );
-
-        // Equipped Kenney tool / axe
-        if c.weapon != WeaponKind::None {
-            let tool_mesh = if c.weapon == WeaponKind::IronAxe {
-                &kenney.tool_axe_iron
-            } else {
-                &kenney.tool_axe
-            };
-            let tool_basis = basis * Mat3::from_quat(Quat::from_rotation_x(-0.65));
-            append_kenney_mesh(
-                tool_mesh,
-                &mut verts,
-                &mut indices,
-                char_origin + up * (0.42 * child_scale) + right * (0.24 * child_scale) + fwd * (0.14 * child_scale),
-                tool_basis,
-                child_scale * 0.85,
-                None,
-                None,
-                0.0,
-                0.0,
-            );
-        }
-
-        // Golden selection beacon if selected
-        if matches!(selected, Some(PickedEntity::Colonist(id)) if *id == c.id) {
-            append_oriented_box(
-                &mut verts,
-                &mut indices,
-                c.local_pos + up * (1.34 * child_scale),
-                basis,
-                Vec3::new(0.10, 0.10, 0.10),
-                [1.0, 0.88, 0.25],
-                0.95,
-            );
-        }
+        let is_sel = matches!(selected, Some(PickedEntity::Colonist(id)) if *id == c.id);
+        append_voxel_colonist(&mut verts, &mut indices, c, basis, is_sel);
     }
 
-    // 3. Living Flora entities (Stylized Kenney Nature Kit Oak, Pine, Detailed trees & bushes)
+    // 3. Living Flora entities (Procedural Oak, Pine & Berry Bushes scaled cleanly to planet)
     for fl in &system.flora {
         if fl.body_id != body_id {
             continue;
         }
-        let sway_ang = fl.sway_phase.sin() * 0.042;
+        let sway_ang = fl.sway_phase.sin() * 0.036;
         let rot_y = ((fl.id as f32) * 1.618).rem_euclid(std::f32::consts::TAU);
         let basis = sphere_tangent_basis(fl.normal, Vec3::X)
             * Mat3::from_quat(Quat::from_rotation_y(rot_y) * Quat::from_rotation_z(sway_ang));
-        let up = basis.y_axis;
-        let scale = match fl.stage {
-            FloraStage::Seed => 0.32,
-            FloraStage::Sapling => 0.58,
-            FloraStage::Mature => 0.94,
-            FloraStage::Ancient => 1.16,
-            FloraStage::Stump => 0.85,
-        };
-        if fl.stage == FloraStage::Stump {
-            append_kenney_mesh(
-                &kenney.stump,
-                &mut verts,
-                &mut indices,
-                fl.local_pos,
-                basis,
-                scale,
-                None,
-                None,
-                0.0,
-                0.0,
-            );
-            continue;
-        }
-        let health_tint = match fl.health {
-            FloraHealth::Thriving => match fl.kind {
-                FloraKind::PineTree => Some([0.16, 0.48, 0.26]),
-                FloraKind::OakTree => Some([0.26, 0.64, 0.26]),
-                FloraKind::BerryBush => Some([0.24, 0.58, 0.30]),
-            },
-            FloraHealth::Parched => Some([0.74, 0.62, 0.24]),
-            FloraHealth::Withered => Some([0.56, 0.38, 0.20]),
-            FloraHealth::DeadSnag => Some([0.38, 0.34, 0.30]),
-        };
-        let fmesh = match fl.kind {
-            FloraKind::OakTree => {
-                if fl.id % 2 == 0 { &kenney.tree_oak } else { &kenney.tree_detailed }
-            }
-            FloraKind::PineTree => &kenney.tree_pine,
-            FloraKind::BerryBush => &kenney.bush_detailed,
-        };
-        append_kenney_mesh(
-            fmesh,
-            &mut verts,
-            &mut indices,
-            fl.local_pos,
-            basis,
-            scale,
-            health_tint,
-            None,
-            0.0,
-            0.0,
-        );
-        if fl.kind == FloraKind::BerryBush && fl.berry_food > 0.4 {
-            append_oriented_box(
-                &mut verts,
-                &mut indices,
-                fl.local_pos + up * (0.42 * scale) + basis.x_axis * (0.16 * scale),
-                basis,
-                Vec3::new(0.055, 0.055, 0.055),
-                [0.92, 0.20, 0.32],
-                0.15,
-            );
-        }
+        append_voxel_flora(&mut verts, &mut indices, fl, basis);
     }
 
-    // 4. Drifting storm cloud clusters in upper atmosphere of planets
+    // 4. Drifting storm cloud clusters in upper atmosphere (floating well above ~4m mountain peaks & canopies)
     let body_alt = system
         .bodies
         .get(body_id)
-        .map_or(22.0, |b| b.base_radius_m + 3.4);
+        .map_or(24.0, |b| b.base_radius_m + 5.2);
     for st in &system.weather.storms {
         if st.body_id != body_id {
             continue;
         }
         let basis = sphere_tangent_basis(st.dir, st.drift_axis);
         let cloud_col = match st.kind {
-            StormKind::Rain => [0.64, 0.72, 0.86],
-            StormKind::Blizzard => [0.88, 0.94, 1.0],
-            StormKind::DustStorm => [0.88, 0.62, 0.38],
-            StormKind::AshSquall => [0.42, 0.36, 0.38],
+            StormKind::Rain => [0.76, 0.84, 0.94],
+            StormKind::Blizzard => [0.92, 0.96, 1.0],
+            StormKind::DustStorm => [0.88, 0.64, 0.40],
+            StormKind::AshSquall => [0.46, 0.40, 0.42],
         };
-        for &(ox, oz, w, l) in &[
-            (0.0_f32, 0.0_f32, 1.6_f32, 1.3_f32),
-            (1.3, 0.6, 1.1, 0.9),
-            (-1.2, -0.5, 1.2, 1.0),
+        for &(ox, oz, w, h, l) in &[
+            (0.0_f32, 0.0_f32, 1.4_f32, 0.28_f32, 1.15_f32),
+            (1.15, 0.50, 0.95, 0.22, 0.85),
+            (-1.05, -0.45, 1.05, 0.24, 0.90),
+            (0.25, -0.30, 0.85, 0.20, 0.75),
         ] {
             let p = (st.dir + basis.x_axis * (ox * 0.08) + basis.z_axis * (oz * 0.08)).normalize()
-                * (body_alt + 0.35);
+                * (body_alt + h);
             append_oriented_box(
                 &mut verts,
                 &mut indices,
                 p,
                 basis,
-                Vec3::new(w, 0.22, l),
+                Vec3::new(w, h, l),
                 cloud_col,
                 0.08,
             );
@@ -519,116 +274,7 @@ pub fn build_body_entities_mesh(
         }
         let up = w.local_pos.normalize_or_zero();
         let basis = sphere_tangent_basis(up, w.facing);
-        let fwd = basis.z_axis;
-        let right = basis.x_axis;
-        let hop = if matches!(w.species, WildlifeSpecies::Rabbit | WildlifeSpecies::IceHare) {
-            (w.walk_phase.sin().abs()) * 0.14
-        } else {
-            0.0
-        };
-        let (body_col, body_ext, head_off, ears_or_antlers) = match w.species {
-            WildlifeSpecies::Rabbit => (
-                [0.86, 0.78, 0.68],
-                Vec3::new(0.11, 0.10, 0.15),
-                fwd * 0.12 + up * 0.12,
-                Some(([0.92, 0.84, 0.74], Vec3::new(0.03, 0.10, 0.03))),
-            ),
-            WildlifeSpecies::IceHare => (
-                [0.92, 0.96, 1.0],
-                Vec3::new(0.12, 0.11, 0.16),
-                fwd * 0.12 + up * 0.12,
-                Some(([0.96, 0.98, 1.0], Vec3::new(0.03, 0.11, 0.03))),
-            ),
-            WildlifeSpecies::Deer => (
-                [0.64, 0.44, 0.24],
-                Vec3::new(0.16, 0.18, 0.28),
-                fwd * 0.26 + up * 0.24,
-                Some(([0.84, 0.76, 0.58], Vec3::new(0.03, 0.14, 0.03))),
-            ),
-            WildlifeSpecies::Fox => (
-                [0.90, 0.44, 0.16],
-                Vec3::new(0.13, 0.13, 0.24),
-                fwd * 0.22 + up * 0.12,
-                Some(([0.96, 0.92, 0.88], Vec3::new(0.05, 0.06, 0.06))),
-            ),
-            WildlifeSpecies::Wolf => (
-                [0.48, 0.50, 0.54],
-                Vec3::new(0.16, 0.17, 0.28),
-                fwd * 0.24 + up * 0.14,
-                None,
-            ),
-            WildlifeSpecies::DuneBeetle => (
-                [0.24, 0.58, 0.52],
-                Vec3::new(0.14, 0.08, 0.18),
-                fwd * 0.16 + up * 0.02,
-                None,
-            ),
-        };
-        let stride = w.walk_phase.sin() * 0.06;
-        let body_c = w.local_pos + up * (body_ext.y + 0.12 + hop);
-        append_oriented_box(&mut verts, &mut indices, body_c, basis, body_ext, body_col, 0.0);
-
-        // Slender articulated legs for Deer, Wolf & Fox
-        if matches!(w.species, WildlifeSpecies::Deer | WildlifeSpecies::Wolf | WildlifeSpecies::Fox) {
-            for &(lx, lz, sg) in &[(-0.08_f32, 0.14_f32, 1.0_f32), (0.08, 0.14, -1.0), (-0.08, -0.14, -1.0), (0.08, -0.14, 1.0)] {
-                let leg_p = w.local_pos + up * 0.12 + right * lx + fwd * (lz + stride * sg);
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    leg_p,
-                    basis,
-                    Vec3::new(0.032, 0.12, 0.032),
-                    body_col,
-                    0.0,
-                );
-            }
-        }
-
-        // Stylized neck + tapered snout + white tail accent
-        let head_c = body_c + head_off;
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            head_c,
-            basis,
-            Vec3::splat(body_ext.x * 0.68),
-            body_col,
-            0.0,
-        );
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            head_c + fwd * (body_ext.x * 0.85) - up * 0.02,
-            basis,
-            Vec3::splat(body_ext.x * 0.38),
-            body_col,
-            0.0,
-        );
-        if matches!(w.species, WildlifeSpecies::Fox | WildlifeSpecies::Rabbit | WildlifeSpecies::IceHare) {
-            append_oriented_box(
-                &mut verts,
-                &mut indices,
-                body_c - fwd * (body_ext.z + 0.08) + up * 0.05,
-                basis,
-                Vec3::new(0.05, 0.05, 0.09),
-                [0.95, 0.94, 0.90],
-                0.0,
-            );
-        }
-        if let Some((ear_col, ear_ext)) = ears_or_antlers {
-            for &side in &[-1.0_f32, 1.0_f32] {
-                let ear_tilt = basis * Mat3::from_quat(Quat::from_rotation_z(-side * 0.25));
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    head_c + up * 0.12 + right * (side * 0.08),
-                    ear_tilt,
-                    ear_ext,
-                    ear_col,
-                    0.0,
-                );
-            }
-        }
+        append_voxel_wildlife(&mut verts, &mut indices, w, basis);
     }
 
     // 6. Coastal FishSchools swimming cleanly beneath water surface
@@ -643,18 +289,28 @@ pub fn build_body_entities_mesh(
             continue;
         }
         let basis = sphere_tangent_basis(fs.local_dir, fs.swim_axis);
-        let center = fs.local_dir * (water_r - 0.14);
+        let center = fs.local_dir * (water_r - 0.12);
         for k in 0..fs.fish_count.min(5) {
             let phase = fs.swim_phase + (k as f32) * 1.25;
-            let off = basis.x_axis * (phase.sin() * 0.32) + basis.z_axis * (phase.cos() * 0.36);
+            let off = basis.x_axis * (phase.sin() * 0.28) + basis.z_axis * (phase.cos() * 0.32);
+            let p = center + off;
             append_oriented_box(
                 &mut verts,
                 &mut indices,
-                center + off,
+                p,
                 basis,
-                Vec3::new(0.06, 0.04, 0.14),
-                [0.42, 0.84, 0.96],
-                0.22,
+                Vec3::new(0.038, 0.030, 0.085),
+                [0.40, 0.84, 0.96],
+                0.20,
+            );
+            append_oriented_box(
+                &mut verts,
+                &mut indices,
+                p - basis.z_axis * 0.095,
+                basis,
+                Vec3::new(0.020, 0.036, 0.032),
+                [0.96, 0.64, 0.28],
+                0.15,
             );
         }
     }
@@ -666,52 +322,7 @@ pub fn build_body_entities_mesh(
         }
         let up = v.local_pos.normalize_or_zero();
         let basis = sphere_tangent_basis(up, v.facing);
-        match v.kind {
-            VehicleKind::HandCart => {
-                append_kenney_mesh(
-                    &kenney.cart,
-                    &mut verts,
-                    &mut indices,
-                    v.local_pos,
-                    basis,
-                    0.95,
-                    None,
-                    None,
-                    0.0,
-                    0.0,
-                );
-            }
-            VehicleKind::OutriggerRaft => {
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    v.local_pos + up * 0.08,
-                    basis,
-                    Vec3::new(0.38, 0.07, 0.62),
-                    [0.58, 0.38, 0.20],
-                    0.0,
-                );
-                // Mast + white sail
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    v.local_pos + up * 0.56,
-                    basis,
-                    Vec3::new(0.04, 0.45, 0.04),
-                    [0.38, 0.24, 0.14],
-                    0.0,
-                );
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    v.local_pos + up * 0.68 + basis.z_axis * 0.06,
-                    basis,
-                    Vec3::new(0.32, 0.28, 0.03),
-                    [0.95, 0.94, 0.88],
-                    0.05,
-                );
-            }
-        }
+        append_voxel_vehicle(&mut verts, &mut indices, v, basis);
     }
 
     (verts, indices)

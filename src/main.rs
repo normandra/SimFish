@@ -83,7 +83,7 @@ fn run_screenshot_suite(out_dir: PathBuf) {
     let mut system = SolarSystem::new(cfg.clone());
     system.step(12.0); // Advance orbits slightly so trails populate cleanly
     let mut camera = CameraController::new();
-    let mut ui_state = UiState::new(cfg);
+    let mut ui_state = UiState::new(cfg.clone());
 
     // 1. Solar System Overview (Helios Sun, Dune, Terra Minor, Ember moon, Rime + orbit tracks)
     camera.mode = CameraMode::FreeRoam6Dof;
@@ -207,11 +207,19 @@ fn run_screenshot_suite(out_dir: PathBuf) {
     if let Some(c0) = sys6.colonists.first() {
         cam6.focus_on_colonist(c0.id, &sys6);
         let wp_dir = (sys6.bodies[c0.body_id].rot * c0.local_up().as_dvec3()).normalize();
-        let look_from6 = (wp_dir * 0.52 + (sys6.bodies[0].pos - sys6.bodies[c0.body_id].pos).normalize() * 0.72 + DVec3::Y * 0.45).normalize();
-        let right6 = DVec3::Y.cross(look_from6).normalize();
+        let sun_dir6 = (sys6.bodies[0].pos - sys6.bodies[c0.body_id].pos).normalize();
+        let tangent6 = (sun_dir6 - wp_dir * sun_dir6.dot(wp_dir))
+            .try_normalize()
+            .unwrap_or_else(|| {
+                let ref_v = if wp_dir.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+                wp_dir.cross(ref_v).normalize()
+            });
+        let side6 = wp_dir.cross(tangent6).normalize();
+        let look_from6 = (wp_dir * 0.42 + tangent6 * 0.80 + side6 * 0.42).normalize();
+        let right6 = wp_dir.cross(look_from6).normalize();
         let up6 = look_from6.cross(right6).normalize();
         cam6.orbit_rot = DQuat::from_mat3(&glam::DMat3::from_cols(right6, up6, look_from6)).normalize();
-        cam6.orbit_distance = 11.5;
+        cam6.orbit_distance = 5.2;
         cam6.sync_orbit_pose(&sys6);
         cam6.update(0.0, &Default::default(), &sys6);
     }
@@ -241,6 +249,27 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         1280,
         720,
         &out_dir.join("rust_history_tree.png"),
+    );
+
+    // 8. Zoomed-Out Macro-Voxel Planet LOD Check (290m distance from Terra Minor)
+    renderer.clear_chunks();
+    let mut cam8 = CameraController::new();
+    cam8.focus_on_body(2, &system);
+    cam8.orbit_rot = camera.orbit_rot;
+    cam8.orbit_distance = 290.0;
+    cam8.sync_orbit_pose(&system);
+    cam8.update(0.0, &Default::default(), &system);
+    let mut ui8 = UiState::new(cfg);
+    render_screenshot_frame(
+        &mut renderer,
+        &egui_ctx,
+        &mut ui8,
+        &mut system,
+        &cam8,
+        None,
+        1280,
+        720,
+        &out_dir.join("rust_zoomed_out_lod.png"),
     );
 }
 

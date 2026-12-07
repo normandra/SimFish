@@ -185,10 +185,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let solar_vis = select(1.0, mix(0.32, 1.0, raw_pcf), shadow_u.params.x > 0.5 && in_sh_box);
 
     // Procedural 8x8 blocky texel variation ONLY for terrain voxels (block_id >= 0);
-    // stylized Kenney GLB / entity meshes pass block_id = -1.0 for clean smooth shading.
+    // procedural Kenney-style micro-voxel entity meshes pass block_id = -1.0 for clean crisp bevels.
     var albedo = in.color_ao.rgb;
     var gx = 0.0;
     var gy = 0.0;
+    let edge = min(min(in.uv_emissive.x, 1.0 - in.uv_emissive.x), min(in.uv_emissive.y, 1.0 - in.uv_emissive.y));
     if block_id >= 0 {
         gx = floor(in.uv_emissive.x * 8.0);
         gy = floor(in.uv_emissive.y * 8.0);
@@ -211,9 +212,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
 
         // Subtle crisp edge bevel frame per terrain voxel
-        let edge = min(min(in.uv_emissive.x, 1.0 - in.uv_emissive.x), min(in.uv_emissive.y, 1.0 - in.uv_emissive.y));
         let bevel = smoothstep(0.0, 0.075, edge);
         albedo *= mix(0.84, 1.02, bevel);
+    } else {
+        // Subtle clean micro-voxel bevel for Kenney-style procedural colonists, trees & shelters
+        let bevel = smoothstep(0.0, 0.045, edge);
+        albedo *= mix(0.92, 1.02, bevel);
     }
 
     let ndl = dot(n, sun_dir);
@@ -234,9 +238,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit += albedo * em * pulse;
     }
 
-    // Subtle volumetric atmospheric aerial perspective rim
+    // Subtle volumetric atmospheric aerial perspective rim (kept light so zoomed-out macro-voxel planets stay crisp)
     let view_dir = normalize(-in.rel_pos);
-    let dist_fog = smoothstep(55.0, 260.0, length(in.rel_pos)) * 0.16;
+    let dist_fog = smoothstep(75.0, 420.0, length(in.rel_pos)) * 0.08;
     let rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0);
     lit = mix(lit, model.atmo_tint.rgb, (rim * model.atmo_tint.w * 0.40 + dist_fog) * clamp(ndl + 0.35, 0.08, 1.0));
 

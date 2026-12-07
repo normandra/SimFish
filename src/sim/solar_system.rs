@@ -214,7 +214,7 @@ impl SolarSystem {
         let dune_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Desert,
             dune_rad,
-            0.34,
+            0.24,
             &self.config,
             101,
         );
@@ -251,7 +251,7 @@ impl SolarSystem {
         let terra_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Temperate,
             terra_rad,
-            0.32,
+            0.20,
             &self.config,
             202,
         );
@@ -293,7 +293,7 @@ impl SolarSystem {
         let ember_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Volcanic,
             ember_rad,
-            0.30,
+            0.22,
             &self.config,
             303,
         );
@@ -332,7 +332,7 @@ impl SolarSystem {
         let rime_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Glacial,
             rime_rad,
-            0.34,
+            0.24,
             &self.config,
             404,
         );
@@ -598,14 +598,14 @@ impl SolarSystem {
                 continue;
             };
             let up = c.local_up();
-            let wp = b.local_to_world_pos(c.local_pos + up * 0.55);
+            let wp = b.local_to_world_pos(c.local_pos + up * 0.48);
             let oc = wp - world_origin;
             let t = oc.dot(dir);
             if t < 0.0 || t > best_t {
                 continue;
             }
             let d2 = oc.length_squared() - t * t;
-            if d2 <= 0.85 * 0.85 {
+            if d2 <= 0.72 * 0.72 {
                 best_t = t;
                 best = Some(PickedEntity::Colonist(c.id));
             }
@@ -615,14 +615,14 @@ impl SolarSystem {
             let Some(b) = self.bodies.get(s.body_id) else {
                 continue;
             };
-            let wp = b.local_to_world_pos(s.local_pos + s.normal * 0.45);
+            let wp = b.local_to_world_pos(s.local_pos + s.normal * 0.50);
             let oc = wp - world_origin;
             let t = oc.dot(dir);
             if t < 0.0 || t > best_t {
                 continue;
             }
             let d2 = oc.length_squared() - t * t;
-            if d2 <= 1.05 * 1.05 {
+            if d2 <= 0.95 * 0.95 {
                 best_t = t;
                 best = Some(PickedEntity::Structure(s.id));
             }

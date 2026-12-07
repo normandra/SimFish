@@ -19,13 +19,14 @@ SimFish is a custom **Rust + `wgpu` + `egui` + `glam`** 3D voxel solar-system en
   - `weather.rs` & `flora.rs` — Spherical `StormFront`s, `24×12` spherical soil moisture grids, hydration lifecycles, bounded `.rem_euclid(TAU)` wind sway, farming `CropPlot`s, and drought migration.
   - `wildlife.rs` & `vehicles.rs` — Multi-species fauna (`Deer`, `Rabbit`, `Fox`, `Wolf`, `IceHare`, `DuneBeetle`), coastal `FishSchool`s, shoreline fishing, and `HandCart` / `OutriggerRaft` crafting, borrowing, and theft.
 - `src/voxel/`
-  - `block.rs`, `chunk.rs`, `volume.rs`, `mesher.rs` — Sparse `16³` chunks, ridged-FBM terrain & caves, culled CCW AO meshing, and Amanatides–Woo 3D DDA raycasting.
+  - `block.rs`, `chunk.rs`, `volume.rs`, `mesher.rs` — Sparse `16³` chunks (`0.20m` base voxels on Terra Minor), chunk-first ridged-FBM terrain & caves, culled CCW AO meshing, `mesh_planet_lod` zoomed-out macro-voxel terrain, and Amanatides–Woo 3D DDA raycasting.
 - `src/camera/`
   - `mod.rs` — Double-precision (`DVec3`, `DQuat`) `CameraController` (`PlanetOrbit`, colonist `Follow [F]`, and `FreeRoam6Dof`).
   - `touch.rs` — DPI-independent logical coordinate `TouchTracker` handling UI-vs-world finger ownership, simultaneous UI thumbstick + world drag, 1-finger orbit, 2-finger pinch/twist, and tap selection.
 - `src/render/`
-  - `shaders.rs` — WebGL2-safe WGSL shaders (`SKY_WGSL`, `SHADOW_WGSL`, `VOXEL_WGSL`, `SUN_SPHERE_WGSL`, `WATER_ATMO_WGSL`, `LINES_WGSL`, `PARTICLE_WGSL`).
-  - `mesh_gen.rs` — Dynamic batched articulated voxel mesh builder for colonists, structures, flora, clouds, wildlife, fish schools, and watercraft.
+  - `shaders.rs` — WebGL2-safe WGSL shaders (`SKY_WGSL`, `SHADOW_WGSL`, `VOXEL_WGSL`, `SUN_SPHERE_WGSL`, `WATER_ATMO_WGSL`, `LINES_WGSL`, `PARTICLE_WGSL`) with terrain texel grain and crisp micro-voxel bevels.
+  - `voxel_art.rs` — 100% procedural Kenney-style micro-voxel generators with per-ID variation for colonists, Oak/Pine/Berry flora, cottages, campfires, cairns, wildlife, and watercraft.
+  - `mesh_gen.rs` — Dynamic batched planet-local mesh builder calling `voxel_art` plus storm clouds and coastal fish schools.
   - `particles.rs` — Camera-facing alpha-blended VFX billboard particle pool.
-  - `mod.rs` — `GpuRenderer` with `1024×1024` directional solar shadow pass, Gribb-Hartmann frustum & LOD chunk culling, 3D pass, particle pass, and `egui-wgpu` overlay.
+  - `mod.rs` — `GpuRenderer` with `1024×1024` directional solar shadow pass, Gribb-Hartmann frustum culling + two-tier Macro-Voxel Planet LOD (`lod_meshes`), 3D pass, particle pass, and `egui-wgpu` overlay.
 - `src/ui/mod.rs` — Adaptive `egui` HUD (`TopToolbar`, `History` chronicle, `Bonds Graph` / `Family Tree` / `Roster`, Colonist & Structure Inspector cards, `Dig` palette, `Free-Roam` telemetry, mobile touch pads, and World Generator modal).

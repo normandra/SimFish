@@ -1,7 +1,7 @@
-pub mod kenney_assets;
 pub mod mesh_gen;
 pub mod particles;
 pub mod shaders;
+pub mod voxel_art;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use crate::render::mesh_gen::{
 use crate::render::particles::{ParticleSystem, ParticleVertex};
 use crate::sim::solar_system::{BodyKind, PickedEntity, RaycastResult, SolarSystem};
 use crate::voxel::chunk::CHUNK_SIZE;
-use crate::voxel::mesher::{mesh_chunk, VoxelVertex};
+use crate::voxel::mesher::{mesh_chunk, mesh_planet_lod, VoxelVertex};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -130,6 +130,7 @@ pub struct GpuRenderer {
     pub particles: ParticleSystem,
 
     chunks: HashMap<(usize, IVec3), ChunkGpu>,
+    lod_meshes: HashMap<usize, ChunkGpu>,
     pub egui_renderer: egui_wgpu::Renderer,
     pub last_rendered_chunks: usize,
     pub last_culled_chunks: usize,
@@ -942,6 +943,7 @@ impl GpuRenderer {
             particle_max_verts,
             particles: ParticleSystem::new(1024),
             chunks: HashMap::new(),
+            lod_meshes: HashMap::new(),
             egui_renderer,
             last_rendered_chunks: 0,
             last_culled_chunks: 0,
@@ -985,6 +987,7 @@ impl GpuRenderer {
 
     pub fn clear_chunks(&mut self) {
         self.chunks.clear();
+        self.lod_meshes.clear();
     }
 
     pub fn sync_dirty_chunks(&mut self, system: &mut SolarSystem) {
@@ -998,6 +1001,7 @@ impl GpuRenderer {
                 .iter()
                 .filter_map(|(&coord, ch)| if ch.dirty { Some(coord) } else { None })
                 .collect();
+            let had_dirty = !dirty_coords.is_empty();
 
             for coord in dirty_coords {
                 let (verts, idx) = mesh_chunk(vol, coord);
@@ -1037,6 +1041,39 @@ impl GpuRenderer {
                         bounding_radius,
                     },
                 );
+            }
+
+            if had_dirty || !self.lod_meshes.contains_key(&body_id) {
+                let stride = if vol.radius_voxels >= 80.0 { 4 } else { 3 };
+                let (lverts, lidx) = mesh_planet_lod(vol, stride);
+                if lidx.is_empty() {
+                    self.lod_meshes.remove(&body_id);
+                } else {
+                    let vbuf = self
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Planet LOD VBuf"),
+                            contents: bytemuck::cast_slice(&lverts),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                    let ibuf = self
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Planet LOD IBuf"),
+                            contents: bytemuck::cast_slice(&lidx),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                    self.lod_meshes.insert(
+                        body_id,
+                        ChunkGpu {
+                            vbuf,
+                            ibuf,
+                            index_count: lidx.len() as u32,
+                            local_center: Vec3::ZERO,
+                            bounding_radius: vol.peak_radius_m + vol.voxel_size * (stride as f32),
+                        },
+                    );
+                }
             }
         }
     }
@@ -1266,7 +1303,14 @@ impl GpuRenderer {
         let mut all_ev: Vec<VoxelVertex> = Vec::with_capacity(2048);
         let mut all_ei: Vec<u32> = Vec::with_capacity(3072);
         let mut body_entity_ranges: Vec<(usize, u32, u32, u32)> = Vec::new(); // (body_id, mod_off, first_idx, idx_count)
-        for &(body_id, mod_off, _, _) in &body_voxel_draws {
+        for &(body_id, mod_off, rel, _) in &body_voxel_draws {
+            let body_r = system
+                .bodies
+                .get(body_id)
+                .map_or(20.0, |b| b.base_radius_m);
+            if rel.length() > body_r * 9.0 {
+                continue;
+            }
             let (ev, ei) = build_body_entities_mesh(system, body_id, selected_entity);
             if ei.is_empty() {
                 continue;
@@ -1458,19 +1502,39 @@ impl GpuRenderer {
                 rpass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
             }
 
-            // 3. Planet voxel chunks (with Frustum & Distance LOD culling + Solar Shadows), props & entities
+            // 3. Planet voxel chunks (two-tier Macro-Voxel LOD + frustum culling + Solar Shadows), props & entities
             rpass.set_pipeline(&self.voxel_pipeline);
             rpass.set_bind_group(0, &self.frame_bg, &[]);
             rpass.set_bind_group(2, &self.shadow_sample_bg, &[]);
             for (body_id, mod_off, rel, body_q) in body_voxel_draws {
                 rpass.set_bind_group(1, &self.model_bg, &[mod_off]);
-                let far_lod = rel.length() > 540.0;
+                let body_r = system
+                    .bodies
+                    .get(body_id)
+                    .map_or(20.0, |b| b.base_radius_m);
+                let use_macro_lod = rel.length() > body_r * 11.0;
+                if use_macro_lod {
+                    if let Some(lod) = self.lod_meshes.get(&body_id) {
+                        let fine_count = self
+                            .chunks
+                            .keys()
+                            .filter(|(bid, _)| *bid == body_id)
+                            .count();
+                        total_chunks_culled += fine_count;
+                        if lod.index_count > 0
+                            && sphere_in_frustum(&frustum, rel, lod.bounding_radius)
+                        {
+                            rpass.set_vertex_buffer(0, lod.vbuf.slice(..));
+                            rpass.set_index_buffer(lod.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            rpass.draw_indexed(0..lod.index_count, 0, 0..1);
+                            total_chunks_drawn += 1;
+                            total_tris += (lod.index_count as u64) / 3;
+                        }
+                        continue;
+                    }
+                }
                 for (&(bid, _), ch) in &self.chunks {
                     if bid == body_id && ch.index_count > 0 {
-                        if far_lod {
-                            total_chunks_culled += 1;
-                            continue;
-                        }
                         let chunk_rel = rel + body_q * ch.local_center;
                         if !sphere_in_frustum(&frustum, chunk_rel, ch.bounding_radius) {
                             total_chunks_culled += 1;

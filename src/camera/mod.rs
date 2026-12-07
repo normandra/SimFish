@@ -87,7 +87,7 @@ impl CameraController {
         if let Some(col) = system.colonists.iter().find(|c| c.id == colonist_id && c.alive) {
             self.focus_body = col.body_id;
             self.follow_colonist_id = Some(colonist_id);
-            self.orbit_distance = self.orbit_distance.clamp(6.5, 16.0);
+            self.orbit_distance = self.orbit_distance.clamp(4.5, 14.0);
             self.mode = CameraMode::PlanetOrbit;
             self.match_velocity_enabled = false;
             self.sync_orbit_pose(system);
@@ -146,7 +146,7 @@ impl CameraController {
         if let Some(cid) = self.follow_colonist_id {
             if let Some(col) = system.colonists.iter().find(|c| c.id == cid && c.alive) {
                 if let Some(b) = system.bodies.get(col.body_id) {
-                    let target = b.local_to_world_pos(col.local_pos + col.local_up() * 0.65);
+                    let target = b.local_to_world_pos(col.local_pos + col.local_up() * 0.55);
                     let back = self.orbit_rot * DVec3::Z;
                     self.pos = target + back * self.orbit_distance;
                     self.vel = b.vel;

@@ -16,9 +16,9 @@ impl DetailLevel {
 
     pub fn voxel_scale(self) -> f32 {
         match self {
-            DetailLevel::Compact => 1.25,
+            DetailLevel::Compact => 1.30,
             DetailLevel::Standard => 1.0,
-            DetailLevel::Fine => 0.80,
+            DetailLevel::Fine => 0.85,
         }
     }
 }
