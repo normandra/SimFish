@@ -3,8 +3,10 @@ use std::collections::{HashMap, VecDeque};
 use glam::{DQuat, DVec3, IVec3, Vec3};
 
 use crate::sim::colonist::{step_colonists, Colonist, StructureKind, WorldStructure};
+use crate::sim::flora::{spawn_initial_flora, step_flora_and_farming, FloraEntity};
 use crate::sim::gravity::{compute_gravity_accel, DynamicProp, GravitySource, GRAVITY_G};
 use crate::sim::society::{step_society, Relationship, Tribe};
+use crate::sim::weather::PlanetaryWeather;
 use crate::sim::world_config::{StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
 use crate::voxel::volume::{PlanetArchetype, PlanetVoxelVolume, VoxelHit};
@@ -87,6 +89,8 @@ pub struct SolarSystem {
     pub props: Vec<DynamicProp>,
     pub colonists: Vec<Colonist>,
     pub structures: Vec<WorldStructure>,
+    pub flora: Vec<FloraEntity>,
+    pub weather: PlanetaryWeather,
     pub relations: HashMap<(u64, u64), Relationship>,
     pub tribes: Vec<Tribe>,
     pub history: VecDeque<HistoryEntry>,
@@ -103,12 +107,15 @@ pub struct SolarSystem {
 
 impl SolarSystem {
     pub fn new(config: WorldGenConfig) -> Self {
+        let weather = PlanetaryWeather::new(config.seed, config.wetness);
         let mut sys = Self {
             config,
             bodies: Vec::new(),
             props: Vec::new(),
             colonists: Vec::new(),
             structures: Vec::new(),
+            flora: Vec::new(),
+            weather,
             relations: HashMap::new(),
             tribes: Vec::new(),
             history: VecDeque::new(),
@@ -142,6 +149,8 @@ impl SolarSystem {
         self.props.clear();
         self.colonists.clear();
         self.structures.clear();
+        self.flora.clear();
+        self.weather = PlanetaryWeather::new(self.config.seed, self.config.wetness);
         self.relations.clear();
         self.tribes.clear();
         self.history.clear();
@@ -349,8 +358,9 @@ impl SolarSystem {
             }
         }
 
-        // Spawn autonomous colonists on Terra Minor (body 2)
+        // Spawn autonomous colonists & living flora on Terra Minor (body 2)
         if let Some(terra_vol) = self.bodies.get(2).and_then(|b| b.voxel_volume.as_ref()) {
+            self.flora = spawn_initial_flora(2, terra_vol, &self.config, &mut self.next_entity_id);
             let count = self.config.start_humans.clamp(1, 32);
             for idx in 0..count {
                 let id = self.next_entity_id;
@@ -493,6 +503,22 @@ impl SolarSystem {
                 bio_dt,
             );
             for (msg, eid) in soc_events {
+                self.last_status_msg = msg.clone();
+                self.push_history(msg, eid);
+            }
+
+            self.weather.step(&sun_local_dirs, bio_dt);
+            let flora_ev = step_flora_and_farming(
+                &mut self.flora,
+                &mut self.structures,
+                &mut self.colonists,
+                &self.weather,
+                &sun_local_dirs,
+                &mut self.next_entity_id,
+                self.day_count,
+                bio_dt,
+            );
+            for (msg, eid) in flora_ev {
                 self.last_status_msg = msg.clone();
                 self.push_history(msg, eid);
             }

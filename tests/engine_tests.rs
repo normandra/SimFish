@@ -460,3 +460,93 @@ fn test_organic_relationships_reproduction_mortality_and_cairns() {
         "Death must leave an inspectable Memorial Cairn on the planet surface"
     );
 }
+
+#[test]
+fn test_weather_hydrology_flora_lifecycle_farming_and_bounded_sway() {
+    use simfish::sim::colonist::StructureKind;
+    use simfish::sim::flora::{step_flora_and_farming, FloraHealth};
+    use simfish::sim::goap::GoapAction;
+    use simfish::sim::tech::TechId;
+    use simfish::voxel::volume::PlanetArchetype;
+
+    let mut cfg = WorldGenConfig::default();
+    cfg.wetness = 0.72;
+    let mut sys = SolarSystem::new(cfg);
+    assert!(!sys.flora.is_empty(), "Terra Minor must spawn living flora entities");
+
+    // Verify rainstorm recharges local soil moisture and keeps flora hydrated
+    let storm_dir = sys.weather.storms[0].dir;
+    let sun_dirs = vec![Vec3::Y; 5];
+    for _ in 0..40 {
+        sys.weather.step(&sun_dirs, 0.5);
+    }
+    let lw = sys
+        .weather
+        .weather_at(2, PlanetArchetype::Temperate, storm_dir, Vec3::Y);
+    assert!(lw.soil_moisture > 0.20);
+
+    // Step 10,000+ simulated seconds cleanly -> sway_phase MUST remain bounded in [0, TAU)
+    for _ in 0..250 {
+        let _ = step_flora_and_farming(
+            &mut sys.flora,
+            &mut sys.structures,
+            &mut sys.colonists,
+            &sys.weather,
+            &sun_dirs,
+            &mut sys.next_entity_id,
+            10,
+            45.0,
+        );
+    }
+    for f in &sys.flora {
+        assert!(
+            f.sway_phase >= 0.0 && f.sway_phase < std::f32::consts::TAU,
+            "Flora wind sway phase must remain bounded in [0, TAU), got {}",
+            f.sway_phase
+        );
+    }
+
+    // Verify agriculture plot sowing & ripening harvest
+    sys.colonists[0].tech.learn(TechId::Agriculture);
+    sys.colonists[0].food = 1;
+    sys.colonists[0].action = GoapAction::ForageBerries;
+    let _ = step_flora_and_farming(
+        &mut sys.flora,
+        &mut sys.structures,
+        &mut sys.colonists,
+        &sys.weather,
+        &sun_dirs,
+        &mut sys.next_entity_id,
+        12,
+        0.5,
+    );
+    assert!(
+        sys.structures.iter().any(|s| s.kind == StructureKind::CropPlot),
+        "Colonist with Agriculture must sow a CropPlot"
+    );
+
+    // Drought test: drain moisture grid to 0.06 and step dry -> flora transitions to Parched/Withered
+    for v in sys.weather.soil_grids[2].iter_mut() {
+        *v = 0.06;
+    }
+    sys.weather.storms.clear();
+    for f in &mut sys.flora {
+        f.hydration = 0.14;
+    }
+    let _ = step_flora_and_farming(
+        &mut sys.flora,
+        &mut sys.structures,
+        &mut sys.colonists,
+        &sys.weather,
+        &sun_dirs,
+        &mut sys.next_entity_id,
+        15,
+        8.0,
+    );
+    assert!(
+        sys.flora
+            .iter()
+            .any(|f| matches!(f.health, FloraHealth::Withered | FloraHealth::DeadSnag)),
+        "Prolonged drought must stress flora into Withered or DeadSnag"
+    );
+}

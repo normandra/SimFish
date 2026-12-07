@@ -2,7 +2,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat3, Quat, Vec3};
 
 use crate::sim::colonist::{StructureKind, WeaponKind};
+use crate::sim::flora::{FloraHealth, FloraKind, FloraStage};
 use crate::sim::solar_system::{PickedEntity, SolarSystem};
+use crate::sim::weather::StormKind;
 use crate::voxel::mesher::VoxelVertex;
 
 #[repr(C)]
@@ -479,6 +481,104 @@ pub fn build_body_entities_mesh(
                 Vec3::new(0.11, 0.11, 0.11),
                 [1.0, 0.88, 0.25],
                 0.95,
+            );
+        }
+    }
+
+    // 3. Living Flora entities (trees, saplings, berry bushes) with bounded wind sway
+    for fl in &system.flora {
+        if fl.body_id != body_id {
+            continue;
+        }
+        let sway_ang = fl.sway_phase.sin() * 0.045;
+        let basis = sphere_tangent_basis(fl.normal, Vec3::X)
+            * Mat3::from_quat(Quat::from_rotation_z(sway_ang));
+        let up = basis.y_axis;
+        let scale = match fl.stage {
+            FloraStage::Seed => 0.28,
+            FloraStage::Sapling => 0.56,
+            FloraStage::Mature => 0.92,
+            FloraStage::Ancient => 1.15,
+            FloraStage::Stump => 0.35,
+        };
+        if fl.kind != FloraKind::BerryBush {
+            append_oriented_box(
+                &mut verts,
+                &mut indices,
+                fl.local_pos + up * (0.28 * scale),
+                basis,
+                Vec3::new(0.11, 0.30, 0.11) * scale,
+                [0.42, 0.27, 0.15],
+                0.0,
+            );
+        }
+        if fl.stage != FloraStage::Stump {
+            let leaf_col = match fl.health {
+                FloraHealth::Thriving => match fl.kind {
+                    FloraKind::PineTree => [0.18, 0.48, 0.24],
+                    FloraKind::OakTree => [0.28, 0.62, 0.24],
+                    FloraKind::BerryBush => [0.24, 0.58, 0.28],
+                },
+                FloraHealth::Parched => [0.68, 0.60, 0.24],
+                FloraHealth::Withered => [0.54, 0.38, 0.20],
+                FloraHealth::DeadSnag => [0.36, 0.32, 0.28],
+            };
+            let crown_h = if fl.kind == FloraKind::BerryBush { 0.22 } else { 0.66 };
+            let crown_r = if fl.kind == FloraKind::BerryBush { 0.26 } else { 0.34 };
+            append_oriented_box(
+                &mut verts,
+                &mut indices,
+                fl.local_pos + up * (crown_h * scale),
+                basis,
+                Vec3::new(crown_r, crown_r * 0.85, crown_r) * scale,
+                leaf_col,
+                0.0,
+            );
+            if fl.kind == FloraKind::BerryBush && fl.berry_food > 0.4 {
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    fl.local_pos + up * (crown_h * scale + 0.10) + basis.x_axis * 0.14,
+                    basis,
+                    Vec3::new(0.06, 0.06, 0.06),
+                    [0.92, 0.22, 0.32],
+                    0.12,
+                );
+            }
+        }
+    }
+
+    // 4. Drifting storm cloud clusters in upper atmosphere of planets
+    let body_alt = system
+        .bodies
+        .get(body_id)
+        .map_or(22.0, |b| b.base_radius_m + 3.4);
+    for st in &system.weather.storms {
+        if st.body_id != body_id {
+            continue;
+        }
+        let basis = sphere_tangent_basis(st.dir, st.drift_axis);
+        let cloud_col = match st.kind {
+            StormKind::Rain => [0.64, 0.72, 0.86],
+            StormKind::Blizzard => [0.88, 0.94, 1.0],
+            StormKind::DustStorm => [0.88, 0.62, 0.38],
+            StormKind::AshSquall => [0.42, 0.36, 0.38],
+        };
+        for &(ox, oz, w, l) in &[
+            (0.0_f32, 0.0_f32, 1.6_f32, 1.3_f32),
+            (1.3, 0.6, 1.1, 0.9),
+            (-1.2, -0.5, 1.2, 1.0),
+        ] {
+            let p = (st.dir + basis.x_axis * (ox * 0.08) + basis.z_axis * (oz * 0.08)).normalize()
+                * (body_alt + 0.35);
+            append_oriented_box(
+                &mut verts,
+                &mut indices,
+                p,
+                basis,
+                Vec3::new(w, 0.22, l),
+                cloud_col,
+                0.08,
             );
         }
     }

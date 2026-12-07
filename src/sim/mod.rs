@@ -1,7 +1,9 @@
 pub mod colonist;
+pub mod flora;
 pub mod goap;
 pub mod gravity;
 pub mod society;
 pub mod solar_system;
 pub mod tech;
+pub mod weather;
 pub mod world_config;

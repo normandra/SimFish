@@ -700,12 +700,8 @@ pub fn step_colonists(
             }
         }
 
-        // Ground snap radially onto planet voxels even when standing still (terrain could be dug underneath!)
-        let cur_dir = colonists[i].local_pos.normalize_or_zero();
-        let ground_r = vol.ground_radius_at_dir(cur_dir);
-        colonists[i].local_pos = cur_dir * (ground_r + 0.04);
-
         // Execute arrived action
+        let cur_dir = colonists[i].local_pos.normalize_or_zero();
         if arrived {
             colonists[i].action_timer -= dt_f;
             if colonists[i].action_timer <= 0.0 {
@@ -851,6 +847,11 @@ pub fn step_colonists(
                 colonists[i].replan_timer = 0.0;
             }
         }
+
+        // Ground snap radially after terrain actions so digging under feet settles immediately
+        let snap_dir = colonists[i].local_pos.normalize_or_zero();
+        let snap_r = vol.ground_radius_at_dir(snap_dir);
+        colonists[i].local_pos = snap_dir * (snap_r + 0.04);
     }
 
     // Face-to-face knowledge exchange (strictly proximity <= 4.5m, zero global sync)
