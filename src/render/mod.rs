@@ -1,27 +1,23 @@
 pub mod mesh_gen;
 pub mod particles;
 pub mod shaders;
-pub mod voxel_art;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::camera::CameraController;
+use crate::planet::cube_face_uv_to_dir;
+use crate::planet::quadtree::{build_patch_mesh, select_visible_leaves, PatchKey, PlanetVertex};
 use crate::render::mesh_gen::{
-    append_voxel_cursor, build_body_entities_mesh, build_unit_cube_voxel_mesh, build_uv_sphere,
-    LineVertex, SphereVertex,
+    append_impact_reticle, build_debris_batch_mesh, build_uv_sphere, LineVertex, SphereVertex,
 };
 use crate::render::particles::{ParticleSystem, ParticleVertex};
-use crate::sim::solar_system::{BodyKind, PickedEntity, RaycastResult, SolarSystem};
-use crate::voxel::chunk::{CHUNK_SIZE, MACRO_CHUNK_SPAN, MACRO_STRIDE};
-use crate::voxel::mesher::{
-    list_shell_macro_chunks, mesh_chunk, mesh_macro_chunk, VoxelVertex,
-};
+use crate::sim::solar_system::{BodyKind, SolarSystem, SurfaceHit};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -30,7 +26,6 @@ struct ShadowUniform {
     params: [f32; 4],
 }
 
-/// Extracts the 6 normalized Gribb-Hartmann frustum planes from a column-major view-projection matrix.
 pub fn extract_frustum_planes(vp: Mat4) -> [Vec4; 6] {
     let r0 = Vec4::new(vp.x_axis.x, vp.y_axis.x, vp.z_axis.x, vp.w_axis.x);
     let r1 = Vec4::new(vp.x_axis.y, vp.y_axis.y, vp.z_axis.y, vp.w_axis.y);
@@ -73,12 +68,13 @@ struct ModelUniform {
     atmo_tint: [f32; 4],
 }
 
-struct ChunkGpu {
+struct PatchGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     index_count: u32,
     local_center: Vec3,
     bounding_radius: f32,
+    revision: u64,
 }
 
 pub struct GpuRenderer {
@@ -103,7 +99,7 @@ pub struct GpuRenderer {
 
     sky_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
-    voxel_pipeline: wgpu::RenderPipeline,
+    planet_pipeline: wgpu::RenderPipeline,
     sun_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     atmo_pipeline: wgpu::RenderPipeline,
@@ -114,31 +110,24 @@ pub struct GpuRenderer {
     sphere_ibuf: wgpu::Buffer,
     sphere_index_count: u32,
 
-    cube_vbuf: wgpu::Buffer,
-    cube_ibuf: wgpu::Buffer,
-    cube_index_count: u32,
-
     lines_vbuf: wgpu::Buffer,
     lines_capacity: usize,
 
-    entity_vbuf: wgpu::Buffer,
-    entity_vcap: usize,
-    entity_ibuf: wgpu::Buffer,
-    entity_icap: usize,
+    debris_vbuf: wgpu::Buffer,
+    debris_vcap: usize,
+    debris_ibuf: wgpu::Buffer,
+    debris_icap: usize,
 
     particle_vbuf: wgpu::Buffer,
     particle_ibuf: wgpu::Buffer,
     particle_max_verts: usize,
     pub particles: ParticleSystem,
 
-    chunks: HashMap<(usize, IVec3), ChunkGpu>,
-    macro_chunks: HashMap<(usize, IVec3), ChunkGpu>,
-    macro_initialized: HashSet<usize>,
-    fine_ready_macros: HashSet<(usize, IVec3)>,
-    empty_fine_chunks: HashSet<(usize, IVec3)>,
+    planet_patches: HashMap<(usize, PatchKey), PatchGpu>,
+    active_leaves: HashMap<usize, Vec<PatchKey>>,
     pub egui_renderer: egui_wgpu::Renderer,
-    pub last_rendered_chunks: usize,
-    pub last_culled_chunks: usize,
+    pub last_rendered_patches: usize,
+    pub last_culled_patches: usize,
     pub last_rendered_triangles: u64,
 }
 
@@ -336,7 +325,7 @@ impl GpuRenderer {
             push_constant_ranges: &[],
         });
 
-        // Directional Solar Shadow resources (1024x1024 Depth32Float, WebGL2 safe)
+        // Directional Solar Shadow resources
         const SHADOW_RES: u32 = 1024;
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Solar Shadow Map"),
@@ -446,8 +435,8 @@ impl GpuRenderer {
             bind_group_layouts: &[&shadow_pass_bgl, &model_bgl],
             push_constant_ranges: &[],
         });
-        let layout_voxel_shadow = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("VoxelShadow Layout"),
+        let layout_planet_shadow = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("PlanetShadow Layout"),
             bind_group_layouts: &[&frame_bgl, &model_bgl, &shadow_sample_bgl],
             push_constant_ranges: &[],
         });
@@ -491,13 +480,13 @@ impl GpuRenderer {
             cache: None,
         });
 
-        // 2. Voxel opaque pipeline
-        let voxel_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Voxel WGSL"),
-            source: wgpu::ShaderSource::Wgsl(shaders::VOXEL_WGSL.into()),
+        // 2. Smooth Cube-Sphere Planet + Debris pipeline
+        let planet_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Planet WGSL"),
+            source: wgpu::ShaderSource::Wgsl(shaders::PLANET_WGSL.into()),
         });
-        let voxel_vbl = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<VoxelVertex>() as u64,
+        let planet_vbl = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<PlanetVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &[
                 wgpu::VertexAttribute {
@@ -532,7 +521,7 @@ impl GpuRenderer {
             vertex: wgpu::VertexState {
                 module: &shadow_sm,
                 entry_point: Some("vs_main"),
-                buffers: &[voxel_vbl.clone()],
+                buffers: &[planet_vbl.clone()],
                 compilation_options: Default::default(),
             },
             fragment: None,
@@ -557,17 +546,17 @@ impl GpuRenderer {
             multiview: None,
             cache: None,
         });
-        let voxel_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Voxel Pipeline"),
-            layout: Some(&layout_voxel_shadow),
+        let planet_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Planet Pipeline"),
+            layout: Some(&layout_planet_shadow),
             vertex: wgpu::VertexState {
-                module: &voxel_sm,
+                module: &planet_sm,
                 entry_point: Some("vs_main"),
-                buffers: &[voxel_vbl],
+                buffers: &[planet_vbl],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &voxel_sm,
+                module: &planet_sm,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -727,7 +716,7 @@ impl GpuRenderer {
             cache: None,
         });
 
-        // 4. Lines pipeline (orbit tracks + voxel dig/place cursor)
+        // 4. Lines pipeline (orbit tracks + targeting reticle)
         let lines_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Lines WGSL"),
             source: wgpu::ShaderSource::Wgsl(shaders::LINES_WGSL.into()),
@@ -783,7 +772,7 @@ impl GpuRenderer {
             cache: None,
         });
 
-        // 5. Alpha-blended camera-facing Particle VFX pipeline
+        // 5. Particle VFX pipeline
         let part_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Particle WGSL"),
             source: wgpu::ShaderSource::Wgsl(shaders::PARTICLE_WGSL.into()),
@@ -856,19 +845,7 @@ impl GpuRenderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let (cv, ci) = build_unit_cube_voxel_mesh();
-        let cube_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Cube VBuf"),
-            contents: bytemuck::cast_slice(&cv),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let cube_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Cube IBuf"),
-            contents: bytemuck::cast_slice(&ci),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-
-        let lines_capacity = 4096;
+        let lines_capacity = 8192;
         let lines_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lines VBuf"),
             size: (lines_capacity * std::mem::size_of::<LineVertex>()) as u64,
@@ -876,17 +853,17 @@ impl GpuRenderer {
             mapped_at_creation: false,
         });
 
-        let entity_vcap = 65_536;
-        let entity_icap = 131_072;
-        let entity_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Entities VBuf"),
-            size: (entity_vcap * std::mem::size_of::<VoxelVertex>()) as u64,
+        let debris_vcap = 16_384;
+        let debris_icap = 16_384;
+        let debris_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Debris VBuf"),
+            size: (debris_vcap * std::mem::size_of::<PlanetVertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let entity_ibuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Entities IBuf"),
-            size: (entity_icap * std::mem::size_of::<u32>()) as u64,
+        let debris_ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Debris IBuf"),
+            size: (debris_icap * std::mem::size_of::<u32>()) as u64,
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -925,7 +902,7 @@ impl GpuRenderer {
             shadow_sample_bg,
             sky_pipeline,
             shadow_pipeline,
-            voxel_pipeline,
+            planet_pipeline,
             sun_pipeline,
             water_pipeline,
             atmo_pipeline,
@@ -934,27 +911,21 @@ impl GpuRenderer {
             sphere_vbuf,
             sphere_ibuf,
             sphere_index_count: si.len() as u32,
-            cube_vbuf,
-            cube_ibuf,
-            cube_index_count: ci.len() as u32,
             lines_vbuf,
             lines_capacity,
-            entity_vbuf,
-            entity_vcap,
-            entity_ibuf,
-            entity_icap,
+            debris_vbuf,
+            debris_vcap,
+            debris_ibuf,
+            debris_icap,
             particle_vbuf,
             particle_ibuf,
             particle_max_verts,
             particles: ParticleSystem::new(1024),
-            chunks: HashMap::new(),
-            macro_chunks: HashMap::new(),
-            macro_initialized: HashSet::new(),
-            fine_ready_macros: HashSet::new(),
-            empty_fine_chunks: HashSet::new(),
+            planet_patches: HashMap::new(),
+            active_leaves: HashMap::new(),
             egui_renderer,
-            last_rendered_chunks: 0,
-            last_culled_chunks: 0,
+            last_rendered_patches: 0,
+            last_culled_patches: 0,
             last_rendered_triangles: 0,
         }
     }
@@ -993,270 +964,78 @@ impl GpuRenderer {
         self.depth_view = Self::create_depth_view(&self.device, w, h);
     }
 
-    pub fn clear_chunks(&mut self) {
-        self.chunks.clear();
-        self.macro_chunks.clear();
-        self.macro_initialized.clear();
-        self.fine_ready_macros.clear();
-        self.empty_fine_chunks.clear();
+    pub fn clear_planet_meshes(&mut self) {
+        self.planet_patches.clear();
+        self.active_leaves.clear();
     }
 
-    pub fn sync_streaming_chunks(
+    fn sync_planet_patches(
         &mut self,
-        system: &mut SolarSystem,
+        system: &SolarSystem,
         camera: &CameraController,
-        fine_budget: usize,
+        patch_budget: usize,
     ) {
-        #[cfg(target_arch = "wasm32")]
-        const FINE_ENTER_DIST: f32 = 52.0;
-        #[cfg(target_arch = "wasm32")]
-        const FINE_EXIT_DIST: f32 = 78.0;
-        #[cfg(not(target_arch = "wasm32"))]
-        const FINE_ENTER_DIST: f32 = 64.0;
-        #[cfg(not(target_arch = "wasm32"))]
-        const FINE_EXIT_DIST: f32 = 92.0;
-        let mut budget_left = fine_budget;
+        let mut budget_left = patch_budget;
+        let mut alive_keys: HashSet<(usize, PatchKey)> = HashSet::new();
+        self.active_leaves.clear();
 
-        for body in &mut system.bodies {
-            let body_id = body.id;
-            let body_pos = body.pos;
-            let body_rot = body.rot;
-            let body_r = body.base_radius_m;
-            let Some(vol) = body.voxel_volume.as_mut() else {
-                continue;
-            };
-            let macro_world_span = (MACRO_CHUNK_SPAN * (CHUNK_SIZE as i32)) as f32 * vol.voxel_size;
-            let fine_world_span = (CHUNK_SIZE as f32) * vol.voxel_size;
-            let macro_radius = macro_world_span * 0.87 + vol.voxel_size * (MACRO_STRIDE as f32);
-
-            // Step A: Build initial Macro-Chunk shell once per body, plus any edited macro-chunks
-            let init_now = !self.macro_initialized.contains(&body_id);
-            let mcoords_to_build: Vec<IVec3> = if init_now {
-                self.macro_initialized.insert(body_id);
-                vol.dirty_macro_chunks.clear();
-                list_shell_macro_chunks(vol)
-            } else {
-                vol.dirty_macro_chunks.drain().collect()
-            };
-            for mc in mcoords_to_build {
-                let (lverts, lidx) = mesh_macro_chunk(vol, mc);
-                if lidx.is_empty() {
-                    self.macro_chunks.remove(&(body_id, mc));
-                    continue;
-                }
-                let vbuf = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("MacroChunk VBuf"),
-                        contents: bytemuck::cast_slice(&lverts),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-                let ibuf = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("MacroChunk IBuf"),
-                        contents: bytemuck::cast_slice(&lidx),
-                        usage: wgpu::BufferUsages::INDEX,
-                    });
-                let local_center =
-                    (mc.as_vec3() + Vec3::splat(0.5)) * macro_world_span - Vec3::splat(0.5 * vol.voxel_size);
-                self.macro_chunks.insert(
-                    (body_id, mc),
-                    ChunkGpu {
-                        vbuf,
-                        ibuf,
-                        index_count: lidx.len() as u32,
-                        local_center,
-                        bounding_radius: macro_radius,
-                    },
-                );
-            }
-
-            // Step B: Remesh already-loaded dirty fine chunks
-            let dirty_coords: Vec<IVec3> = vol
-                .chunks
-                .iter()
-                .filter_map(|(&coord, ch)| if ch.dirty { Some(coord) } else { None })
-                .collect();
-            for coord in dirty_coords {
-                let (verts, idx) = mesh_chunk(vol, coord);
-                if let Some(ch) = vol.chunks.get_mut(&coord) {
-                    ch.dirty = false;
-                }
-                if idx.is_empty() {
-                    self.chunks.remove(&(body_id, coord));
-                    self.empty_fine_chunks.insert((body_id, coord));
-                    continue;
-                }
-                self.empty_fine_chunks.remove(&(body_id, coord));
-                let vbuf = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Chunk VBuf"),
-                        contents: bytemuck::cast_slice(&verts),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-                let ibuf = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Chunk IBuf"),
-                        contents: bytemuck::cast_slice(&idx),
-                        usage: wgpu::BufferUsages::INDEX,
-                    });
-                let local_center =
-                    (coord.as_vec3() * (CHUNK_SIZE as f32) + Vec3::splat(CHUNK_SIZE as f32 * 0.5))
-                        * vol.voxel_size;
-                let bounding_radius = fine_world_span * 0.87 + vol.voxel_size;
-                self.chunks.insert(
-                    (body_id, coord),
-                    ChunkGpu {
-                        vbuf,
-                        ibuf,
-                        index_count: idx.len() as u32,
-                        local_center,
-                        bounding_radius,
-                    },
-                );
-            }
-
-            // Step C: Fine-chunk streaming & distance eviction around camera
-            let cam_rel_len = (body_pos - camera.pos).length() as f32;
-            let cam_local = (body_rot.inverse() * (camera.pos - body_pos)).as_vec3();
-
-            // Evict distant fine chunks (persistent `vol.edits` remain intact!)
-            let far_exit = cam_rel_len > body_r + FINE_EXIT_DIST + 45.0;
-            let to_evict_gpu: Vec<IVec3> = self
-                .chunks
-                .iter()
-                .filter_map(|(&(bid, cc), ch)| {
-                    if bid != body_id {
-                        return None;
-                    }
-                    if far_exit || ch.local_center.distance(cam_local) > FINE_EXIT_DIST {
-                        Some(cc)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for cc in to_evict_gpu {
-                self.chunks.remove(&(body_id, cc));
-                vol.evict_chunk(cc);
-                let mc = cc.div_euclid(IVec3::splat(MACRO_CHUNK_SPAN));
-                self.fine_ready_macros.remove(&(body_id, mc));
-            }
-            let to_evict_empty: Vec<IVec3> = self
-                .empty_fine_chunks
-                .iter()
-                .filter_map(|&(bid, cc)| {
-                    if bid != body_id {
-                        return None;
-                    }
-                    let c_center = (cc.as_vec3() * (CHUNK_SIZE as f32) + Vec3::splat(CHUNK_SIZE as f32 * 0.5))
-                        * vol.voxel_size;
-                    if far_exit || c_center.distance(cam_local) > FINE_EXIT_DIST {
-                        Some(cc)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for cc in to_evict_empty {
-                self.empty_fine_chunks.remove(&(body_id, cc));
-                let mc = cc.div_euclid(IVec3::splat(MACRO_CHUNK_SPAN));
-                self.fine_ready_macros.remove(&(body_id, mc));
-            }
-            if far_exit {
-                self.fine_ready_macros.retain(|&(bid, _)| bid != body_id);
+        for body in &system.bodies {
+            if !body.alive {
                 continue;
             }
+            let Some(pl) = &body.planet else {
+                continue;
+            };
+            let cam_local = (body.rot.inverse() * (camera.pos - body.pos)).as_vec3();
+            let leaves = select_visible_leaves(pl, cam_local, pl.max_quadtree_depth);
 
-            if cam_rel_len < body_r + 140.0 {
-                let mut near_macros: Vec<(f32, IVec3)> = self
-                    .macro_chunks
-                    .iter()
-                    .filter_map(|(&(bid, mc), mch)| {
-                        if bid != body_id {
-                            return None;
-                        }
-                        let d = mch.local_center.distance(cam_local);
-                        if d <= FINE_ENTER_DIST {
-                            Some((d, mc))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                near_macros.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-                for (_, mc) in near_macros {
-                    if self.fine_ready_macros.contains(&(body_id, mc)) {
-                        continue;
+            for &key in &leaves {
+                let map_key = (body.id, key);
+                alive_keys.insert(map_key);
+                let needs_build = match self.planet_patches.get(&map_key) {
+                    Some(pg) => pg.revision != pl.terrain_revision,
+                    None => true,
+                };
+                if needs_build && (budget_left > 0 || key.level == 0) {
+                    if budget_left > 0 {
+                        budget_left -= 1;
                     }
-                    let mut all_ready = true;
-                    'macro_children: for dz in 0..MACRO_CHUNK_SPAN {
-                        for dy in 0..MACRO_CHUNK_SPAN {
-                            for dx in 0..MACRO_CHUNK_SPAN {
-                                let cc = mc * MACRO_CHUNK_SPAN + IVec3::new(dx, dy, dz);
-                                if self.chunks.contains_key(&(body_id, cc))
-                                    || self.empty_fine_chunks.contains(&(body_id, cc))
-                                {
-                                    continue;
-                                }
-                                if budget_left == 0 {
-                                    all_ready = false;
-                                    break 'macro_children;
-                                }
-                                budget_left -= 1;
-                                if vol.ensure_chunk(cc) {
-                                    let (verts, idx) = mesh_chunk(vol, cc);
-                                    if let Some(ch) = vol.chunks.get_mut(&cc) {
-                                        ch.dirty = false;
-                                    }
-                                    if idx.is_empty() {
-                                        self.empty_fine_chunks.insert((body_id, cc));
-                                    } else {
-                                        let vbuf = self.device.create_buffer_init(
-                                            &wgpu::util::BufferInitDescriptor {
-                                                label: Some("Chunk VBuf"),
-                                                contents: bytemuck::cast_slice(&verts),
-                                                usage: wgpu::BufferUsages::VERTEX,
-                                            },
-                                        );
-                                        let ibuf = self.device.create_buffer_init(
-                                            &wgpu::util::BufferInitDescriptor {
-                                                label: Some("Chunk IBuf"),
-                                                contents: bytemuck::cast_slice(&idx),
-                                                usage: wgpu::BufferUsages::INDEX,
-                                            },
-                                        );
-                                        let local_center = (cc.as_vec3() * (CHUNK_SIZE as f32)
-                                            + Vec3::splat(CHUNK_SIZE as f32 * 0.5))
-                                            * vol.voxel_size;
-                                        let bounding_radius = fine_world_span * 0.87 + vol.voxel_size;
-                                        self.chunks.insert(
-                                            (body_id, cc),
-                                            ChunkGpu {
-                                                vbuf,
-                                                ibuf,
-                                                index_count: idx.len() as u32,
-                                                local_center,
-                                                bounding_radius,
-                                            },
-                                        );
-                                    }
-                                } else {
-                                    self.empty_fine_chunks.insert((body_id, cc));
-                                }
-                            }
-                        }
-                    }
-                    if all_ready {
-                        self.fine_ready_macros.insert((body_id, mc));
+                    let (verts, idx) = build_patch_mesh(pl, key);
+                    if !idx.is_empty() {
+                        let (u0, u1, v0, v1) = key.uv_bounds();
+                        let dir_c = cube_face_uv_to_dir(key.face as usize, 0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                        let local_center = pl.local_point_on_surface(dir_c);
+                        let span = pl.base_radius_m * (u1 - u0);
+                        let bounding_radius = span * 1.15 + pl.base_radius_m * 0.14;
+                        let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("PlanetPatch VBuf"),
+                            contents: bytemuck::cast_slice(&verts),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                        let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("PlanetPatch IBuf"),
+                            contents: bytemuck::cast_slice(&idx),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                        self.planet_patches.insert(
+                            map_key,
+                            PatchGpu {
+                                vbuf,
+                                ibuf,
+                                index_count: idx.len() as u32,
+                                local_center,
+                                bounding_radius,
+                                revision: pl.terrain_revision,
+                            },
+                        );
                     }
                 }
             }
+            self.active_leaves.insert(body.id, leaves);
         }
+
+        // Prune dead bodies / unused deep quadtree nodes
+        self.planet_patches.retain(|k, _| alive_keys.contains(k));
     }
 
     fn encode_scene_and_ui(
@@ -1264,14 +1043,13 @@ impl GpuRenderer {
         target_view: &wgpu::TextureView,
         system: &mut SolarSystem,
         camera: &CameraController,
-        hovered_hit: Option<&RaycastResult>,
-        selected_entity: Option<&PickedEntity>,
-        dig_mode: bool,
-        fine_budget: usize,
+        hovered_hit: Option<&SurfaceHit>,
+        reticle_radius_m: f32,
+        patch_budget: usize,
         egui_ctx: Option<&egui::Context>,
         egui_shapes: Option<(Vec<egui::epaint::ClippedPrimitive>, egui::TexturesDelta)>,
     ) -> Result<(), String> {
-        self.sync_streaming_chunks(system, camera, fine_budget);
+        self.sync_planet_patches(system, camera, patch_budget);
 
         let w = self.config.width.max(1) as f32;
         let h = self.config.height.max(1) as f32;
@@ -1280,7 +1058,7 @@ impl GpuRenderer {
         let cam_fwd = (-(camera.orient * glam::DVec3::Z)).as_vec3();
         let cam_up = (camera.orient * glam::DVec3::Y).as_vec3();
         let view = Mat4::look_to_rh(Vec3::ZERO, cam_fwd, cam_up);
-        let proj = Mat4::perspective_rh(camera.fov_rad, aspect, 0.25, 12000.0);
+        let proj = Mat4::perspective_rh(camera.fov_rad, aspect, 0.25, 16000.0);
         let view_proj = proj * view;
         let inv_view_proj = view_proj.inverse();
 
@@ -1295,8 +1073,7 @@ impl GpuRenderer {
         self.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
 
-        // Build model uniform array padded cleanly to model_stride
-        let mut model_bytes: Vec<u8> = Vec::with_capacity(self.model_stride * 64);
+        let mut model_bytes: Vec<u8> = Vec::with_capacity(self.model_stride * 32);
         let push_model = |bytes: &mut Vec<u8>, m: &ModelUniform, stride: usize| -> u32 {
             let off = bytes.len() as u32;
             bytes.resize(bytes.len() + stride, 0);
@@ -1305,15 +1082,18 @@ impl GpuRenderer {
             off
         };
 
-        let mut sun_draw: Option<(u32, f32)> = None;
-        let mut body_voxel_draws: Vec<(usize, u32, Vec3, glam::Quat)> = Vec::new();
+        let mut sun_draw: Option<u32> = None;
+        let mut body_planet_draws: Vec<(usize, u32, Vec3, glam::Quat)> = Vec::new();
         let mut water_draws: Vec<u32> = Vec::new();
         let mut atmo_draws: Vec<u32> = Vec::new();
-        let mut prop_draws: Vec<u32> = Vec::new();
 
         for body in &system.bodies {
+            if !body.alive {
+                continue;
+            }
             let rel = (body.pos - camera.pos).as_vec3();
             let sun_dir = (sun_world - body.pos).normalize_or_zero().as_vec3();
+
             if body.kind == BodyKind::Star {
                 let m = ModelUniform {
                     model_rel: (Mat4::from_translation(rel)
@@ -1322,8 +1102,7 @@ impl GpuRenderer {
                     sun_to_body: [0.0, 1.0, 0.0, 0.0],
                     atmo_tint: body.atmosphere_color,
                 };
-                let off = push_model(&mut model_bytes, &m, self.model_stride);
-                sun_draw = Some((off, body.base_radius_m));
+                sun_draw = Some(push_model(&mut model_bytes, &m, self.model_stride));
 
                 let corona_m = ModelUniform {
                     model_rel: (Mat4::from_translation(rel)
@@ -1343,24 +1122,25 @@ impl GpuRenderer {
                 sun_to_body: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
                 atmo_tint: body.atmosphere_color,
             };
-            body_voxel_draws.push((
+            body_planet_draws.push((
                 body.id,
                 push_model(&mut model_bytes, &m, self.model_stride),
                 rel,
                 body_q,
             ));
 
-            if let Some(vol) = &body.voxel_volume {
-                if let Some(wr) = vol.water_radius_m {
-                    let w_col = if vol.archetype == crate::voxel::volume::PlanetArchetype::Glacial {
-                        [0.32, 0.64, 0.88, 0.72]
+            if let Some(pl) = &body.planet {
+                if let (Some(wl), true) = (pl.water_level_m, pl.ocean_mass_frac > 0.03) {
+                    let eff_wl = wl - (1.0 - pl.ocean_mass_frac) * (body.base_radius_m * 0.055);
+                    let w_col = if pl.archetype == crate::planet::PlanetArchetype::Glacial {
+                        [0.32, 0.64, 0.88, 0.72 * pl.ocean_mass_frac]
                     } else {
-                        [0.14, 0.52, 0.76, 0.82]
+                        [0.12, 0.50, 0.76, 0.82 * pl.ocean_mass_frac]
                     };
                     let wm = ModelUniform {
                         model_rel: (Mat4::from_translation(rel)
-                            * Mat4::from_quat(body.rot.as_quat())
-                            * Mat4::from_scale(Vec3::splat(wr)))
+                            * Mat4::from_quat(body_q)
+                            * Mat4::from_scale(Vec3::splat(eff_wl)))
                         .to_cols_array_2d(),
                         sun_to_body: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
                         atmo_tint: w_col,
@@ -1368,11 +1148,10 @@ impl GpuRenderer {
                     water_draws.push(push_model(&mut model_bytes, &wm, self.model_stride));
                 }
 
-                let atmo_r = (body.base_radius_m * 1.13).max(vol.peak_radius_m + 3.5);
+                let atmo_r = (body.base_radius_m * 1.13).max(pl.peak_radius_m + 3.8);
                 let am = ModelUniform {
-                    model_rel: (Mat4::from_translation(rel)
-                        * Mat4::from_scale(Vec3::splat(atmo_r)))
-                    .to_cols_array_2d(),
+                    model_rel: (Mat4::from_translation(rel) * Mat4::from_scale(Vec3::splat(atmo_r)))
+                        .to_cols_array_2d(),
                     sun_to_body: [sun_dir.x, sun_dir.y, sun_dir.z, 1.0],
                     atmo_tint: body.atmosphere_color,
                 };
@@ -1380,36 +1159,60 @@ impl GpuRenderer {
             }
         }
 
-        for p in system.props.iter().take(128) {
-            let rel = (p.pos - camera.pos).as_vec3();
-            let sun_dir = (sun_world - p.pos).normalize_or_zero().as_vec3();
-            let col = p.block.base_color();
-            let pm = ModelUniform {
-                model_rel: (Mat4::from_translation(rel)
-                    * Mat4::from_quat(p.rot.as_quat())
-                    * Mat4::from_scale(Vec3::splat(p.size)))
-                .to_cols_array_2d(),
-                sun_to_body: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
-                atmo_tint: [col[0], col[1], col[2], 0.35],
-            };
-            prop_draws.push(push_model(&mut model_bytes, &pm, self.model_stride));
-        }
+        // Model uniform for camera-relative debris batch (`identity` model_rel)
+        let debris_sun_dir = (sun_world - camera.pos).normalize_or_zero().as_vec3();
+        let debris_mod_off = push_model(
+            &mut model_bytes,
+            &ModelUniform {
+                model_rel: Mat4::IDENTITY.to_cols_array_2d(),
+                sun_to_body: [debris_sun_dir.x, debris_sun_dir.y, debris_sun_dir.z, 0.0],
+                atmo_tint: [1.0, 0.52, 0.20, 0.25],
+            },
+            self.model_stride,
+        );
 
         if !model_bytes.is_empty() {
             self.queue.write_buffer(&self.model_buf, 0, &model_bytes);
         }
 
-        // Build LineList for faint solar orbit paths + active Dig Mode cursor box
-        let mut line_verts: Vec<LineVertex> = Vec::with_capacity(1024);
+        // Batch SPH debris + asteroid impactor fragments
+        let (deb_verts, deb_idx) = build_debris_batch_mesh(&system.debris, camera.pos);
+        if deb_verts.len() > self.debris_vcap {
+            self.debris_vcap = (deb_verts.len() * 2).max(16_384);
+            self.debris_vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Debris VBuf"),
+                size: (self.debris_vcap * std::mem::size_of::<PlanetVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if deb_idx.len() > self.debris_icap {
+            self.debris_icap = (deb_idx.len() * 2).max(16_384);
+            self.debris_ibuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Debris IBuf"),
+                size: (self.debris_icap * std::mem::size_of::<u32>()) as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !deb_verts.is_empty() && !deb_idx.is_empty() {
+            self.queue
+                .write_buffer(&self.debris_vbuf, 0, bytemuck::cast_slice(&deb_verts));
+            self.queue
+                .write_buffer(&self.debris_ibuf, 0, bytemuck::cast_slice(&deb_idx));
+        }
+
+        // Build LineList for orbital trails + reference orbits + impact aim reticle
+        let mut line_verts: Vec<LineVertex> = Vec::with_capacity(2048);
         for body in &system.bodies {
-            if body.kind == BodyKind::Star {
+            if !body.alive || body.kind == BodyKind::Star {
                 continue;
             }
             let orb_col = [
                 body.atmosphere_color[0],
                 body.atmosphere_color[1],
                 body.atmosphere_color[2],
-                if body.kind == BodyKind::Moon { 0.22 } else { 0.28 },
+                if body.kind == BodyKind::Moon { 0.30 } else { 0.38 },
             ];
             let pts: Vec<Vec3> = body
                 .trail
@@ -1426,7 +1229,6 @@ impl GpuRenderer {
                     color: orb_col,
                 });
             }
-            // Also draw clean reference orbital circle around Helios for planets
             if body.kind == BodyKind::Planet {
                 let r = body.pos.length() as f32;
                 let segs = 64;
@@ -1449,27 +1251,15 @@ impl GpuRenderer {
             }
         }
 
-        if dig_mode {
-            if let Some(hit) = hovered_hit {
-                if let Some(b) = system.bodies.get(hit.body_id) {
-                    if let Some(vol) = &b.voxel_volume {
-                        let rel = (b.pos - camera.pos).as_vec3();
-                        let col = if hit.hit.block.is_breakable() {
-                            [1.0, 0.88, 0.25, 0.98]
-                        } else {
-                            [0.98, 0.24, 0.22, 0.98]
-                        };
-                        append_voxel_cursor(
-                            &mut line_verts,
-                            rel,
-                            b.rot.as_quat(),
-                            hit.hit.coord,
-                            vol.voxel_size,
-                            col,
-                        );
-                    }
-                }
-            }
+        if let (Some(hit), true) = (hovered_hit, reticle_radius_m > 0.1) {
+            let rel = (hit.world_pos - camera.pos).as_vec3();
+            append_impact_reticle(
+                &mut line_verts,
+                rel,
+                hit.world_normal.as_vec3(),
+                reticle_radius_m,
+                [1.0, 0.45, 0.18, 0.96],
+            );
         }
 
         let line_count = line_verts.len().min(self.lines_capacity);
@@ -1481,53 +1271,7 @@ impl GpuRenderer {
             );
         }
 
-        // Batch planet-local articulated colonists, structures, flora, wildlife & vehicles per body
-        let mut all_ev: Vec<VoxelVertex> = Vec::with_capacity(4096);
-        let mut all_ei: Vec<u32> = Vec::with_capacity(6144);
-        let mut body_entity_ranges: Vec<(usize, u32, u32, u32)> = Vec::new(); // (body_id, mod_off, first_idx, idx_count)
-        for &(body_id, mod_off, rel, _) in &body_voxel_draws {
-            let Some(b) = system.bodies.get(body_id) else {
-                continue;
-            };
-            if rel.length() > b.base_radius_m * 4.5 {
-                continue;
-            }
-            let cam_local = (b.rot.inverse() * (camera.pos - b.pos)).as_vec3();
-            let (ev, ei) = build_body_entities_mesh(system, body_id, selected_entity, cam_local);
-            if ei.is_empty() {
-                continue;
-            }
-            let v_base = all_ev.len() as u32;
-            let i_start = all_ei.len() as u32;
-            all_ev.extend_from_slice(&ev);
-            all_ei.extend(ei.into_iter().map(|ix| ix + v_base));
-            body_entity_ranges.push((body_id, mod_off, i_start, all_ei.len() as u32 - i_start));
-        }
-
-        if all_ev.len() > self.entity_vcap {
-            self.entity_vcap = (all_ev.len() * 2).max(16_384);
-            self.entity_vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Entities VBuf"),
-                size: (self.entity_vcap * std::mem::size_of::<VoxelVertex>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        if all_ei.len() > self.entity_icap {
-            self.entity_icap = (all_ei.len() * 2).max(24_576);
-            self.entity_ibuf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Entities IBuf"),
-                size: (self.entity_icap * std::mem::size_of::<u32>()) as u64,
-                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        if !all_ev.is_empty() && !all_ei.is_empty() {
-            self.queue.write_buffer(&self.entity_vbuf, 0, bytemuck::cast_slice(&all_ev));
-            self.queue.write_buffer(&self.entity_ibuf, 0, bytemuck::cast_slice(&all_ei));
-        }
-
-        // Update Particle VFX billboards in camera-relative world coordinates
+        // Update Particle VFX billboards
         self.particles.step(system, 0.016);
         let cam_right = (camera.orient * glam::DVec3::X).as_vec3();
         let (p_verts, p_idx) = self
@@ -1550,14 +1294,15 @@ impl GpuRenderer {
             );
         }
 
-        // Configure Directional Solar Shadow Map (dynamic close-up frustum near surface vs full planet in orbit)
-        let shadow_caster = body_voxel_draws
+        // Configure solar shadow map around nearest visible planet
+        let shadow_caster = body_planet_draws
             .iter()
             .filter(|(bid, _, rel, _)| {
                 system
                     .bodies
-                    .get(*bid)
-                    .map_or(false, |b| b.voxel_volume.is_some() && rel.length() < b.base_radius_m + 220.0)
+                    .iter()
+                    .find(|b| b.id == *bid && b.alive)
+                    .map_or(false, |b| b.planet.is_some() && rel.length() < b.base_radius_m + 380.0)
             })
             .min_by(|a, b| {
                 a.2.length_squared()
@@ -1566,7 +1311,7 @@ impl GpuRenderer {
             })
             .copied()
             .or_else(|| {
-                body_voxel_draws
+                body_planet_draws
                     .iter()
                     .find(|(bid, ..)| *bid == camera.focus_body)
                     .copied()
@@ -1575,21 +1320,13 @@ impl GpuRenderer {
         if let Some((sh_bid, _, sh_rel, _)) = shadow_caster {
             let body_r = system
                 .bodies
-                .get(sh_bid)
-                .map_or(90.0, |b| b.surface_outer_radius() as f32 + 4.0);
+                .iter()
+                .find(|b| b.id == sh_bid)
+                .map_or(95.0, |b| b.surface_outer_radius() as f32 + 6.0);
             let sun_dir = (sun_rel - sh_rel).normalize_or_zero();
             let up_ref = if sun_dir.y.abs() > 0.92 { Vec3::X } else { Vec3::Y };
-            let cam_alt = (sh_rel.length() - body_r).max(0.0);
-            let (focus_rel, sh_half) = if cam_alt < 65.0 && sh_rel.length() > 1e-3 {
-                let patch_dir = (-sh_rel).normalize();
-                (
-                    sh_rel + patch_dir * (body_r - 2.0),
-                    (cam_alt * 1.2 + 26.0).clamp(26.0, body_r + 16.0),
-                )
-            } else {
-                (sh_rel, body_r + 16.0)
-            };
-            let light_eye = focus_rel + sun_dir * (sh_half + 64.0);
+            let sh_half = body_r + 18.0;
+            let light_eye = sh_rel + sun_dir * (sh_half + 75.0);
             let l_view = Mat4::look_to_rh(light_eye, -sun_dir, up_ref);
             let l_proj = Mat4::orthographic_rh(
                 -sh_half,
@@ -1597,7 +1334,7 @@ impl GpuRenderer {
                 -sh_half,
                 sh_half,
                 4.0,
-                sh_half * 2.0 + 128.0,
+                sh_half * 2.0 + 150.0,
             );
             let su = ShadowUniform {
                 light_vp_rel: (l_proj * l_view).to_cols_array_2d(),
@@ -1615,7 +1352,6 @@ impl GpuRenderer {
         }
 
         let frustum = extract_frustum_planes(view_proj);
-
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1641,43 +1377,27 @@ impl GpuRenderer {
             spass.set_pipeline(&self.shadow_pipeline);
             spass.set_bind_group(0, &self.shadow_pass_bg, &[]);
             spass.set_bind_group(1, &self.model_bg, &[sh_mod_off]);
-            for (&(bid, mc), mch) in &self.macro_chunks {
-                if bid != sh_bid {
-                    continue;
-                }
-                if self.fine_ready_macros.contains(&(bid, mc)) {
-                    for dz in 0..MACRO_CHUNK_SPAN {
-                        for dy in 0..MACRO_CHUNK_SPAN {
-                            for dx in 0..MACRO_CHUNK_SPAN {
-                                let cc = mc * MACRO_CHUNK_SPAN + IVec3::new(dx, dy, dz);
-                                if let Some(ch) = self.chunks.get(&(bid, cc)) {
-                                    if ch.index_count > 0 {
-                                        spass.set_vertex_buffer(0, ch.vbuf.slice(..));
-                                        spass.set_index_buffer(ch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                                        spass.draw_indexed(0..ch.index_count, 0, 0..1);
-                                    }
-                                }
-                            }
+            if let Some(leaves) = self.active_leaves.get(&sh_bid) {
+                for key in leaves {
+                    if let Some(pg) = self.planet_patches.get(&(sh_bid, *key)) {
+                        if pg.index_count > 0 {
+                            spass.set_vertex_buffer(0, pg.vbuf.slice(..));
+                            spass.set_index_buffer(pg.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            spass.draw_indexed(0..pg.index_count, 0, 0..1);
                         }
                     }
-                } else if mch.index_count > 0 {
-                    spass.set_vertex_buffer(0, mch.vbuf.slice(..));
-                    spass.set_index_buffer(mch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    spass.draw_indexed(0..mch.index_count, 0, 0..1);
                 }
             }
-            for &(ebid, e_off, first_i, cnt_i) in &body_entity_ranges {
-                if ebid == sh_bid {
-                    spass.set_bind_group(1, &self.model_bg, &[e_off]);
-                    spass.set_vertex_buffer(0, self.entity_vbuf.slice(..));
-                    spass.set_index_buffer(self.entity_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    spass.draw_indexed(first_i..(first_i + cnt_i), 0, 0..1);
-                }
+            if !deb_idx.is_empty() {
+                spass.set_bind_group(1, &self.model_bg, &[debris_mod_off]);
+                spass.set_vertex_buffer(0, self.debris_vbuf.slice(..));
+                spass.set_index_buffer(self.debris_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                spass.draw_indexed(0..deb_idx.len() as u32, 0, 0..1);
             }
         }
 
-        let mut total_chunks_drawn = 0usize;
-        let mut total_chunks_culled = 0usize;
+        let mut total_patches_drawn = 0usize;
+        let mut total_patches_culled = 0usize;
         let mut total_tris = 0u64;
 
         {
@@ -1709,7 +1429,7 @@ impl GpuRenderer {
             rpass.draw(0..3, 0..1);
 
             // 2. Helios Sun sphere
-            if let Some((sun_off, _)) = sun_draw {
+            if let Some(sun_off) = sun_draw {
                 rpass.set_pipeline(&self.sun_pipeline);
                 rpass.set_bind_group(0, &self.frame_bg, &[]);
                 rpass.set_bind_group(1, &self.model_bg, &[sun_off]);
@@ -1718,71 +1438,41 @@ impl GpuRenderer {
                 rpass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
             }
 
-            // 3. Planet voxel chunks (2-level Macro-Chunk / Fine-Chunk streaming + frustum culling), props & entities
-            rpass.set_pipeline(&self.voxel_pipeline);
+            // 3. Smooth Cube-Sphere Planets + Molten/Rocky SPH Debris Chunks
+            rpass.set_pipeline(&self.planet_pipeline);
             rpass.set_bind_group(0, &self.frame_bg, &[]);
             rpass.set_bind_group(2, &self.shadow_sample_bg, &[]);
-            for (body_id, mod_off, rel, body_q) in body_voxel_draws {
+            for (body_id, mod_off, rel, body_q) in body_planet_draws {
                 rpass.set_bind_group(1, &self.model_bg, &[mod_off]);
-                for (&(bid, mc), mch) in &self.macro_chunks {
-                    if bid != body_id {
-                        continue;
-                    }
-                    if self.fine_ready_macros.contains(&(bid, mc)) {
-                        for dz in 0..MACRO_CHUNK_SPAN {
-                            for dy in 0..MACRO_CHUNK_SPAN {
-                                for dx in 0..MACRO_CHUNK_SPAN {
-                                    let cc = mc * MACRO_CHUNK_SPAN + IVec3::new(dx, dy, dz);
-                                    if let Some(ch) = self.chunks.get(&(bid, cc)) {
-                                        if ch.index_count == 0 {
-                                            continue;
-                                        }
-                                        let chunk_rel = rel + body_q * ch.local_center;
-                                        if !sphere_in_frustum(&frustum, chunk_rel, ch.bounding_radius) {
-                                            total_chunks_culled += 1;
-                                            continue;
-                                        }
-                                        rpass.set_vertex_buffer(0, ch.vbuf.slice(..));
-                                        rpass.set_index_buffer(ch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                                        rpass.draw_indexed(0..ch.index_count, 0, 0..1);
-                                        total_chunks_drawn += 1;
-                                        total_tris += (ch.index_count as u64) / 3;
-                                    }
-                                }
+                if let Some(leaves) = self.active_leaves.get(&body_id) {
+                    for key in leaves {
+                        if let Some(pg) = self.planet_patches.get(&(body_id, *key)) {
+                            if pg.index_count == 0 {
+                                continue;
                             }
+                            let p_rel = rel + body_q * pg.local_center;
+                            if !sphere_in_frustum(&frustum, p_rel, pg.bounding_radius) {
+                                total_patches_culled += 1;
+                                continue;
+                            }
+                            rpass.set_vertex_buffer(0, pg.vbuf.slice(..));
+                            rpass.set_index_buffer(pg.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            rpass.draw_indexed(0..pg.index_count, 0, 0..1);
+                            total_patches_drawn += 1;
+                            total_tris += (pg.index_count as u64) / 3;
                         }
-                    } else if mch.index_count > 0 {
-                        let m_rel = rel + body_q * mch.local_center;
-                        if !sphere_in_frustum(&frustum, m_rel, mch.bounding_radius) {
-                            total_chunks_culled += 1;
-                            continue;
-                        }
-                        rpass.set_vertex_buffer(0, mch.vbuf.slice(..));
-                        rpass.set_index_buffer(mch.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        rpass.draw_indexed(0..mch.index_count, 0, 0..1);
-                        total_chunks_drawn += 1;
-                        total_tris += (mch.index_count as u64) / 3;
                     }
                 }
             }
-            for mod_off in prop_draws {
-                rpass.set_bind_group(1, &self.model_bg, &[mod_off]);
-                rpass.set_vertex_buffer(0, self.cube_vbuf.slice(..));
-                rpass.set_index_buffer(self.cube_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                rpass.draw_indexed(0..self.cube_index_count, 0, 0..1);
-                total_tris += 12;
-            }
-            if !body_entity_ranges.is_empty() {
-                rpass.set_vertex_buffer(0, self.entity_vbuf.slice(..));
-                rpass.set_index_buffer(self.entity_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                for (_, mod_off, first_i, cnt_i) in body_entity_ranges {
-                    rpass.set_bind_group(1, &self.model_bg, &[mod_off]);
-                    rpass.draw_indexed(first_i..(first_i + cnt_i), 0, 0..1);
-                    total_tris += (cnt_i as u64) / 3;
-                }
+            if !deb_idx.is_empty() {
+                rpass.set_bind_group(1, &self.model_bg, &[debris_mod_off]);
+                rpass.set_vertex_buffer(0, self.debris_vbuf.slice(..));
+                rpass.set_index_buffer(self.debris_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                rpass.draw_indexed(0..deb_idx.len() as u32, 0, 0..1);
+                total_tris += (deb_idx.len() as u64) / 3;
             }
 
-            // 4. Translucent ocean shells
+            // 4. Dynamic Ocean Shells
             rpass.set_pipeline(&self.water_pipeline);
             rpass.set_bind_group(0, &self.frame_bg, &[]);
             rpass.set_vertex_buffer(0, self.sphere_vbuf.slice(..));
@@ -1792,7 +1482,7 @@ impl GpuRenderer {
                 rpass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
             }
 
-            // 5. Volumetric Atmosphere halos & solar corona
+            // 5. Atmosphere halos & solar corona
             rpass.set_pipeline(&self.atmo_pipeline);
             rpass.set_bind_group(0, &self.frame_bg, &[]);
             for a_off in atmo_draws {
@@ -1800,7 +1490,7 @@ impl GpuRenderer {
                 rpass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
             }
 
-            // 6. Orbital paths & voxel cursor wireframe
+            // 6. Orbital paths & impact reticle
             if line_count >= 2 {
                 rpass.set_pipeline(&self.lines_pipeline);
                 rpass.set_bind_group(0, &self.frame_bg, &[]);
@@ -1808,7 +1498,7 @@ impl GpuRenderer {
                 rpass.draw(0..line_count as u32, 0..1);
             }
 
-            // 7. Particle VFX billboards
+            // 7. Explosion flash billboards
             if particle_idx_count > 0 {
                 rpass.set_pipeline(&self.particle_pipeline);
                 rpass.set_bind_group(0, &self.frame_bg, &[]);
@@ -1818,14 +1508,14 @@ impl GpuRenderer {
             }
         }
 
-        self.last_rendered_chunks = total_chunks_drawn;
-        self.last_culled_chunks = total_chunks_culled;
+        self.last_rendered_patches = total_patches_drawn;
+        self.last_culled_patches = total_patches_culled;
         self.last_rendered_triangles = total_tris;
 
-        // 7. Overlay egui pass
         if let (Some(ctx), Some((prims, tex_delta))) = (egui_ctx, egui_shapes) {
             for (id, delta) in &tex_delta.set {
-                self.egui_renderer.update_texture(&self.device, &self.queue, *id, delta);
+                self.egui_renderer
+                    .update_texture(&self.device, &self.queue, *id, delta);
             }
             let screen_desc = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
@@ -1872,10 +1562,9 @@ impl GpuRenderer {
         &mut self,
         system: &mut SolarSystem,
         camera: &CameraController,
-        hovered_hit: Option<&RaycastResult>,
-        selected_entity: Option<&PickedEntity>,
-        dig_mode: bool,
-        fine_budget: usize,
+        hovered_hit: Option<&SurfaceHit>,
+        reticle_radius_m: f32,
+        patch_budget: usize,
         egui_ctx: &egui::Context,
         egui_shapes: (Vec<egui::epaint::ClippedPrimitive>, egui::TexturesDelta),
     ) -> Result<(), wgpu::SurfaceError> {
@@ -1889,9 +1578,8 @@ impl GpuRenderer {
             system,
             camera,
             hovered_hit,
-            selected_entity,
-            dig_mode,
-            fine_budget,
+            reticle_radius_m,
+            patch_budget,
             Some(egui_ctx),
             Some(egui_shapes),
         );
@@ -1905,9 +1593,8 @@ impl GpuRenderer {
         path: &std::path::Path,
         system: &mut SolarSystem,
         camera: &CameraController,
-        hovered_hit: Option<&RaycastResult>,
-        selected_entity: Option<&PickedEntity>,
-        dig_mode: bool,
+        hovered_hit: Option<&SurfaceHit>,
+        reticle_radius_m: f32,
         egui_ctx: &egui::Context,
         egui_shapes: (Vec<egui::epaint::ClippedPrimitive>, egui::TexturesDelta),
     ) -> Result<(), String> {
@@ -1933,8 +1620,7 @@ impl GpuRenderer {
             system,
             camera,
             hovered_hit,
-            selected_entity,
-            dig_mode,
+            reticle_radius_m,
             usize::MAX,
             Some(egui_ctx),
             Some(egui_shapes),

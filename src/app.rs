@@ -11,11 +11,11 @@ use winit::window::{Window, WindowId};
 use crate::camera::touch::TouchTracker;
 use crate::camera::{CameraController, CameraInput, CameraMode};
 use crate::render::GpuRenderer;
-use crate::sim::solar_system::{PickedEntity, PlayerAction, RaycastResult, SolarSystem};
+use crate::sim::solar_system::{BombKind, SolarSystem, SurfaceHit};
 #[cfg(target_arch = "wasm32")]
 use crate::sim::world_config::DetailLevel;
 use crate::sim::world_config::WorldGenConfig;
-use crate::ui::{apply_simfish_theme, draw_ui, TouchDigAction, UiCommand, UiState};
+use crate::ui::{apply_simfish_theme, draw_ui, SandboxTool, UiCommand, UiState};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -56,7 +56,7 @@ pub struct SimAppState {
     pub pending_egui_events: Vec<egui::Event>,
     #[cfg(target_arch = "wasm32")]
     dom_touches: Rc<RefCell<Vec<DomTouch>>>,
-    pub hovered_hit: Option<RaycastResult>,
+    pub hovered_hit: Option<SurfaceHit>,
     pub last_frame: Instant,
 }
 
@@ -197,6 +197,9 @@ impl SimAppState {
         camera.focus_on_body(2, &system);
         let mut ui_state = UiState::new(cfg);
         ui_state.touch_mode = is_mobile_touch;
+        if is_mobile_touch {
+            ui_state.show_inspector = false;
+        }
 
         Self {
             window,
@@ -223,6 +226,38 @@ impl SimAppState {
         }
     }
 
+    fn fire_active_tool(&mut self, fb_pos: [f32; 2]) {
+        let sz = self.renderer.size;
+        let vp = [sz[0] as f32, sz[1] as f32];
+        let (orig, dir) = self.camera.screen_ray(fb_pos, vp);
+
+        match self.ui_state.active_tool {
+            SandboxTool::Inspect => {
+                if let Some(hit) = self.system.raycast_planets(orig, dir, 3500.0) {
+                    self.camera.focus_on_body(hit.body_id, &self.system);
+                }
+            }
+            SandboxTool::Nuke => {
+                if let Some(hit) = self.system.raycast_planets(orig, dir, 3500.0) {
+                    self.system
+                        .detonate_bomb(hit.body_id, hit.local_dir, BombKind::Thermonuclear);
+                }
+            }
+            SandboxTool::GiantBomb => {
+                if let Some(hit) = self.system.raycast_planets(orig, dir, 3500.0) {
+                    self.system
+                        .detonate_bomb(hit.body_id, hit.local_dir, BombKind::GiantPlanetCracker);
+                }
+            }
+            SandboxTool::Asteroid => {
+                self.system.launch_asteroid(orig, dir, 130.0, 7.5);
+            }
+            SandboxTool::RoguePlanet => {
+                self.system.launch_rogue_planet(orig, dir, 95.0, 38.0);
+            }
+        }
+    }
+
     fn process_touch(
         &mut self,
         id: u64,
@@ -236,11 +271,7 @@ impl SimAppState {
 
         let pt_pos = egui::pos2(logical_pos[0], logical_pos[1]);
         let over_ui = match phase {
-            TouchPhase::Started => {
-                // Only fresh geometric layer hit-testing determines UI ownership — never
-                // stale egui_resp.consumed / is_pointer_over_area() from a previous tap.
-                self.egui_ctx.layer_id_at(pt_pos).is_some()
-            }
+            TouchPhase::Started => self.egui_ctx.layer_id_at(pt_pos).is_some(),
             TouchPhase::Moved | TouchPhase::Ended | TouchPhase::Cancelled => {
                 self.touch_tracker.is_ui_touch(id)
             }
@@ -280,111 +311,57 @@ impl SimAppState {
         }
 
         if let Some(tap_logical) = self.touch_tracker.on_touch(id, phase, logical_pos, false) {
-            let sz = self.renderer.size;
-            let vp = [sz[0] as f32, sz[1] as f32];
             let fb_tap = [tap_logical[0] * ppp, tap_logical[1] * ppp];
-            let (orig, dir) = self.camera.screen_ray(fb_tap, vp);
-            if self.ui_state.dig_mode {
-                if let Some(hit) = self.system.raycast_planets(orig, dir, 420.0) {
-                    match self.ui_state.touch_dig_action {
-                        TouchDigAction::Break => {
-                            if let Ok((blk, _)) = self.system.dig_voxel(
-                                hit.body_id,
-                                hit.hit.coord,
-                                hit.hit.normal,
-                            ) {
-                                let c = blk.base_color();
-                                self.renderer.particles.spawn_burst(
-                                    hit.world_hit_pos,
-                                    hit.world_normal.as_vec3(),
-                                    [c[0], c[1], c[2], 0.92],
-                                    8,
-                                    0.18,
-                                    0.75,
-                                    2.4,
-                                );
-                            }
-                        }
-                        TouchDigAction::Place => {
-                            let place_c = hit.hit.coord + hit.hit.normal;
-                            let blk = self.system.selected_place_block;
-                            let _ = self.system.place_voxel(hit.body_id, place_c, blk);
-                        }
-                    }
-                }
-            } else {
-                self.ui_state.selected_entity = self.system.pick_entity(orig, dir, 420.0);
-                if self.ui_state.selected_entity.is_none() {
-                    self.camera.follow_colonist_id = None;
-                }
-            }
+            self.fire_active_tool(fb_tap);
         }
     }
 
     fn apply_ui_command(&mut self, cmd: UiCommand) {
         match cmd {
             UiCommand::SetSpeed(s) => self.ui_state.sim_speed = s,
-            UiCommand::FocusBody(id) => {
-                self.system.release_possession();
-                self.ui_state.show_chat_input = false;
-                self.camera.focus_on_body(id, &self.system);
-            }
-            UiCommand::ToggleCameraMode => {
-                self.system.release_possession();
-                self.ui_state.show_chat_input = false;
-                self.camera.toggle_mode(&self.system);
-            }
-            UiCommand::ToggleDigMode => self.ui_state.dig_mode = !self.ui_state.dig_mode,
+            UiCommand::FocusBody(id) => self.camera.focus_on_body(id, &self.system),
+            UiCommand::ToggleCameraMode => self.camera.toggle_mode(&self.system),
             UiCommand::ToggleFreeRoamGravity => {
-                self.camera.gravity_enabled = !self.camera.gravity_enabled
+                self.camera.gravity_enabled = !self.camera.gravity_enabled;
             }
             UiCommand::MatchNearestVelocity => self.camera.match_nearest_velocity(&self.system),
-            UiCommand::SelectPlaceBlock(b) => self.system.selected_place_block = b,
-            UiCommand::SelectEntity(sel) => {
-                self.ui_state.selected_entity = sel.clone();
-                if sel.is_none() {
-                    self.camera.follow_colonist_id = None;
-                }
-            }
-            UiCommand::ToggleFollowColonist(cid) => {
-                self.camera.toggle_follow_colonist(cid, &self.system);
-            }
-            UiCommand::PossessColonist(cid) => {
-                if self.system.possess_colonist(cid) {
-                    self.ui_state.selected_entity = Some(PickedEntity::Colonist(cid));
-                    self.ui_state.dig_mode = false;
-                    self.ui_state.show_chat_input = false;
-                    self.camera.focus_possessed_colonist(cid, &self.system);
-                }
-            }
-            UiCommand::ReleasePossession => {
-                self.system.release_possession();
-                self.ui_state.show_chat_input = false;
-                self.camera.follow_colonist_id = None;
-            }
-            UiCommand::PossessedAction(act) => {
-                let is_attack = matches!(act, PlayerAction::Attack);
-                let _ = self.system.perform_possessed_action(act);
-                if let Some(pid) = self.system.possessed_colonist_id {
-                    if let Some(c) = self.system.colonists.iter().find(|c| c.id == pid && c.alive) {
-                        if let Some(b) = self.system.bodies.get(c.body_id) {
-                            let wp = b.local_to_world_pos(c.local_pos + c.local_up() * 0.55);
-                            let w_up = (b.rot * c.local_up().as_dvec3()).as_vec3();
-                            let col = if is_attack {
-                                [1.0, 0.35, 0.25, 0.9]
-                            } else {
-                                [0.35, 0.92, 0.72, 0.85]
-                            };
-                            self.renderer.particles.spawn_burst(wp, w_up, col, 6, 0.14, 0.65, 2.2);
-                        }
+            UiCommand::SetTool(t) => self.ui_state.active_tool = t,
+            UiCommand::SetBombYield(y) => self.system.bomb_yield_scale = y,
+            UiCommand::SetProjectileSpeed(s) => self.system.projectile_speed_scale = s,
+            UiCommand::SpawnCollisionScenario => {
+                if let Some(_theia_id) = self.system.spawn_collision_scenario() {
+                    if self.ui_state.sim_speed < 0.2 {
+                        self.ui_state.sim_speed = 1.0;
+                    }
+                    // Frame Terra Minor & incoming Theia cleanly
+                    if self.camera.mode == CameraMode::PlanetOrbit {
+                        self.camera.focus_on_body(2, &self.system);
+                        self.camera.orbit_distance = (self.camera.orbit_distance * 1.45).clamp(180.0, 380.0);
+                        self.camera.sync_orbit_pose(&self.system);
                     }
                 }
             }
-            UiCommand::RegenerateWorld(cfg) => {
+            UiCommand::DetonateFocused(bomb) => {
+                let target_id = self.camera.focus_body;
+                let dir = (self.camera.pos
+                    - self
+                        .system
+                        .bodies
+                        .iter()
+                        .find(|b| b.id == target_id)
+                        .map_or(glam::DVec3::ZERO, |b| b.pos))
+                .normalize_or_zero();
+                let local_dir = self
+                    .system
+                    .bodies
+                    .iter()
+                    .find(|b| b.id == target_id)
+                    .map_or(glam::Vec3::X, |b| b.world_to_local_dir(dir));
+                self.system.detonate_bomb(target_id, local_dir, bomb);
+            }
+            UiCommand::ResetSolarSystem(cfg) => {
                 self.system = SolarSystem::new(cfg);
-                self.renderer.clear_chunks();
-                self.ui_state.selected_entity = None;
-                self.ui_state.show_chat_input = false;
+                self.renderer.clear_planet_meshes();
                 self.camera.focus_on_body(2, &self.system);
             }
         }
@@ -398,7 +375,6 @@ impl SimAppState {
             .clamp(0.001, 0.05);
         self.last_frame = now;
 
-        // Ensure egui pixels_per_point matches CSS logical pixels 1:1 on wasm32
         #[cfg(target_arch = "wasm32")]
         let web_ppp = canvas_css_width()
             .map(|css_w| (self.renderer.size[0] as f32 / css_w).clamp(0.5, 6.0))
@@ -426,11 +402,11 @@ impl SimAppState {
             }
         }
 
-        // 1. Advance N-body orbital solar system
+        // 1. Advance N-body orbital solar system & SPH debris
         let sim_dt = dt_real * (self.ui_state.sim_speed as f64);
         self.system.step(sim_dt);
 
-        // 2. Build CameraInput from held keys + drag delta
+        // 2. Build CameraInput
         let mut cam_in = CameraInput::default();
         if !self.egui_ctx.wants_keyboard_input() {
             if self.keys.contains(&KeyCode::KeyW) || self.keys.contains(&KeyCode::ArrowUp) {
@@ -460,11 +436,10 @@ impl SimAppState {
             if self.keys.contains(&KeyCode::KeyE) {
                 cam_in.roll -= 1.0;
             }
-            cam_in.boost = self.keys.contains(&KeyCode::ShiftLeft)
-                || self.keys.contains(&KeyCode::ShiftRight);
+            cam_in.boost =
+                self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         }
 
-        // Combine keyboard/mouse input with multi-touch gestures & virtual on-screen controls
         let touch_delta = self.touch_tracker.take_frame_delta();
         let touch_count = self.touch_tracker.active_world_touch_count();
         let touch_now = Instant::now();
@@ -472,7 +447,7 @@ impl SimAppState {
             .last_touch_time
             .map_or(false, |t| touch_now.saturating_duration_since(t).as_secs_f32() < 0.45);
 
-        let drag_active = (self.right_dragging || (self.left_dragging && !self.ui_state.dig_mode))
+        let drag_active = (self.right_dragging || self.left_dragging)
             && touch_count == 0
             && !recent_touch;
         if drag_active && !self.egui_ctx.wants_pointer_input() {
@@ -493,38 +468,23 @@ impl SimAppState {
             self.scroll_accum + touch_delta.pinch_zoom + self.ui_state.virtual_input.zoom_delta;
         self.scroll_accum = 0.0;
 
-        if self.system.possessed_colonist_id.is_some() {
-            let cam_fwd = (-(self.camera.orient * glam::DVec3::Z)).as_vec3();
-            let cam_right = (self.camera.orient * glam::DVec3::X).as_vec3();
-            self.system.move_possessed_colonist(
-                cam_fwd,
-                cam_right,
-                cam_in.forward as f32,
-                cam_in.right as f32,
-                cam_in.boost,
-                dt_real as f32,
-            );
-            cam_in.forward = 0.0;
-            cam_in.right = 0.0;
-        }
-
         self.camera.update(dt_real, &cam_in, &self.system);
 
-        // 3. Hover DDA raycast in Dig Mode
+        // 3. Hover raycast when aiming a bomb/asteroid/rogue tool
         let sz = self.renderer.size;
         let vp = [sz[0] as f32, sz[1] as f32];
         let over_ui = self.egui_ctx.is_pointer_over_area();
-        if self.ui_state.dig_mode && !over_ui && !recent_touch {
+        if self.ui_state.active_tool.is_weapon() && !over_ui && !recent_touch {
             let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
-            self.hovered_hit = self.system.raycast_planets(orig, dir, 420.0);
+            self.hovered_hit = self.system.raycast_planets(orig, dir, 3500.0);
         } else {
             self.hovered_hit = None;
         }
 
-        // 4. Build egui frame & dispatch UI commands
-        self.ui_state.last_chunks_drawn = self.renderer.last_rendered_chunks;
-        self.ui_state.last_chunks_culled = self.renderer.last_culled_chunks;
-        self.ui_state.last_tris_drawn = self.renderer.last_rendered_triangles;
+        // 4. Build egui UI & render world
+        self.ui_state.last_rendered_patches = self.renderer.last_rendered_patches;
+        self.ui_state.last_culled_patches = self.renderer.last_culled_patches;
+        self.ui_state.last_rendered_tris = self.renderer.last_rendered_triangles;
 
         let mut raw_input = self.egui_winit.take_egui_input(&self.window);
         if !self.pending_egui_events.is_empty() {
@@ -555,17 +515,20 @@ impl SimAppState {
             .tessellate(full_output.shapes, full_output.pixels_per_point);
 
         #[cfg(target_arch = "wasm32")]
-        let fine_budget = if self.ui_state.touch_mode { 2 } else { 6 };
+        let patch_budget = if self.ui_state.touch_mode { 6 } else { 12 };
         #[cfg(not(target_arch = "wasm32"))]
-        let fine_budget = 14;
+        let patch_budget = 24;
+
+        let reticle_r = self
+            .ui_state
+            .reticle_radius_m(&self.system, self.hovered_hit.as_ref());
 
         match self.renderer.render_surface(
             &mut self.system,
             &self.camera,
             self.hovered_hit.as_ref(),
-            self.ui_state.selected_entity.as_ref(),
-            self.ui_state.dig_mode,
-            fine_budget,
+            reticle_r,
+            patch_budget,
             &self.egui_ctx,
             (clipped, full_output.textures_delta),
         ) {
@@ -645,13 +608,6 @@ impl SimAppState {
                 match button {
                     MouseButton::Right => {
                         self.right_dragging = pressed;
-                        if pressed && self.ui_state.dig_mode && !egui_resp.consumed {
-                            if let Some(hit) = self.hovered_hit.clone() {
-                                let place_c = hit.hit.coord + hit.hit.normal;
-                                let blk = self.system.selected_place_block;
-                                let _ = self.system.place_voxel(hit.body_id, place_c, blk);
-                            }
-                        }
                     }
                     MouseButton::Left => {
                         self.left_dragging = pressed;
@@ -664,50 +620,8 @@ impl SimAppState {
                         } else if let Some(press_p) = self.left_press_pos.take() {
                             let dx = self.mouse_pos[0] - press_p[0];
                             let dy = self.mouse_pos[1] - press_p[1];
-                            if !self.ui_state.dig_mode
-                                && (dx * dx + dy * dy).sqrt() <= 6.0
-                                && !egui_resp.consumed
-                            {
-                                let sz = self.renderer.size;
-                                let vp = [sz[0] as f32, sz[1] as f32];
-                                let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
-                                self.ui_state.selected_entity =
-                                    self.system.pick_entity(orig, dir, 420.0);
-                                if self.ui_state.selected_entity.is_none() {
-                                    self.camera.follow_colonist_id = None;
-                                }
-                            }
-                        }
-                        if pressed && self.ui_state.dig_mode && !egui_resp.consumed {
-                            let sz = self.renderer.size;
-                            let vp = [sz[0] as f32, sz[1] as f32];
-                            let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
-                            if let Some(hit) = self.system.raycast_planets(orig, dir, 420.0) {
-                                match self.ui_state.touch_dig_action {
-                                    TouchDigAction::Break => {
-                                        if let Ok((blk, _)) = self.system.dig_voxel(
-                                            hit.body_id,
-                                            hit.hit.coord,
-                                            hit.hit.normal,
-                                        ) {
-                                            let c = blk.base_color();
-                                            self.renderer.particles.spawn_burst(
-                                                hit.world_hit_pos,
-                                                hit.world_normal.as_vec3(),
-                                                [c[0], c[1], c[2], 0.92],
-                                                8,
-                                                0.18,
-                                                0.75,
-                                                2.4,
-                                            );
-                                        }
-                                    }
-                                    TouchDigAction::Place => {
-                                        let place_c = hit.hit.coord + hit.hit.normal;
-                                        let blk = self.system.selected_place_block;
-                                        let _ = self.system.place_voxel(hit.body_id, place_c, blk);
-                                    }
-                                }
+                            if (dx * dx + dy * dy).sqrt() <= 6.0 && !egui_resp.consumed {
+                                self.fire_active_tool(self.mouse_pos);
                             }
                         }
                     }
@@ -719,67 +633,40 @@ impl SimAppState {
                     if kev.state == ElementState::Pressed {
                         self.keys.insert(code);
                         if !kev.repeat && !self.egui_ctx.wants_keyboard_input() {
-                            if self.system.possessed_colonist_id.is_some() {
-                                match code {
-                                    KeyCode::KeyE => {
-                                        self.apply_ui_command(UiCommand::PossessedAction(
-                                            PlayerAction::Work,
-                                        ));
+                            match code {
+                                KeyCode::Tab => self.camera.toggle_mode(&self.system),
+                                KeyCode::KeyV => {
+                                    if self.camera.mode == CameraMode::FreeRoam6Dof {
+                                        self.camera.match_nearest_velocity(&self.system);
                                     }
-                                    KeyCode::KeyR => {
-                                        self.apply_ui_command(UiCommand::PossessedAction(
-                                            PlayerAction::Chat(None),
-                                        ));
-                                    }
-                                    KeyCode::Space => {
-                                        self.apply_ui_command(UiCommand::PossessedAction(
-                                            PlayerAction::Attack,
-                                        ));
-                                    }
-                                    KeyCode::Escape | KeyCode::KeyP => {
-                                        self.apply_ui_command(UiCommand::ReleasePossession);
-                                    }
-                                    KeyCode::Tab => {
-                                        self.apply_ui_command(UiCommand::ToggleCameraMode);
-                                    }
-                                    _ => {}
                                 }
-                            } else {
-                                match code {
-                                    KeyCode::Tab => self.camera.toggle_mode(&self.system),
-                                    KeyCode::KeyX => self.ui_state.dig_mode = !self.ui_state.dig_mode,
-                                    KeyCode::Escape => self.ui_state.dig_mode = false,
-                                    KeyCode::KeyV => {
-                                        if self.camera.mode == CameraMode::FreeRoam6Dof {
-                                            self.camera.match_nearest_velocity(&self.system);
-                                        }
+                                KeyCode::KeyG => {
+                                    if self.camera.mode == CameraMode::FreeRoam6Dof {
+                                        self.camera.gravity_enabled = !self.camera.gravity_enabled;
                                     }
-                                    KeyCode::KeyG => {
-                                        if self.camera.mode == CameraMode::FreeRoam6Dof {
-                                            self.camera.gravity_enabled = !self.camera.gravity_enabled;
-                                        }
-                                    }
-                                    KeyCode::KeyF => {
-                                        if let Some(PickedEntity::Colonist(cid)) =
-                                            self.ui_state.selected_entity
-                                        {
-                                            self.camera.toggle_follow_colonist(cid, &self.system);
-                                        }
-                                    }
-                                    KeyCode::KeyP => {
-                                        if let Some(PickedEntity::Colonist(cid)) =
-                                            self.ui_state.selected_entity
-                                        {
-                                            self.apply_ui_command(UiCommand::PossessColonist(cid));
-                                        }
-                                    }
-                                    KeyCode::Digit1 => self.camera.focus_on_body(0, &self.system),
-                                    KeyCode::Digit2 => self.camera.focus_on_body(1, &self.system),
-                                    KeyCode::Digit3 => self.camera.focus_on_body(2, &self.system),
-                                    KeyCode::Digit4 => self.camera.focus_on_body(3, &self.system),
-                                    KeyCode::Digit5 => self.camera.focus_on_body(4, &self.system),
-                                    _ => {}
                                 }
+                                KeyCode::KeyB => {
+                                    self.ui_state.active_tool =
+                                        if self.ui_state.active_tool == SandboxTool::GiantBomb {
+                                            SandboxTool::Inspect
+                                        } else {
+                                            SandboxTool::GiantBomb
+                                        };
+                                }
+                                KeyCode::KeyC => {
+                                    if self.camera.mode == CameraMode::PlanetOrbit {
+                                        self.apply_ui_command(UiCommand::SpawnCollisionScenario);
+                                    }
+                                }
+                                KeyCode::Escape => {
+                                    self.ui_state.active_tool = SandboxTool::Inspect;
+                                }
+                                KeyCode::Digit1 => self.camera.focus_on_body(0, &self.system),
+                                KeyCode::Digit2 => self.camera.focus_on_body(1, &self.system),
+                                KeyCode::Digit3 => self.camera.focus_on_body(2, &self.system),
+                                KeyCode::Digit4 => self.camera.focus_on_body(3, &self.system),
+                                KeyCode::Digit5 => self.camera.focus_on_body(4, &self.system),
+                                _ => {}
                             }
                         }
                     } else {
@@ -805,7 +692,7 @@ impl ApplicationHandler for Runner {
         if let Runner::Loading(pending) = self {
             #[allow(unused_mut)]
             let mut attrs = Window::default_attributes()
-                .with_title("SimFish — Voxel Solar System")
+                .with_title("SimFish — Planetary Physics Sandbox")
                 .with_inner_size(PhysicalSize::new(1280, 720));
 
             #[cfg(target_arch = "wasm32")]
@@ -814,7 +701,9 @@ impl ApplicationHandler for Runner {
                 let canvas = web_sys::window()
                     .and_then(|w| w.document())
                     .and_then(|d| d.get_element_by_id("simfish-canvas"))
-                    .and_then(|el| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlCanvasElement>(el).ok());
+                    .and_then(|el| {
+                        wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlCanvasElement>(el).ok()
+                    });
                 if let Some(c) = canvas {
                     attrs = attrs.with_canvas(Some(c));
                 }
@@ -827,15 +716,6 @@ impl ApplicationHandler for Runner {
             {
                 let app = pollster::block_on(SimAppState::new(win));
                 *self = Runner::Ready(app);
-            }
-
-            #[cfg(target_arch = "wasm32")]
-            {
-                // Synchronously initialize WebGL/WebGPU? Wait: spawn_local requires channel or state!
-                let win_c = win.clone();
-                let ptr = self as *mut Runner;
-                // Wait: raw pointer across await is unsafe if moved. Let's use Rc<RefCell<Option<SimAppState>>>!
-                let _ = (win_c, ptr);
             }
         }
     }
@@ -885,11 +765,14 @@ pub fn run_wasm() {
             self.started = true;
             use winit::platform::web::WindowAttributesExtWebSys;
             #[allow(unused_mut)]
-            let mut attrs = Window::default_attributes().with_title("SimFish — Voxel Solar System");
+            let mut attrs =
+                Window::default_attributes().with_title("SimFish — Planetary Physics Sandbox");
             let canvas = web_sys::window()
                 .and_then(|w| w.document())
                 .and_then(|d| d.get_element_by_id("simfish-canvas"))
-                .and_then(|el| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlCanvasElement>(el).ok());
+                .and_then(|el| {
+                    wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlCanvasElement>(el).ok()
+                });
             if let Some(c) = canvas {
                 attrs = attrs.with_canvas(Some(c));
             }

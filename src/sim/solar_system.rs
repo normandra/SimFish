@@ -1,69 +1,64 @@
-use std::collections::{HashMap, VecDeque};
-use std::f32::consts::TAU;
+use std::collections::VecDeque;
 
-use glam::{DQuat, DVec3, IVec3, Vec3};
+use glam::{DQuat, DVec3, Vec3};
 
-use crate::sim::colonist::{step_colonists, Colonist, StructureKind, WeaponKind, WorldStructure};
-use crate::sim::flora::{spawn_initial_flora, step_flora_and_farming, FloraEntity, FloraKind, FloraStage};
-use crate::sim::gravity::{compute_gravity_accel, DynamicProp, GravitySource, GRAVITY_G};
-use crate::sim::society::{pair_key, step_society, RelationKind, Relationship, Tribe};
-use crate::sim::tech::TechId;
-use crate::sim::vehicles::{step_vehicles, Vehicle};
-use crate::sim::weather::PlanetaryWeather;
-use crate::sim::wildlife::{
-    spawn_initial_wildlife_and_fish, step_wildlife_and_fishing, FishSchool, WildlifeAgent,
+use crate::planet::{CubeSpherePlanet, PlanetArchetype};
+use crate::sim::debris_sph::{
+    detect_coalescing_moon_cluster, step_debris_sph, BodyCollider, DebrisImpactEvent,
+    DebrisParticle,
 };
-use crate::sim::world_config::{StartEra, WorldGenConfig};
-use crate::voxel::block::BlockId;
-use crate::voxel::volume::{PlanetArchetype, PlanetVoxelVolume, VoxelHit};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PlayerAction {
-    Work,
-    BuildCampfire,
-    BuildShelter,
-    PlantCrop,
-    CraftWeapon,
-    Eat,
-    Rest,
-    Chat(Option<String>),
-    Attack,
-}
+use crate::sim::gravity::{compute_gravity_accel, compute_tidal_stretch, GravitySource, GRAVITY_G};
+use crate::sim::world_config::WorldGenConfig;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyKind {
     Star,
     Planet,
     Moon,
+    RoguePlanet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BombKind {
+    Thermonuclear,
+    GiantPlanetCracker,
+}
+
+impl BombKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            BombKind::Thermonuclear => "Fusion Warhead",
+            BombKind::GiantPlanetCracker => "Antimatter Planet-Cracker",
+        }
+    }
 }
 
 pub struct CelestialBody {
     pub id: usize,
-    pub name: &'static str,
+    pub name: String,
     pub subtitle: &'static str,
     pub kind: BodyKind,
     pub parent_id: Option<usize>,
+    pub alive: bool,
     pub pos: DVec3,
     pub vel: DVec3,
     pub acc: DVec3,
-    pub rel_pos: DVec3,
-    pub rel_vel: DVec3,
-    pub rel_acc: DVec3,
     pub rot: DQuat,
     pub spin_axis: DVec3,
     pub spin_rate: f64,
     pub mass: f64,
     pub base_radius_m: f32,
     pub atmosphere_color: [f32; 4],
-    pub voxel_volume: Option<PlanetVoxelVolume>,
+    pub planet: Option<CubeSpherePlanet>,
+    pub roche_stress: f32,
     pub trail: VecDeque<DVec3>,
     trail_accum: f64,
 }
 
 impl CelestialBody {
     pub fn surface_outer_radius(&self) -> f64 {
-        match &self.voxel_volume {
-            Some(v) => v.peak_radius_m as f64,
+        match &self.planet {
+            Some(p) => p.peak_radius_m as f64,
             None => self.base_radius_m as f64,
         }
     }
@@ -82,405 +77,229 @@ impl CelestialBody {
 }
 
 #[derive(Clone, Debug)]
-pub struct RaycastResult {
+pub struct SurfaceHit {
     pub body_id: usize,
-    pub hit: VoxelHit,
-    pub world_hit_pos: DVec3,
+    pub world_pos: DVec3,
     pub world_normal: DVec3,
+    pub local_dir: Vec3,
+    pub distance: f64,
 }
 
 #[derive(Clone, Debug)]
-pub enum PickedEntity {
-    Colonist(u64),
-    Structure(u64),
-}
-
-#[derive(Clone, Debug)]
-pub struct HistoryEntry {
-    pub day: u32,
-    pub summary: String,
-    pub entity_id: Option<u64>,
+pub struct ExplosionFlash {
+    pub world_pos: DVec3,
+    pub world_normal: DVec3,
+    pub color: [f32; 4],
+    pub particle_count: usize,
+    pub base_speed: f32,
+    pub size: f32,
+    pub lifetime: f32,
 }
 
 pub struct SolarSystem {
     pub config: WorldGenConfig,
     pub bodies: Vec<CelestialBody>,
-    pub props: Vec<DynamicProp>,
-    pub colonists: Vec<Colonist>,
-    pub structures: Vec<WorldStructure>,
-    pub flora: Vec<FloraEntity>,
-    pub wildlife: Vec<WildlifeAgent>,
-    pub fish_schools: Vec<FishSchool>,
-    pub vehicles: Vec<Vehicle>,
-    pub weather: PlanetaryWeather,
-    pub relations: HashMap<(u64, u64), Relationship>,
-    pub tribes: Vec<Tribe>,
-    pub history: VecDeque<HistoryEntry>,
-    pub next_entity_id: u64,
-    pub next_tribe_id: u64,
+    pub debris: Vec<DebrisParticle>,
+    pub pending_flashes: Vec<ExplosionFlash>,
+    pub recent_events: VecDeque<String>,
     pub sim_time: f64,
-    pub day_count: u32,
-    pub selected_place_block: BlockId,
-    pub possessed_colonist_id: Option<u64>,
-    pub possession_feed: VecDeque<String>,
-    pub last_status_msg: String,
-    pub dug_total: u64,
-    pub placed_total: u64,
-    sim_accum: f64,
+    pub bomb_yield_scale: f32,
+    pub projectile_speed_scale: f32,
+    next_moon_seq: u32,
 }
 
 impl SolarSystem {
     pub fn new(config: WorldGenConfig) -> Self {
-        let weather = PlanetaryWeather::new(config.seed, config.wetness);
-        let mut sys = Self {
-            config,
-            bodies: Vec::new(),
-            props: Vec::new(),
-            colonists: Vec::new(),
-            structures: Vec::new(),
-            flora: Vec::new(),
-            wildlife: Vec::new(),
-            fish_schools: Vec::new(),
-            vehicles: Vec::new(),
-            weather,
-            relations: HashMap::new(),
-            tribes: Vec::new(),
-            history: VecDeque::new(),
-            next_entity_id: 1,
-            next_tribe_id: 1,
-            sim_time: 0.0,
-            day_count: 1,
-            selected_place_block: BlockId::Stone,
-            possessed_colonist_id: None,
-            possession_feed: VecDeque::new(),
-            last_status_msg: "Colonists settling Terra Minor & orbiting voxel worlds".to_string(),
-            dug_total: 0,
-            placed_total: 0,
-            sim_accum: 0.0,
-        };
-        sys.rebuild_all();
-        sys
-    }
+        let sc = config.planet_scale.clamp(0.65, 1.45);
+        let sun_mass = 220_000.0;
+        let mut bodies = Vec::new();
 
-    pub fn push_history(&mut self, summary: impl Into<String>, entity_id: Option<u64>) {
-        self.history.push_front(HistoryEntry {
-            day: self.day_count,
-            summary: summary.into(),
-            entity_id,
-        });
-        while self.history.len() > 80 {
-            self.history.pop_back();
-        }
-    }
-
-    pub fn rebuild_all(&mut self) {
-        self.bodies.clear();
-        self.props.clear();
-        self.colonists.clear();
-        self.structures.clear();
-        self.flora.clear();
-        self.wildlife.clear();
-        self.fish_schools.clear();
-        self.vehicles.clear();
-        self.weather = PlanetaryWeather::new(self.config.seed, self.config.wetness);
-        self.relations.clear();
-        self.tribes.clear();
-        self.history.clear();
-        self.possessed_colonist_id = None;
-        self.possession_feed.clear();
-        self.next_entity_id = 1;
-        self.next_tribe_id = 1;
-        self.sim_time = 0.0;
-        self.day_count = 1;
-        self.dug_total = 0;
-        self.placed_total = 0;
-        self.sim_accum = 0.0;
-
-        let p_scale = self.config.planet_scale.clamp(0.75, 1.35);
-        let sun_mass = 1_600_000.0_f64;
-
-        // 0: Helios (Central Star)
-        self.bodies.push(CelestialBody {
+        // 0. Helios (central star)
+        bodies.push(CelestialBody {
             id: 0,
-            name: "Helios",
-            subtitle: "Solar Plasma Star",
+            name: "Helios".to_string(),
+            subtitle: "G2V Main-Sequence Star",
             kind: BodyKind::Star,
             parent_id: None,
+            alive: true,
             pos: DVec3::ZERO,
             vel: DVec3::ZERO,
             acc: DVec3::ZERO,
-            rel_pos: DVec3::ZERO,
-            rel_vel: DVec3::ZERO,
-            rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
             spin_axis: DVec3::Y,
             spin_rate: 0.04,
             mass: sun_mass,
-            base_radius_m: 110.0,
-            atmosphere_color: [1.0, 0.62, 0.18, 0.92],
-            voxel_volume: None,
+            base_radius_m: 118.0,
+            atmosphere_color: [1.0, 0.72, 0.24, 1.0],
+            planet: None,
+            roche_stress: 0.0,
             trail: VecDeque::new(),
             trail_accum: 0.0,
         });
 
-        // 1: Dune (Inner Arid Canyon World)
-        let dune_r = 520.0_f64;
-        let dune_ang = 0.56_f64;
-        let dune_nrm = DVec3::new(0.02, 1.0, -0.01).normalize();
-        let dune_off = DVec3::new(dune_ang.cos(), 0.02, dune_ang.sin()).normalize() * dune_r;
-        let dune_tan = dune_off.cross(dune_nrm).normalize();
-        let dune_speed = (GRAVITY_G * sun_mass / dune_r).sqrt();
-        let dune_vel = dune_tan * dune_speed;
-        let dune_rad = 56.0 * p_scale;
-        let dune_vol = PlanetVoxelVolume::generate(
-            PlanetArchetype::Desert,
-            dune_rad,
-            0.32,
-            &self.config,
-            101,
-        );
-        self.bodies.push(CelestialBody {
+        let circular_speed = |r: f64| (GRAVITY_G * sun_mass / r).sqrt();
+
+        // 1. Dune — close-in terraced red sandstone canyon planet
+        let r1 = 620.0;
+        let v1 = circular_speed(r1);
+        let p1_pos = DVec3::new(r1 * 0.48, 0.0, -r1 * 0.877);
+        let p1_vel = DVec3::new(0.877 * v1, 0.0, 0.48 * v1);
+        let p1_r = (56.0 * sc).clamp(32.0, 96.0);
+        bodies.push(CelestialBody {
             id: 1,
-            name: "Dune",
-            subtitle: "Red Canyon World",
+            name: "Dune".to_string(),
+            subtitle: "Tectonic Desert World",
             kind: BodyKind::Planet,
             parent_id: Some(0),
-            pos: dune_off,
-            vel: dune_vel,
+            alive: true,
+            pos: p1_pos,
+            vel: p1_vel,
             acc: DVec3::ZERO,
-            rel_pos: dune_off,
-            rel_vel: dune_vel,
-            rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
-            spin_axis: DVec3::new(0.08, 1.0, 0.03).normalize(),
-            spin_rate: 0.012,
-            mass: 45_000.0,
-            base_radius_m: dune_rad,
-            atmosphere_color: [0.96, 0.54, 0.28, 0.52],
-            voxel_volume: Some(dune_vol),
-            trail: VecDeque::from([dune_off]),
+            spin_axis: DVec3::new(0.06, 0.998, 0.0).normalize(),
+            spin_rate: 0.055,
+            mass: 320.0,
+            base_radius_m: p1_r,
+            atmosphere_color: [0.95, 0.62, 0.34, 0.56],
+            planet: Some(CubeSpherePlanet::generate(
+                PlanetArchetype::Desert,
+                p1_r,
+                &config,
+                101,
+            )),
+            roche_stress: 0.0,
+            trail: VecDeque::new(),
             trail_accum: 0.0,
         });
 
-        // 2: Terra Minor (Main Habitable 180m Voxel Homeworld — ~212 colonists across diameter!)
-        let terra_r = 920.0_f64;
-        let terra_mass = 130_000.0_f64;
-        let terra_off = DVec3::new(terra_r, 0.0, 0.0);
-        let terra_speed = (GRAVITY_G * sun_mass / terra_r).sqrt();
-        let terra_vel = DVec3::new(0.0, 0.0, terra_speed);
-        let terra_rad = 90.0 * p_scale;
-        let terra_vol = PlanetVoxelVolume::generate(
-            PlanetArchetype::Temperate,
-            terra_rad,
-            0.28,
-            &self.config,
-            202,
-        );
-        self.bodies.push(CelestialBody {
+        // 2. Terra Minor — flagship habitable planet with smooth mountain ranges, continents & ocean
+        let r2 = 1220.0;
+        let v2 = circular_speed(r2);
+        let p2_pos = DVec3::new(r2, 0.0, 0.0);
+        let p2_vel = DVec3::new(0.0, 0.0, -v2);
+        let p2_r = (95.0 * sc).clamp(55.0, 145.0);
+        let p2_mass = 980.0;
+        bodies.push(CelestialBody {
             id: 2,
-            name: "Terra Minor",
-            subtitle: "Alpine & Cave Homeworld",
+            name: "Terra Minor".to_string(),
+            subtitle: "Temperate Ocean & Ridge World",
             kind: BodyKind::Planet,
             parent_id: Some(0),
-            pos: terra_off,
-            vel: terra_vel,
+            alive: true,
+            pos: p2_pos,
+            vel: p2_vel,
             acc: DVec3::ZERO,
-            rel_pos: terra_off,
-            rel_vel: terra_vel,
-            rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
-            spin_axis: DVec3::new(0.05, 1.0, -0.04).normalize(),
-            spin_rate: 0.006,
-            mass: terra_mass,
-            base_radius_m: terra_rad,
-            atmosphere_color: [0.36, 0.72, 0.98, 0.64],
-            voxel_volume: Some(terra_vol),
-            trail: VecDeque::from([terra_off]),
+            spin_axis: DVec3::new(0.11, 0.994, 0.0).normalize(),
+            spin_rate: 0.036,
+            mass: p2_mass,
+            base_radius_m: p2_r,
+            atmosphere_color: [0.38, 0.72, 1.0, 0.78],
+            planet: Some(CubeSpherePlanet::generate(
+                PlanetArchetype::Temperate,
+                p2_r,
+                &config,
+                202,
+            )),
+            roche_stress: 0.0,
+            trail: VecDeque::new(),
             trail_accum: 0.0,
         });
 
-        // 3: Ember (Volcanic Moon orbiting Terra Minor)
-        let ember_r = 195.0_f64;
-        let ember_ang = 1.05_f64;
-        let ember_mass = 12_000.0_f64;
-        let ember_nrm = DVec3::new(-0.08, 1.0, 0.05).normalize();
-        let ember_off = DVec3::new(ember_ang.cos(), 0.08, ember_ang.sin()).normalize() * ember_r;
-        let ember_tan = ember_off.cross(ember_nrm).normalize();
-        let ember_rel_speed = (GRAVITY_G * terra_mass / ember_r).sqrt();
-        let ember_rel_vel = ember_tan * ember_rel_speed;
-        let ember_pos = terra_off + ember_off;
-        let ember_vel = terra_vel + ember_rel_vel;
-        let ember_rad = 30.0 * p_scale;
-        let ember_vol = PlanetVoxelVolume::generate(
-            PlanetArchetype::Volcanic,
-            ember_rad,
-            0.28,
-            &self.config,
-            303,
-        );
-        self.bodies.push(CelestialBody {
+        // 3. Ember — volcanic moon orbiting Terra Minor (prograde mutual N-body)
+        let moon_orbit_r = (p2_r as f64) * 2.55;
+        let moon_v = (GRAVITY_G * p2_mass / moon_orbit_r).sqrt();
+        let moon_r = (26.0 * sc).clamp(16.0, 42.0);
+        bodies.push(CelestialBody {
             id: 3,
-            name: "Ember",
-            subtitle: "Volcanic Moon",
+            name: "Ember".to_string(),
+            subtitle: "Volcanic Moon of Terra",
             kind: BodyKind::Moon,
             parent_id: Some(2),
-            pos: ember_pos,
-            vel: ember_vel,
+            alive: true,
+            pos: p2_pos + DVec3::new(0.0, 14.0, moon_orbit_r),
+            vel: p2_vel + DVec3::new(moon_v, 0.0, 0.0),
             acc: DVec3::ZERO,
-            rel_pos: ember_off,
-            rel_vel: ember_rel_vel,
-            rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
-            spin_axis: DVec3::new(-0.10, 1.0, 0.06).normalize(),
-            spin_rate: 0.015,
-            mass: ember_mass,
-            base_radius_m: ember_rad,
-            atmosphere_color: [0.98, 0.34, 0.12, 0.56],
-            voxel_volume: Some(ember_vol),
-            trail: VecDeque::from([ember_pos]),
+            spin_axis: DVec3::Y,
+            spin_rate: 0.09,
+            mass: 48.0,
+            base_radius_m: moon_r,
+            atmosphere_color: [0.98, 0.42, 0.16, 0.58],
+            planet: Some(CubeSpherePlanet::generate(
+                PlanetArchetype::Volcanic,
+                moon_r,
+                &config,
+                303,
+            )),
+            roche_stress: 0.0,
+            trail: VecDeque::new(),
             trail_accum: 0.0,
         });
 
-        // 4: Rime (Outer Glacial World)
-        let rime_r = 1450.0_f64;
-        let rime_ang = -0.44_f64;
-        let rime_nrm = DVec3::new(-0.02, 1.0, 0.03).normalize();
-        let rime_off = DVec3::new(rime_ang.cos(), -0.02, rime_ang.sin()).normalize() * rime_r;
-        let rime_tan = rime_off.cross(rime_nrm).normalize();
-        let rime_speed = (GRAVITY_G * sun_mass / rime_r).sqrt();
-        let rime_vel = rime_tan * rime_speed;
-        let rime_rad = 68.0 * p_scale;
-        let rime_vol = PlanetVoxelVolume::generate(
-            PlanetArchetype::Glacial,
-            rime_rad,
-            0.32,
-            &self.config,
-            404,
-        );
-        self.bodies.push(CelestialBody {
+        // 4. Rime — outer icy giant spires planet
+        let r4 = 1860.0;
+        let v4 = circular_speed(r4);
+        let p4_pos = DVec3::new(-r4 * 0.65, 22.0, r4 * 0.76);
+        let p4_vel = DVec3::new(-0.76 * v4, 0.0, -0.65 * v4);
+        let p4_r = (72.0 * sc).clamp(44.0, 115.0);
+        bodies.push(CelestialBody {
             id: 4,
-            name: "Rime",
-            subtitle: "Glacial Crystal World",
+            name: "Rime".to_string(),
+            subtitle: "Cryogenic Ice-Spire World",
             kind: BodyKind::Planet,
             parent_id: Some(0),
-            pos: rime_off,
-            vel: rime_vel,
+            alive: true,
+            pos: p4_pos,
+            vel: p4_vel,
             acc: DVec3::ZERO,
-            rel_pos: rime_off,
-            rel_vel: rime_vel,
-            rel_acc: DVec3::ZERO,
             rot: DQuat::IDENTITY,
-            spin_axis: DVec3::new(0.02, 1.0, 0.09).normalize(),
-            spin_rate: 0.008,
-            mass: 65_000.0,
-            base_radius_m: rime_rad,
-            atmosphere_color: [0.58, 0.80, 1.0, 0.58],
-            voxel_volume: Some(rime_vol),
-            trail: VecDeque::from([rime_off]),
+            spin_axis: DVec3::new(-0.14, 0.99, 0.0).normalize(),
+            spin_rate: 0.048,
+            mass: 540.0,
+            base_radius_m: p4_r,
+            atmosphere_color: [0.62, 0.88, 1.0, 0.65],
+            planet: Some(CubeSpherePlanet::generate(
+                PlanetArchetype::Glacial,
+                p4_r,
+                &config,
+                404,
+            )),
+            roche_stress: 0.0,
+            trail: VecDeque::new(),
             trail_accum: 0.0,
         });
 
-        // Compute initial hierarchical orbital accelerations for Velocity Verlet
-        for i in 1..self.bodies.len() {
-            if let Some(pid) = self.bodies[i].parent_id {
-                let p_mass = self.bodies[pid].mass;
-                let r = self.bodies[i].rel_pos;
-                let d2 = r.length_squared().max(1.0);
-                let a = -r.normalize() * (GRAVITY_G * p_mass / d2);
-                self.bodies[i].rel_acc = a;
-                self.bodies[i].acc = a;
-            }
-        }
-
-        // Spawn wildlife & coastal fish across bodies
-        {
-            let vol_refs: Vec<Option<&PlanetVoxelVolume>> =
-                self.bodies.iter().map(|b| b.voxel_volume.as_ref()).collect();
-            let (ani, fsh) =
-                spawn_initial_wildlife_and_fish(&vol_refs, &self.config, &mut self.next_entity_id);
-            self.wildlife = ani;
-            self.fish_schools = fsh;
-        }
-
-        // Spawn autonomous colonists & living flora on Terra Minor (body 2)
-        if let Some(terra_vol) = self.bodies.get(2).and_then(|b| b.voxel_volume.as_ref()) {
-            self.flora = spawn_initial_flora(2, terra_vol, &self.config, &mut self.next_entity_id);
-            let count = self.config.start_humans.clamp(1, 32);
-            for idx in 0..count {
-                let id = self.next_entity_id;
-                self.next_entity_id += 1;
-                let c = Colonist::spawn_initial(id, idx, 2, terra_vol, &self.config);
-                self.colonists.push(c);
-            }
-            if self.config.start_era == StartEra::Settled && !self.colonists.is_empty() {
-                let base_dir = self.colonists[0].local_pos.normalize_or_zero();
-                let hearth_r = terra_vol.ground_radius_at_dir(base_dir);
-                let fid = self.next_entity_id;
-                self.next_entity_id += 1;
-                self.structures.push(WorldStructure {
-                    id: fid,
-                    body_id: 2,
-                    kind: StructureKind::Campfire,
-                    local_pos: base_dir * (hearth_r + 0.04),
-                    normal: base_dir,
-                    builder_id: Some(self.colonists[0].id),
-                    tribe_id: None,
-                    built_day: 1,
-                    label: "Founders' Hearth".to_string(),
-                    epitaph: String::new(),
-                    progress: 1.0,
-                });
-                let sid_dir = (base_dir + Vec3::new(0.036, 0.014, -0.028)).normalize();
-                let sh_dir = terra_vol.find_dry_land_dir(sid_dir);
-                let sh_r = terra_vol.ground_radius_at_dir(sh_dir);
-                let sh_id = self.next_entity_id;
-                self.next_entity_id += 1;
-                self.structures.push(WorldStructure {
-                    id: sh_id,
-                    body_id: 2,
-                    kind: StructureKind::Shelter,
-                    local_pos: sh_dir * (sh_r + 0.04),
-                    normal: sh_dir,
-                    builder_id: Some(self.colonists[0].id),
-                    tribe_id: None,
-                    built_day: 1,
-                    label: "First Longhouse".to_string(),
-                    epitaph: String::new(),
-                    progress: 1.0,
-                });
-            }
-            self.push_history(
-                format!(
-                    "{} pioneers landed on Terra Minor ({})",
-                    count,
-                    self.config.start_era.label()
-                ),
-                self.colonists.first().map(|c| c.id),
-            );
-        }
+        let mut sys = Self {
+            config,
+            bodies,
+            debris: Vec::with_capacity(512),
+            pending_flashes: Vec::new(),
+            recent_events: VecDeque::from(["Solar system initialized — Cube-Sphere N-Body Physics Ready".to_string()]),
+            sim_time: 0.0,
+            bomb_yield_scale: 1.0,
+            projectile_speed_scale: 1.0,
+            next_moon_seq: 1,
+        };
+        sys.recompute_body_accelerations();
+        sys
     }
 
-    pub fn gravity_sources(&self) -> Vec<GravitySource> {
-        self.bodies
-            .iter()
-            .map(|b| GravitySource {
-                pos: b.pos,
-                mass: b.mass,
-                min_radius: (b.base_radius_m as f64) * 0.45,
-            })
-            .collect()
-    }
-
-    pub fn compute_gravity_at(&self, world_pos: DVec3) -> DVec3 {
-        let sources = self.gravity_sources();
-        compute_gravity_accel(world_pos, &sources, None)
+    pub fn push_event(&mut self, msg: impl Into<String>) {
+        self.recent_events.push_front(msg.into());
+        while self.recent_events.len() > 6 {
+            self.recent_events.pop_back();
+        }
     }
 
     pub fn dominant_body_index(&self, world_pos: DVec3) -> usize {
-        let mut best_i = 0;
+        let mut best_i = 0usize;
         let mut best_pull = -1.0_f64;
         for (i, b) in self.bodies.iter().enumerate() {
-            let d2 = world_pos.distance_squared(b.pos).max(b.base_radius_m as f64);
+            if !b.alive {
+                continue;
+            }
+            let d2 = b.pos.distance_squared(world_pos).max((b.base_radius_m as f64).powi(2));
             let pull = b.mass / d2;
             if pull > best_pull {
                 best_pull = pull;
@@ -490,826 +309,76 @@ impl SolarSystem {
         best_i
     }
 
-    pub fn step(&mut self, dt_total: f64) {
-        if dt_total <= 0.0 {
-            return;
-        }
-        let substeps = ((dt_total / 0.02).ceil() as usize).clamp(1, 16);
-        let dt = dt_total / (substeps as f64);
-
-        for _ in 0..substeps {
-            self.step_verlet(dt);
-        }
-
-        self.sim_time += dt_total;
-        self.day_count = 1 + (self.sim_time / 24.0) as u32;
-
-        // Tick colonists at clean <= 0.08s biological steps
-        self.sim_accum += dt_total;
-        if self.sim_accum >= 0.03 {
-            let bio_dt = self.sim_accum.min(0.18);
-            self.sim_accum = 0.0;
-
-            let sun_pos = self.bodies.first().map_or(DVec3::ZERO, |b| b.pos);
-            let sun_local_dirs: Vec<Vec3> = self
-                .bodies
-                .iter()
-                .map(|b| (b.rot.inverse() * (sun_pos - b.pos)).as_vec3().normalize_or_zero())
-                .collect();
-
-            let (highlights, _digs) = {
-                let mut vols: Vec<Option<&mut PlanetVoxelVolume>> =
-                    self.bodies.iter_mut().map(|b| b.voxel_volume.as_mut()).collect();
-                step_colonists(
-                    &mut self.colonists,
-                    &mut self.structures,
-                    &mut self.next_entity_id,
-                    &mut vols,
-                    &sun_local_dirs,
-                    self.day_count,
-                    bio_dt,
-                )
-            };
-
-            for h in highlights {
-                self.last_status_msg = h.clone();
-                self.push_history(h, None);
-            }
-
-            let soc_events = step_society(
-                &mut self.colonists,
-                &mut self.structures,
-                &mut self.relations,
-                &mut self.tribes,
-                &mut self.next_entity_id,
-                &mut self.next_tribe_id,
-                self.day_count,
-                bio_dt,
-            );
-            for (msg, eid) in soc_events {
-                self.last_status_msg = msg.clone();
-                self.push_history(msg, eid);
-            }
-
-            self.weather.step(&sun_local_dirs, bio_dt);
-            let flora_ev = step_flora_and_farming(
-                &mut self.flora,
-                &mut self.structures,
-                &mut self.colonists,
-                &self.weather,
-                &sun_local_dirs,
-                &mut self.next_entity_id,
-                self.day_count,
-                bio_dt,
-            );
-            for (msg, eid) in flora_ev {
-                self.last_status_msg = msg.clone();
-                self.push_history(msg, eid);
-            }
-
-            let (wild_ev, veh_ev) = {
-                let vol_refs: Vec<Option<&PlanetVoxelVolume>> =
-                    self.bodies.iter().map(|b| b.voxel_volume.as_ref()).collect();
-                let w_ev = step_wildlife_and_fishing(
-                    &mut self.wildlife,
-                    &mut self.fish_schools,
-                    &mut self.colonists,
-                    &self.flora,
-                    &vol_refs,
-                    &mut self.next_entity_id,
-                    self.day_count,
-                    bio_dt,
-                );
-                let v_ev = step_vehicles(
-                    &mut self.vehicles,
-                    &mut self.colonists,
-                    &mut self.relations,
-                    &vol_refs,
-                    &mut self.next_entity_id,
-                    self.day_count,
-                );
-                (w_ev, v_ev)
-            };
-            for (msg, eid) in wild_ev.into_iter().chain(veh_ev) {
-                self.last_status_msg = msg.clone();
-                self.push_history(msg, eid);
-            }
-
-            if let Some(pid) = self.possessed_colonist_id {
-                let still_alive = self.colonists.iter().any(|c| c.id == pid && c.alive);
-                if !still_alive {
-                    self.possessed_colonist_id = None;
-                    self.push_possession_msg("Possessed colonist fell — returned control to camera");
-                }
-            }
-        }
-    }
-
-    pub fn push_possession_msg(&mut self, msg: impl Into<String>) {
-        self.possession_feed.push_front(msg.into());
-        while self.possession_feed.len() > 5 {
-            self.possession_feed.pop_back();
-        }
-    }
-
-    pub fn possess_colonist(&mut self, id: u64) -> bool {
-        for c in &mut self.colonists {
-            c.player_controlled = false;
-        }
-        if let Some(c) = self.colonists.iter_mut().find(|c| c.id == id && c.alive) {
-            c.player_controlled = true;
-            c.waypoints.clear();
-            let cname = c.name.clone();
-            self.possessed_colonist_id = Some(id);
-            self.last_status_msg = format!("Possessing {}", cname);
-            self.push_possession_msg(format!(
-                "Controlling {} — WASD walk · E work · R chat · Space attack",
-                cname
-            ));
-            true
-        } else {
-            self.possessed_colonist_id = None;
-            false
-        }
-    }
-
-    pub fn release_possession(&mut self) {
-        if let Some(pid) = self.possessed_colonist_id.take() {
-            if let Some(c) = self.colonists.iter_mut().find(|c| c.id == pid) {
-                c.player_controlled = false;
-                c.replan_timer = 0.0;
-                self.last_status_msg = format!("Released control of {}", c.name);
-            }
-        }
-    }
-
-    pub fn move_possessed_colonist(
-        &mut self,
-        world_cam_fwd: Vec3,
-        world_cam_right: Vec3,
-        move_fwd: f32,
-        move_right: f32,
-        sprint: bool,
-        dt: f32,
-    ) {
-        let Some(pid) = self.possessed_colonist_id else {
-            return;
-        };
-        if dt <= 0.0 || (move_fwd.abs() < 0.01 && move_right.abs() < 0.01) {
-            return;
-        }
-        let Some(cidx) = self.colonists.iter().position(|c| c.id == pid && c.alive) else {
-            return;
-        };
-        let body_id = self.colonists[cidx].body_id;
-        let Some(body) = self.bodies.get(body_id) else {
-            return;
-        };
-        let Some(vol) = body.voxel_volume.as_ref() else {
-            return;
-        };
-
-        let inv_rot = body.rot.inverse();
-        let cam_f_loc = (inv_rot * world_cam_fwd.as_dvec3()).as_vec3();
-        let cam_r_loc = (inv_rot * world_cam_right.as_dvec3()).as_vec3();
-        let up = self.colonists[cidx].local_up();
-
-        let tang_f = (cam_f_loc - up * cam_f_loc.dot(up)).normalize_or_zero();
-        let tang_r = (cam_r_loc - up * cam_r_loc.dot(up)).normalize_or_zero();
-        let desired = (tang_f * move_fwd + tang_r * move_right).normalize_or_zero();
-        if desired.length_squared() < 1e-4 {
-            return;
-        }
-
-        let cur_r = self.colonists[cidx].local_pos.length();
-        let speed = if sprint { 5.4 } else { 3.2 };
-        let next_pos = self.colonists[cidx].local_pos + desired * (speed * dt);
-        let next_dir = next_pos.normalize_or_zero();
-        if vol.is_submerged_at_dir(next_dir) {
-            return;
-        }
-        let next_r = vol.ground_radius_at_dir(next_dir);
-        if (next_r - cur_r).abs() > vol.voxel_size * 4.2 {
-            return;
-        }
-        self.colonists[cidx].local_pos = next_dir * (next_r + 0.04);
-        self.colonists[cidx].facing = desired;
-        self.colonists[cidx].walk_phase =
-            (self.colonists[cidx].walk_phase + dt * if sprint { 10.5 } else { 7.2 }).rem_euclid(TAU);
-        if sprint {
-            self.colonists[cidx].energy = (self.colonists[cidx].energy - dt * 1.4).max(0.0);
-        }
-    }
-
-    pub fn perform_possessed_action(&mut self, action: PlayerAction) -> String {
-        let Some(pid) = self.possessed_colonist_id else {
-            return "No colonist possessed".to_string();
-        };
-        let Some(cidx) = self.colonists.iter().position(|c| c.id == pid && c.alive) else {
-            self.possessed_colonist_id = None;
-            return "Possessed colonist is no longer alive".to_string();
-        };
-
-        let body_id = self.colonists[cidx].body_id;
-        let my_pos = self.colonists[cidx].local_pos;
-        let my_up = self.colonists[cidx].local_up();
-        let my_facing = self.colonists[cidx].facing.normalize_or_zero();
-        let my_name = self.colonists[cidx].name.clone();
-        let day = self.day_count;
-
-        let msg = match action {
-            PlayerAction::Work => {
-                // 1. Harvest ripe Farm Plot nearby
-                if let Some(sidx) = self.structures.iter().position(|s| {
-                    s.body_id == body_id
-                        && s.kind == StructureKind::CropPlot
-                        && s.progress >= 0.80
-                        && s.local_pos.distance(my_pos) < 3.6
-                }) {
-                    self.structures[sidx].progress = 0.05;
-                    self.colonists[cidx].food = (self.colonists[cidx].food + 3).min(16);
-                    self.colonists[cidx].energy = (self.colonists[cidx].energy - 4.0).max(0.0);
-                    let mut out = format!("{} harvested a Farm Plot (+3 Food)", my_name);
-                    if let Some(t) = self.colonists[cidx].tech.advance_research(TechId::Agriculture, 0.5) {
-                        out = format!("{} mastered {}", my_name, t.display_name());
-                    }
-                    self.colonists[cidx].push_bio(format!("Day {}: Harvested Farm Plot", day));
-                    out
-                } else {
-                    // 2. Check nearby living Flora (BerryBush / OakTree / PineTree)
-                    let nearest_flora = self
-                        .flora
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| {
-                            f.body_id == body_id
-                                && f.stage != FloraStage::Stump
-                                && f.local_pos.distance(my_pos) < 4.5
-                        })
-                        .min_by(|(_, a), (_, b)| {
-                            a.local_pos
-                                .distance_squared(my_pos)
-                                .partial_cmp(&b.local_pos.distance_squared(my_pos))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                        .map(|(idx, f)| (idx, f.kind, f.berry_food));
-
-                    if let Some((fidx, fkind, berries)) = nearest_flora {
-                        match fkind {
-                            FloraKind::BerryBush if berries > 0.25 => {
-                                self.flora[fidx].berry_food = (self.flora[fidx].berry_food - 0.5).max(0.0);
-                                self.colonists[cidx].food = (self.colonists[cidx].food + 2).min(16);
-                                self.colonists[cidx].hunger = (self.colonists[cidx].hunger + 22.0).min(100.0);
-                                let _ = self.colonists[cidx].tech.advance_research(TechId::Foraging, 0.5);
-                                self.colonists[cidx].push_bio(format!("Day {}: Foraged wild berries", day));
-                                format!("{} foraged berries (+2 Food)", my_name)
-                            }
-                            _ => {
-                                self.colonists[cidx].wood = (self.colonists[cidx].wood + 2).min(24);
-                                self.colonists[cidx].energy = (self.colonists[cidx].energy - 5.0).max(0.0);
-                                let mut out = format!("{} chopped timber (+2 Wood)", my_name);
-                                if let Some(t) = self.colonists[cidx].tech.advance_research(TechId::Carpentry, 0.55) {
-                                    out = format!("{} discovered {}!", my_name, t.display_name());
-                                    self.push_history(out.clone(), Some(pid));
-                                }
-                                out
-                            }
-                        }
-                    } else if let Some(vol) = self.bodies.get_mut(body_id).and_then(|b| b.voxel_volume.as_mut()) {
-                        // 3. Mine nearby surface/cave voxel
-                        if let Some((coord, blk, _)) = vol.find_nearest_surface_block(
-                            my_pos,
-                            &[BlockId::OreIron, BlockId::OreCopper, BlockId::Stone, BlockId::CaveStone, BlockId::Crystal],
-                            8,
-                        ) {
-                            let _ = vol.dig_voxel(coord);
-                            match blk {
-                                BlockId::OreIron => {
-                                    self.colonists[cidx].iron = (self.colonists[cidx].iron + 1).min(16);
-                                    let _ = self.colonists[cidx].tech.advance_research(TechId::Metallurgy, 0.6);
-                                    format!("{} mined Iron Ore (+1 Iron)", my_name)
-                                }
-                                BlockId::OreCopper | BlockId::Stone | BlockId::CaveStone => {
-                                    self.colonists[cidx].stone = (self.colonists[cidx].stone + 2).min(24);
-                                    let _ = self.colonists[cidx].tech.advance_research(TechId::Knapping, 0.6);
-                                    let _ = self.colonists[cidx].tech.advance_research(TechId::Masonry, 0.45);
-                                    format!("{} quarried {} (+2 Stone)", my_name, blk.display_name())
-                                }
-                                _ => {
-                                    self.colonists[cidx].stone = (self.colonists[cidx].stone + 1).min(24);
-                                    format!("{} gathered {}", my_name, blk.display_name())
-                                }
-                            }
-                        } else {
-                            self.colonists[cidx].food = (self.colonists[cidx].food + 1).min(16);
-                            let mut out = format!("{} foraged the meadow (+1 Food)", my_name);
-                            if let Some(t) = self.colonists[cidx].tech.pick_research_target(BlockId::Grass) {
-                                if let Some(unl) = self.colonists[cidx].tech.advance_research(t, 0.6) {
-                                    out = format!("{} discovered {}!", my_name, unl.display_name());
-                                    self.push_history(out.clone(), Some(pid));
-                                }
-                            }
-                            out
-                        }
-                    } else {
-                        format!("{} searched the ground", my_name)
-                    }
-                }
-            }
-            PlayerAction::BuildCampfire => {
-                if let Some(vol) = self.bodies.get(body_id).and_then(|b| b.voxel_volume.as_ref()) {
-                    let r = vol.radius_voxels * vol.voxel_size;
-                    let ang = (2.0 / r.max(15.0)).clamp(0.015, 0.12);
-                    let dir = vol.find_dry_land_dir((my_up + my_facing * ang).normalize());
-                    let gr = vol.ground_radius_at_dir(dir);
-                    if self.colonists[cidx].wood > 0 {
-                        self.colonists[cidx].wood -= 1;
-                    }
-                    let sid = self.next_entity_id;
-                    self.next_entity_id += 1;
-                    self.structures.push(WorldStructure {
-                        id: sid,
-                        body_id,
-                        kind: StructureKind::Campfire,
-                        local_pos: dir * (gr + 0.04),
-                        normal: dir,
-                        builder_id: Some(pid),
-                        tribe_id: self.colonists[cidx].tribe_id,
-                        built_day: day,
-                        label: format!("{}'s Campfire", my_name),
-                        epitaph: String::new(),
-                        progress: 1.0,
-                    });
-                    self.colonists[cidx].tech.learn(TechId::Firemaking);
-                    self.colonists[cidx].warmth = (self.colonists[cidx].warmth + 25.0).min(100.0);
-                    let m = format!("{} lit a Campfire", my_name);
-                    self.colonists[cidx].push_bio(format!("Day {}: Lit a campfire", day));
-                    self.push_history(m.clone(), Some(sid));
-                    m
-                } else {
-                    "Cannot build here".to_string()
-                }
-            }
-            PlayerAction::BuildShelter => {
-                if self.colonists[cidx].wood < 2 && self.colonists[cidx].stone < 2 {
-                    "Need 2 Wood or 2 Stone — press Work [E] near trees or stone".to_string()
-                } else if let Some(vol) = self.bodies.get(body_id).and_then(|b| b.voxel_volume.as_ref()) {
-                    if self.colonists[cidx].wood >= 2 {
-                        self.colonists[cidx].wood -= 2;
-                    } else {
-                        self.colonists[cidx].stone -= 2;
-                    }
-                    let r = vol.radius_voxels * vol.voxel_size;
-                    let ang = (2.8 / r.max(15.0)).clamp(0.02, 0.16);
-                    let dir = vol.find_dry_land_dir((my_up + my_facing * ang).normalize());
-                    let gr = vol.ground_radius_at_dir(dir);
-                    let sid = self.next_entity_id;
-                    self.next_entity_id += 1;
-                    self.structures.push(WorldStructure {
-                        id: sid,
-                        body_id,
-                        kind: StructureKind::Shelter,
-                        local_pos: dir * (gr + 0.04),
-                        normal: dir,
-                        builder_id: Some(pid),
-                        tribe_id: self.colonists[cidx].tribe_id,
-                        built_day: day,
-                        label: format!("{}'s Cottage", my_name),
-                        epitaph: String::new(),
-                        progress: 1.0,
-                    });
-                    self.colonists[cidx].tech.learn(TechId::ShelterBuilding);
-                    let m = format!("{} built a Cottage Shelter", my_name);
-                    self.colonists[cidx].push_bio(format!("Day {}: Built a cottage", day));
-                    self.push_history(m.clone(), Some(sid));
-                    m
-                } else {
-                    "Cannot build here".to_string()
-                }
-            }
-            PlayerAction::PlantCrop => {
-                if let Some(vol) = self.bodies.get(body_id).and_then(|b| b.voxel_volume.as_ref()) {
-                    let r = vol.radius_voxels * vol.voxel_size;
-                    let ang = (2.0 / r.max(15.0)).clamp(0.015, 0.12);
-                    let dir = vol.find_dry_land_dir((my_up + my_facing * ang).normalize());
-                    let gr = vol.ground_radius_at_dir(dir);
-                    let sid = self.next_entity_id;
-                    self.next_entity_id += 1;
-                    self.structures.push(WorldStructure {
-                        id: sid,
-                        body_id,
-                        kind: StructureKind::CropPlot,
-                        local_pos: dir * (gr + 0.04),
-                        normal: dir,
-                        builder_id: Some(pid),
-                        tribe_id: self.colonists[cidx].tribe_id,
-                        built_day: day,
-                        label: format!("{}'s Farm", my_name),
-                        epitaph: String::new(),
-                        progress: 0.18,
-                    });
-                    self.colonists[cidx].tech.learn(TechId::Agriculture);
-                    let m = format!("{} planted a Farm Plot", my_name);
-                    self.colonists[cidx].push_bio(format!("Day {}: Planted a farm", day));
-                    m
-                } else {
-                    "Cannot farm here".to_string()
-                }
-            }
-            PlayerAction::CraftWeapon => {
-                let c = &mut self.colonists[cidx];
-                if c.iron >= 1 && c.weapon < WeaponKind::IronAxe {
-                    c.iron -= 1;
-                    c.weapon = WeaponKind::IronAxe;
-                    c.tech.learn(TechId::Metallurgy);
-                    let m = format!("{} forged an Iron Axe!", my_name);
-                    c.push_bio(format!("Day {}: Forged an Iron Axe", day));
-                    self.push_history(m.clone(), Some(pid));
-                    m
-                } else if c.stone >= 1 && c.weapon < WeaponKind::StoneAxe {
-                    c.stone -= 1;
-                    c.weapon = WeaponKind::StoneAxe;
-                    c.tech.learn(TechId::Knapping);
-                    let m = format!("{} crafted a Stone Axe!", my_name);
-                    c.push_bio(format!("Day {}: Crafted a Stone Axe", day));
-                    m
-                } else if c.wood >= 1 && c.weapon < WeaponKind::WoodClub {
-                    c.wood -= 1;
-                    c.weapon = WeaponKind::WoodClub;
-                    let m = format!("{} carved a Wood Club!", my_name);
-                    c.push_bio(format!("Day {}: Carved a Wood Club", day));
-                    m
-                } else {
-                    format!("Already holding {} (gather Iron/Stone/Wood with E)", c.weapon.label())
-                }
-            }
-            PlayerAction::Eat => {
-                let c = &mut self.colonists[cidx];
-                if c.food > 0 {
-                    c.food -= 1;
-                    c.hunger = (c.hunger + 42.0).min(100.0);
-                    c.health = (c.health + 12.0).min(100.0);
-                    format!("{} ate food (+42 Hunger, +12 HP)", my_name)
-                } else {
-                    "No Food in pack — use Work [E] to forage berries or hunt!".to_string()
-                }
-            }
-            PlayerAction::Rest => {
-                let near_shelter = self.structures.iter().any(|s| {
-                    s.body_id == body_id
-                        && matches!(s.kind, StructureKind::Campfire | StructureKind::Shelter)
-                        && s.local_pos.distance(my_pos) < 5.5
-                });
-                let c = &mut self.colonists[cidx];
-                c.energy = (c.energy + 34.0).min(100.0);
-                if near_shelter {
-                    c.warmth = (c.warmth + 24.0).min(100.0);
-                    format!("{} rested by hearth (+34 Energy, +24 Warmth)", my_name)
-                } else {
-                    format!("{} caught a breather (+34 Energy)", my_name)
-                }
-            }
-            PlayerAction::Chat(custom_text) => {
-                let peer = self
-                    .colonists
-                    .iter()
-                    .enumerate()
-                    .filter(|(idx, p)| *idx != cidx && p.alive && p.body_id == body_id)
-                    .map(|(idx, p)| (idx, p.local_pos.distance(my_pos)))
-                    .filter(|(_, d)| *d <= 8.5)
-                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-                    .map(|(idx, _)| idx);
-
-                if let Some(pidx) = peer {
-                    let peer_id = self.colonists[pidx].id;
-                    let peer_name = self.colonists[pidx].name.clone();
-                    self.colonists[cidx].social = (self.colonists[cidx].social + 24.0).min(100.0);
-                    self.colonists[pidx].social = (self.colonists[pidx].social + 24.0).min(100.0);
-
-                    let rel = self.relations.entry(pair_key(pid, peer_id)).or_default();
-                    rel.affinity = (rel.affinity + 16.0).clamp(-100.0, 100.0);
-                    rel.last_day = day;
-                    if rel.kind != RelationKind::ParentChild {
-                        if rel.affinity >= 68.0
-                            && self.colonists[cidx].age_days >= 14.0
-                            && self.colonists[pidx].age_days >= 14.0
-                        {
-                            rel.kind = RelationKind::Partner;
-                        } else if rel.affinity >= 38.0 {
-                            rel.kind = RelationKind::Friend;
-                        } else if rel.affinity >= 12.0 {
-                            rel.kind = RelationKind::Acquaintance;
-                        }
-                    }
-
-                    // Face-to-face tech exchange while chatting
-                    let mut learned_note = String::new();
-                    if let Some(t) = self.colonists[pidx].tech.teachable_to(&self.colonists[cidx].tech) {
-                        self.colonists[cidx].tech.learn(t);
-                        learned_note = format!(" · Learned {}", t.display_name());
-                    } else if let Some(t) = self.colonists[cidx].tech.teachable_to(&self.colonists[pidx].tech) {
-                        self.colonists[pidx].tech.learn(t);
-                        learned_note = format!(" · Taught {}", t.display_name());
-                    }
-
-                    let clean = custom_text.unwrap_or_default().trim().to_string();
-                    let chat_msg = if clean.is_empty() {
-                        format!(
-                            "{} chatted warmly with {} (+16 Bond{})",
-                            my_name, peer_name, learned_note
-                        )
-                    } else {
-                        format!(
-                            "{} to {}: \"{}\" (+16 Bond{})",
-                            my_name, peer_name, clean, learned_note
-                        )
-                    };
-                    self.colonists[cidx].push_bio(format!("Day {}: Chatted with {}", day, peer_name));
-                    self.colonists[pidx].push_bio(format!("Day {}: Talked with {}", day, my_name));
-                    self.push_history(chat_msg.clone(), Some(pid));
-                    chat_msg
-                } else {
-                    "No colonist within 8.5m to chat with — walk closer first".to_string()
-                }
-            }
-            PlayerAction::Attack => {
-                let reach = 5.5_f32;
-                let dmg = self.colonists[cidx].weapon.combat_power() + 12.0;
-
-                let near_wild = self
-                    .wildlife
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, w)| w.alive && w.body_id == body_id)
-                    .map(|(idx, w)| (idx, w.local_pos.distance(my_pos)))
-                    .filter(|(_, d)| *d <= reach)
-                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-
-                let near_human = self
-                    .colonists
-                    .iter()
-                    .enumerate()
-                    .filter(|(idx, o)| *idx != cidx && o.alive && o.body_id == body_id)
-                    .map(|(idx, o)| (idx, o.local_pos.distance(my_pos)))
-                    .filter(|(_, d)| *d <= reach)
-                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-
-                enum AttackTarget {
-                    Wildlife(usize),
-                    Colonist(usize),
-                }
-                let chosen = match (near_wild, near_human) {
-                    (Some((wi, wd)), Some((hi, hd))) => {
-                        if wd <= hd {
-                            Some(AttackTarget::Wildlife(wi))
-                        } else {
-                            Some(AttackTarget::Colonist(hi))
-                        }
-                    }
-                    (Some((wi, _)), None) => Some(AttackTarget::Wildlife(wi)),
-                    (None, Some((hi, _))) => Some(AttackTarget::Colonist(hi)),
-                    (None, None) => None,
-                };
-
-                match chosen {
-                    Some(AttackTarget::Wildlife(wi)) => {
-                        let sp_name = self.wildlife[wi].species.display_name();
-                        self.wildlife[wi].health = (self.wildlife[wi].health - dmg).max(0.0);
-                        if self.wildlife[wi].health <= 0.0 {
-                            self.wildlife[wi].alive = false;
-                            self.colonists[cidx].food = (self.colonists[cidx].food + 3).min(16);
-                            let m = format!("{} hunted a {} (+3 Food)", my_name, sp_name);
-                            self.colonists[cidx].push_bio(format!("Day {}: Hunted a {}", day, sp_name));
-                            self.push_history(m.clone(), Some(pid));
-                            m
-                        } else {
-                            if self.wildlife[wi].species.is_predator() {
-                                self.colonists[cidx].health =
-                                    (self.colonists[cidx].health - 6.0).max(0.0);
-                            }
-                            format!(
-                                "{} struck {} for {:.0} dmg ({:.0} HP left)",
-                                my_name, sp_name, dmg, self.wildlife[wi].health
-                            )
-                        }
-                    }
-                    Some(AttackTarget::Colonist(hi)) => {
-                        let target_id = self.colonists[hi].id;
-                        let target_name = self.colonists[hi].name.clone();
-                        let rel = self.relations.entry(pair_key(pid, target_id)).or_default();
-                        rel.affinity = (rel.affinity - 38.0).clamp(-100.0, 100.0);
-                        rel.kind = RelationKind::Rival;
-                        rel.last_day = day;
-
-                        self.colonists[hi].health = (self.colonists[hi].health - dmg).max(0.0);
-                        if self.colonists[hi].health <= 0.0 {
-                            self.colonists[hi].alive = false;
-                            self.colonists[hi].death_day = Some(day);
-                            self.colonists[hi].cause_of_death = Some(format!("Slain by {}", my_name));
-                            let n = self.colonists[hi].local_pos.normalize_or_zero();
-                            let cairn_id = self.next_entity_id;
-                            self.next_entity_id += 1;
-                            self.structures.push(WorldStructure {
-                                id: cairn_id,
-                                body_id,
-                                kind: StructureKind::Cairn,
-                                local_pos: self.colonists[hi].local_pos,
-                                normal: if n.length_squared() > 0.01 { n } else { Vec3::Y },
-                                builder_id: Some(pid),
-                                tribe_id: self.colonists[hi].tribe_id,
-                                built_day: day,
-                                label: format!("Cairn of {}", target_name),
-                                epitaph: format!(
-                                    "{} · Fallen in duel vs {} (Day {})",
-                                    target_name, my_name, day
-                                ),
-                                progress: 1.0,
-                            });
-                            let m = format!("{} defeated {} in combat", my_name, target_name);
-                            self.colonists[cidx].push_bio(format!("Day {}: Defeated {}", day, target_name));
-                            self.push_history(m.clone(), Some(cairn_id));
-                            m
-                        } else {
-                            let retal = self.colonists[hi].weapon.combat_power() * 0.45;
-                            self.colonists[cidx].health =
-                                (self.colonists[cidx].health - retal).max(0.0);
-                            format!(
-                                "{} struck {} for {:.0} dmg ({:.0} HP left)",
-                                my_name, target_name, dmg, self.colonists[hi].health
-                            )
-                        }
-                    }
-                    None => format!(
-                        "{} swung {} (no target within 5.5m)",
-                        my_name,
-                        self.colonists[cidx].weapon.label()
-                    ),
-                }
-            }
-        };
-
-        self.last_status_msg = msg.clone();
-        self.push_possession_msg(msg.clone());
-        msg
-    }
-
-    /// Ray-sphere intersection against living colonists & world structures for tap/click selection.
-    pub fn pick_entity(
-        &self,
-        world_origin: DVec3,
-        world_dir: DVec3,
-        max_dist: f64,
-    ) -> Option<PickedEntity> {
-        let dir = world_dir.normalize_or_zero();
-        if dir.length_squared() < 1e-4 {
-            return None;
-        }
-        let mut best_t = max_dist;
-        let mut best: Option<PickedEntity> = None;
-
-        for c in &self.colonists {
-            if !c.alive {
-                continue;
-            }
-            let Some(b) = self.bodies.get(c.body_id) else {
-                continue;
-            };
-            let up = c.local_up();
-            let wp = b.local_to_world_pos(c.local_pos + up * 0.48);
-            let oc = wp - world_origin;
-            let t = oc.dot(dir);
-            if t < 0.0 || t > best_t {
-                continue;
-            }
-            let d2 = oc.length_squared() - t * t;
-            if d2 <= 0.72 * 0.72 {
-                best_t = t;
-                best = Some(PickedEntity::Colonist(c.id));
-            }
-        }
-
-        for s in &self.structures {
-            let Some(b) = self.bodies.get(s.body_id) else {
-                continue;
-            };
-            let wp = b.local_to_world_pos(s.local_pos + s.normal * 0.50);
-            let oc = wp - world_origin;
-            let t = oc.dot(dir);
-            if t < 0.0 || t > best_t {
-                continue;
-            }
-            let d2 = oc.length_squared() - t * t;
-            if d2 <= 0.95 * 0.95 {
-                best_t = t;
-                best = Some(PickedEntity::Structure(s.id));
-            }
-        }
-
-        best
-    }
-
-    fn step_verlet(&mut self, dt: f64) {
-        let half_dt2 = 0.5 * dt * dt;
-        // 1. Hierarchical Symplectic Velocity-Verlet for celestial bodies (parent-child clean keplerian + multi-body free props)
-        for i in 1..self.bodies.len() {
-            if let Some(pid) = self.bodies[i].parent_id {
-                let b = &mut self.bodies[i];
-                b.rel_pos += b.rel_vel * dt + b.rel_acc * half_dt2;
-                let p_mass = self.bodies[pid].mass;
-                let r = self.bodies[i].rel_pos;
-                let d2 = r.length_squared().max(1.0);
-                let new_acc = -r.normalize() * (GRAVITY_G * p_mass / d2);
-                let old_acc = self.bodies[i].rel_acc;
-                self.bodies[i].rel_vel += (old_acc + new_acc) * (0.5 * dt);
-                self.bodies[i].rel_acc = new_acc;
-                self.bodies[i].acc = new_acc;
-            }
-        }
-        // Propagate hierarchical world transforms in topological order (parents before children)
-        for i in 1..self.bodies.len() {
-            if let Some(pid) = self.bodies[i].parent_id {
-                let p_pos = self.bodies[pid].pos;
-                let p_vel = self.bodies[pid].vel;
-                let b = &mut self.bodies[i];
-                b.pos = p_pos + b.rel_pos;
-                b.vel = p_vel + b.rel_vel;
-            }
-        }
-        for b in &mut self.bodies {
-            b.rot = DQuat::from_axis_angle(b.spin_axis, b.spin_rate * dt) * b.rot;
-            b.trail_accum += dt;
-            if b.kind != BodyKind::Star && b.trail_accum >= 0.35 {
-                b.trail_accum = 0.0;
-                if b.trail.back().map_or(true, |last| last.distance(b.pos) > 3.5) {
-                    b.trail.push_back(b.pos);
-                    while b.trail.len() > 140 {
-                        b.trail.pop_front();
-                    }
-                }
-            }
-        }
-
-        // 2. Step dynamic physical debris chunks under full N-body gravity
-        let sources = self.gravity_sources();
-        let vol_refs: Vec<(usize, DVec3, DQuat, &PlanetVoxelVolume)> = self
+    pub fn compute_gravity_at(&self, world_pos: DVec3) -> DVec3 {
+        let sources: Vec<GravitySource> = self
             .bodies
             .iter()
-            .filter_map(|b| {
-                b.voxel_volume
-                    .as_ref()
-                    .map(|vol| (b.id, b.pos, b.rot, vol))
+            .filter(|b| b.alive)
+            .map(|b| GravitySource {
+                body_id: b.id,
+                pos: b.pos,
+                mass: b.mass,
+                min_radius: (b.base_radius_m as f64 * 0.85).max(8.0),
             })
             .collect();
-
-        for p in &mut self.props {
-            p.step(dt, &sources, &vol_refs);
-        }
-        self.props.retain(|p| p.ttl > 0.0);
+        compute_gravity_accel(world_pos, &sources, None)
     }
 
-    pub fn raycast_planets(
-        &self,
-        world_origin: DVec3,
-        world_dir: DVec3,
-        max_dist: f64,
-    ) -> Option<RaycastResult> {
-        let dir = world_dir.normalize_or_zero();
-        if dir.length_squared() < 0.001 {
+    pub fn gravity_sources(&self) -> Vec<GravitySource> {
+        self.bodies
+            .iter()
+            .filter(|b| b.alive)
+            .map(|b| GravitySource {
+                body_id: b.id,
+                pos: b.pos,
+                mass: b.mass,
+                min_radius: (b.base_radius_m as f64 * 0.82).max(6.0),
+            })
+            .collect()
+    }
+
+    fn recompute_body_accelerations(&mut self) {
+        let sources = self.gravity_sources();
+        for b in &mut self.bodies {
+            if !b.alive {
+                b.acc = DVec3::ZERO;
+                continue;
+            }
+            // Keep star anchored smoothly near origin to preserve solar reference frame clarity
+            if b.kind == BodyKind::Star {
+                b.acc = DVec3::ZERO;
+            } else {
+                b.acc = compute_gravity_accel(b.pos, &sources, Some(b.id));
+            }
+        }
+    }
+
+    pub fn raycast_planets(&self, origin: DVec3, dir: DVec3, max_dist: f64) -> Option<SurfaceHit> {
+        let n_dir = dir.normalize_or_zero();
+        if n_dir.length_squared() < 1e-4 {
             return None;
         }
-        let mut best: Option<RaycastResult> = None;
-        let mut best_dist = max_dist as f32;
-
+        let mut best: Option<SurfaceHit> = None;
         for b in &self.bodies {
-            let Some(vol) = &b.voxel_volume else {
+            if !b.alive {
+                continue;
+            }
+            let Some(pl) = &b.planet else {
                 continue;
             };
-            // Quick bounding-sphere reject before DDA
-            let rel = world_origin - b.pos;
-            let bound = vol.peak_radius_m as f64 + (vol.voxel_size as f64) * 5.0;
-            let proj = rel.dot(dir);
-            let perp2 = rel.length_squared() - proj * proj;
-            if perp2 > bound * bound && rel.length_squared() > bound * bound {
-                continue;
-            }
-            if proj > 0.0 && rel.length_squared() > bound * bound {
-                continue;
-            }
-
-            let inv_rot = b.rot.inverse();
-            let local_origin = (inv_rot * rel).as_vec3();
-            let local_dir = (inv_rot * dir).as_vec3().normalize_or_zero();
-            if let Some(hit) = vol.raycast_voxel(local_origin, local_dir, best_dist) {
-                if hit.distance < best_dist {
-                    best_dist = hit.distance;
-                    let local_hit = local_origin + local_dir * hit.distance;
-                    let world_hit_pos = b.local_to_world_pos(local_hit);
-                    let world_normal = (b.rot * hit.normal.as_dvec3()).normalize_or_zero();
-                    best = Some(RaycastResult {
+            let local_origin = b.world_to_local_pos(origin);
+            let local_dir = b.world_to_local_dir(n_dir);
+            if let Some((dist, local_hit, local_nrm)) =
+                pl.raycast_surface(local_origin, local_dir, max_dist as f32)
+            {
+                let d64 = dist as f64;
+                if best.as_ref().map_or(true, |cur| d64 < cur.distance) {
+                    best = Some(SurfaceHit {
                         body_id: b.id,
-                        hit,
-                        world_hit_pos,
-                        world_normal,
+                        world_pos: b.local_to_world_pos(local_hit),
+                        world_normal: (b.rot * local_nrm.as_dvec3()).normalize_or_zero(),
+                        local_dir: local_hit.normalize_or_zero(),
+                        distance: d64,
                     });
                 }
             }
@@ -1317,64 +386,691 @@ impl SolarSystem {
         best
     }
 
-    pub fn dig_voxel(
-        &mut self,
-        body_id: usize,
-        coord: IVec3,
-        normal: IVec3,
-    ) -> Result<(BlockId, Vec<IVec3>), &'static str> {
-        let Some(body) = self.bodies.get_mut(body_id) else {
-            return Err("invalid_body");
+    /// Detonates a nuclear or planet-cracker bomb at `local_dir` on `body_id`, carving a real
+    /// crater + rim + molten lava pool + expanding shockwave + orbital ballistic ejecta!
+    pub fn detonate_bomb(&mut self, body_id: usize, local_dir: Vec3, bomb: BombKind) -> bool {
+        let scale = self.bomb_yield_scale.clamp(0.4, 3.0);
+        let Some(b) = self.bodies.iter_mut().find(|b| b.id == body_id && b.alive) else {
+            return false;
         };
-        let b_pos = body.pos;
-        let b_vel = body.vel;
-        let b_rot = body.rot;
-        let Some(vol) = body.voxel_volume.as_mut() else {
-            return Err("no_voxels");
+        let Some(pl) = b.planet.as_mut() else {
+            return false;
         };
-        let vs = vol.voxel_size;
-        let res = vol.dig_voxel(coord)?;
-        let (dug_block, _dirty) = &res;
-        self.dug_total += 1;
-        self.last_status_msg = format!("Excavated {} on {}", dug_block.display_name(), body.name);
 
-        // Spawn 2 buoyant physical voxel chunks obeying gravity around this world
-        let local_center = coord.as_vec3() * vs;
-        let local_n = normal.as_vec3().normalize_or_zero();
-        for k in 0..2 {
-            let side = if k == 0 { 1.0 } else { -1.0 };
-            let perp = Vec3::new(local_n.z * side, 0.35, -local_n.x * side);
-            let world_p = b_pos + b_rot * (local_center + local_n * (vs * 0.6)).as_dvec3();
-            let world_v = b_vel
-                + (b_rot * (local_n * 3.4 + perp * 1.4).as_dvec3());
-            self.props.push(DynamicProp {
-                pos: world_p,
-                vel: world_v,
+        let (rad_frac, depth_frac, heat_k, frag_count, eject_speed) = match bomb {
+            BombKind::Thermonuclear => (0.14 * scale, 0.075 * scale, 2200.0 * scale, 18usize, 14.0),
+            BombKind::GiantPlanetCracker => {
+                (0.32 * scale, 0.18 * scale, 4100.0 * scale, 44usize, 26.0)
+            }
+        };
+
+        let crater_r = (b.base_radius_m * rad_frac).clamp(5.0, b.base_radius_m * 0.75);
+        let depth = (b.base_radius_m * depth_frac).clamp(2.5, b.base_radius_m * 0.42);
+        pl.apply_crater_impact(local_dir, crater_r, depth, heat_k);
+
+        let hit_local = pl.local_point_on_surface(local_dir);
+        let world_pos = b.local_to_world_pos(hit_local);
+        let world_nrm = (b.rot * local_dir.as_dvec3()).normalize_or_zero();
+        let body_vel = b.vel;
+        // Recoil impulse on planet inversely proportional to mass
+        b.vel -= world_nrm * ((crater_r as f64 * 0.35) / b.mass.max(20.0));
+        let b_id = b.id;
+        let b_name = b.name.clone();
+
+        // Spawn explosion flash
+        self.pending_flashes.push(ExplosionFlash {
+            world_pos,
+            world_normal: world_nrm,
+            color: match bomb {
+                BombKind::Thermonuclear => [1.0, 0.68, 0.22, 0.98],
+                BombKind::GiantPlanetCracker => [1.0, 0.38, 0.82, 1.0],
+            },
+            particle_count: frag_count + 14,
+            base_speed: eject_speed * 0.8,
+            size: (crater_r * 0.22).clamp(0.8, 7.5),
+            lifetime: 1.35,
+        });
+
+        // Spawn ballistic incandescent ejecta particles
+        let ref_v = if world_nrm.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+        let t1 = world_nrm.cross(ref_v).normalize();
+        let t2 = world_nrm.cross(t1).normalize();
+        for i in 0..frag_count {
+            let h1 = ((i as f32 * 0.618_034 + self.sim_time as f32 * 1.7).fract()).abs();
+            let h2 = (((i + 3) as f32 * 0.381_966).fract()).abs();
+            let phi = h1 * std::f32::consts::TAU;
+            let spread = 0.22 + h2 * 0.95;
+            let cone_dir = (world_nrm + (t1 * (phi.cos() as f64) + t2 * (phi.sin() as f64)) * (spread as f64))
+                .normalize();
+            let spd = (eject_speed as f64) * (0.55 + h1 as f64 * 1.15) * (scale as f64);
+            self.debris.push(DebrisParticle {
+                pos: world_pos + world_nrm * (1.2 + (i % 3) as f64 * 0.6),
+                vel: body_vel + cone_dir * spd,
                 rot: DQuat::IDENTITY,
-                ang_vel: Vec3::new(3.1 * side, 4.4, -2.6 * side),
-                block: *dug_block,
-                size: vs * 0.42,
-                ttl: 5.5,
+                ang_vel: Vec3::new((h1 - 0.5) * 6.0, (h2 - 0.5) * 6.0, (h1 * h2 - 0.25) * 6.0),
+                mass: 0.18 * (scale as f64),
+                radius: (0.65 + h2 * 1.45) * (crater_r * 0.045).clamp(0.5, 2.2),
+                temp_k: (2100.0 + h1 * 1800.0).min(4500.0),
+                base_color: [0.36, 0.28, 0.22],
+                age: 0.0,
+                max_age: 26.0,
+                source_body_id: b_id,
+                is_molten: true,
+                is_impactor: false,
             });
         }
-        Ok(res)
+
+        self.push_event(format!(
+            "{} hit {} (crater Ø {:.0}m)",
+            bomb.label(),
+            b_name,
+            crater_r * 2.0
+        ));
+        true
     }
 
-    pub fn place_voxel(
-        &mut self,
-        body_id: usize,
-        coord: IVec3,
-        block: BlockId,
-    ) -> Result<Vec<IVec3>, &'static str> {
-        let Some(body) = self.bodies.get_mut(body_id) else {
-            return Err("invalid_body");
+    pub fn launch_asteroid(&mut self, origin: DVec3, dir: DVec3, base_speed: f64, radius: f32) {
+        let d = dir.normalize_or_zero();
+        if d.length_squared() < 1e-4 {
+            return;
+        }
+        let spd = base_speed * (self.projectile_speed_scale.clamp(0.4, 3.0) as f64);
+        // Inherit orbital velocity of nearest planet so aimed shots stay on target!
+        let near_i = self.dominant_body_index(origin);
+        let ref_vel = self
+            .bodies
+            .get(near_i)
+            .filter(|b| b.kind != BodyKind::Star && b.pos.distance(origin) < 600.0)
+            .map_or(DVec3::ZERO, |b| b.vel);
+
+        let r = radius.clamp(2.5, 16.0);
+        self.debris.push(DebrisParticle {
+            pos: origin + d * 4.0,
+            vel: ref_vel + d * spd,
+            rot: DQuat::IDENTITY,
+            ang_vel: Vec3::new(1.8, 2.9, -1.3),
+            mass: (r as f64).powi(3) * 0.045,
+            radius: r,
+            temp_k: 420.0,
+            base_color: [0.46, 0.44, 0.42],
+            age: 0.0,
+            max_age: 45.0,
+            source_body_id: usize::MAX,
+            is_molten: false,
+            is_impactor: true,
+        });
+        self.push_event(format!("Launched Asteroid (Ø {:.0}m, {:.0} m/s)", r * 2.0, spd));
+    }
+
+    pub fn launch_rogue_planet(&mut self, origin: DVec3, dir: DVec3, base_speed: f64, radius_m: f32) {
+        let d = dir.normalize_or_zero();
+        if d.length_squared() < 1e-4 {
+            return;
+        }
+        let spd = base_speed * (self.projectile_speed_scale.clamp(0.4, 3.0) as f64);
+        let near_i = self.dominant_body_index(origin);
+        let ref_vel = self
+            .bodies
+            .get(near_i)
+            .filter(|b| b.kind != BodyKind::Star && b.pos.distance(origin) < 900.0)
+            .map_or(DVec3::ZERO, |b| b.vel);
+
+        let r = radius_m.clamp(24.0, 75.0);
+        let mass = ((r as f64 / 95.0).powi(3) * 980.0).clamp(42.0, 780.0);
+        let new_id = self.bodies.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        let name = format!("Rogue-{}", new_id);
+        self.bodies.push(CelestialBody {
+            id: new_id,
+            name: name.clone(),
+            subtitle: "Colliding Dwarf Planet",
+            kind: BodyKind::RoguePlanet,
+            parent_id: None,
+            alive: true,
+            pos: origin + d * (r as f64 + 12.0),
+            vel: ref_vel + d * spd,
+            acc: DVec3::ZERO,
+            rot: DQuat::IDENTITY,
+            spin_axis: DVec3::new(0.25, 0.94, 0.22).normalize(),
+            spin_rate: 0.14,
+            mass,
+            base_radius_m: r,
+            atmosphere_color: [1.0, 0.48, 0.22, 0.62],
+            planet: Some(CubeSpherePlanet::generate(
+                PlanetArchetype::Volcanic,
+                r,
+                &self.config,
+                900 + new_id as u64 * 37,
+            )),
+            roche_stress: 0.0,
+            trail: VecDeque::new(),
+            trail_accum: 0.0,
+        });
+        self.recompute_body_accelerations();
+        self.push_event(format!("Launched {} (Ø {:.0}m)", name, r * 2.0));
+    }
+
+    /// Spawns a dramatic Mars-sized rogue planet "Theia" on an oblique collision trajectory
+    /// with Terra Minor (~4.5 sim seconds to impact), ideal for testing tidal stretching & rings!
+    pub fn spawn_collision_scenario(&mut self) -> Option<usize> {
+        let terra_idx = self
+            .bodies
+            .iter()
+            .position(|b| b.id == 2 && b.alive)
+            .or_else(|| {
+                self.bodies
+                    .iter()
+                    .position(|b| b.alive && b.kind == BodyKind::Planet)
+            })?;
+        let t_pos = self.bodies[terra_idx].pos;
+        let t_vel = self.bodies[terra_idx].vel;
+        let t_r = self.bodies[terra_idx].base_radius_m;
+
+        // Slightly offset normal vector produces an oblique giant-impact splash + orbiting ring
+        let approach = DVec3::new(-0.82, 0.18, 0.54).normalize();
+        let impact_offset = DVec3::new(0.15, 0.22, 0.96).normalize() * (t_r as f64 * 0.42);
+        let spawn_pos = t_pos + approach * ((t_r as f64) * 3.1) + impact_offset;
+        let spawn_vel = t_vel - approach * 44.0;
+        let theia_r = (t_r * 0.56).clamp(24.0, 62.0);
+        let theia_mass = (self.bodies[terra_idx].mass * 0.24).max(85.0);
+        let new_id = self.bodies.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+
+        self.bodies.push(CelestialBody {
+            id: new_id,
+            name: "Theia".to_string(),
+            subtitle: "Protoplanet Impactor",
+            kind: BodyKind::RoguePlanet,
+            parent_id: None,
+            alive: true,
+            pos: spawn_pos,
+            vel: spawn_vel,
+            acc: DVec3::ZERO,
+            rot: DQuat::IDENTITY,
+            spin_axis: DVec3::new(0.2, 0.96, 0.18).normalize(),
+            spin_rate: 0.18,
+            mass: theia_mass,
+            base_radius_m: theia_r,
+            atmosphere_color: [1.0, 0.52, 0.24, 0.65],
+            planet: Some(CubeSpherePlanet::generate(
+                PlanetArchetype::Molten,
+                theia_r,
+                &self.config,
+                777 + new_id as u64,
+            )),
+            roche_stress: 0.0,
+            trail: VecDeque::new(),
+            trail_accum: 0.0,
+        });
+        self.recompute_body_accelerations();
+        self.push_event(format!(
+            "Collision alert: Theia approaching {} at 44 m/s!",
+            self.bodies[terra_idx].name
+        ));
+        Some(new_id)
+    }
+
+    pub fn step(&mut self, dt_raw: f64) {
+        if dt_raw <= 0.0 {
+            return;
+        }
+        let dt_total = dt_raw.min(0.2);
+        let sub_steps = if dt_total > 0.04 { 3 } else { 2 };
+        let h = dt_total / (sub_steps as f64);
+
+        for _ in 0..sub_steps {
+            self.step_substep(h);
+        }
+    }
+
+    fn step_substep(&mut self, h: f64) {
+        self.sim_time += h;
+
+        // 1. Velocity-Verlet first half: position + spin update
+        for b in &mut self.bodies {
+            if !b.alive {
+                continue;
+            }
+            if b.kind != BodyKind::Star {
+                b.pos += b.vel * h + b.acc * (0.5 * h * h);
+            }
+            let drot = DQuat::from_axis_angle(b.spin_axis, b.spin_rate * h);
+            b.rot = (drot * b.rot).normalize();
+            b.trail_accum += h;
+            if b.trail_accum >= 0.35 && b.kind != BodyKind::Star {
+                b.trail_accum = 0.0;
+                b.trail.push_back(b.pos);
+                while b.trail.len() > 140 {
+                    b.trail.pop_front();
+                }
+            }
+        }
+
+        // 2. Mutual gravity accelerations at new positions & velocity completion
+        let sources = self.gravity_sources();
+        for b in &mut self.bodies {
+            if !b.alive || b.kind == BodyKind::Star {
+                continue;
+            }
+            let new_acc = compute_gravity_accel(b.pos, &sources, Some(b.id));
+            b.vel += (b.acc + new_acc) * (0.5 * h);
+            b.acc = new_acc;
+        }
+
+        // 3. Tidal stretching, Roche disruption, and planetary collisions
+        self.resolve_tides_and_collisions(h);
+
+        // 4. Advance planetary surface cooling, shockwaves & ocean boiling
+        for b in &mut self.bodies {
+            if b.alive {
+                if let Some(pl) = b.planet.as_mut() {
+                    pl.step_thermal_and_shockwaves(h as f32);
+                }
+            }
+        }
+
+        // 5. Advance SPH debris particles + apply debris impact craters
+        let impacts = self.step_debris_internal(h);
+        for ev in impacts {
+            self.apply_debris_impact(ev);
+        }
+
+        // 6. Check if a bound orbital debris cluster can coalesce into a new moon
+        self.check_moon_coalescence();
+    }
+
+    fn step_debris_internal(&mut self, h: f64) -> Vec<DebrisImpactEvent> {
+        let sources = self.gravity_sources();
+        let max_particles = if cfg!(target_arch = "wasm32") {
+            320
+        } else {
+            650
         };
-        let Some(vol) = body.voxel_volume.as_mut() else {
-            return Err("no_voxels");
+        let colliders: Vec<BodyCollider<'_>> = self
+            .bodies
+            .iter()
+            .filter(|b| b.alive)
+            .map(|b| BodyCollider {
+                id: b.id,
+                pos: b.pos,
+                vel: b.vel,
+                rot: b.rot,
+                radius_m: b.base_radius_m,
+                planet: b.planet.as_ref(),
+            })
+            .collect();
+        step_debris_sph(&mut self.debris, h, &sources, &colliders, max_particles)
+    }
+
+    fn apply_debris_impact(&mut self, ev: DebrisImpactEvent) {
+        let Some(b) = self.bodies.iter_mut().find(|b| b.id == ev.body_id && b.alive) else {
+            return;
         };
-        let res = vol.place_voxel(coord, block)?;
-        self.placed_total += 1;
-        self.last_status_msg = format!("Placed {} on {}", block.display_name(), body.name);
-        Ok(res)
+        // Momentum & mass conservation
+        let new_mass = (b.mass + ev.mass).max(1.0);
+        b.vel = (b.vel * b.mass + (b.vel + ev.impact_vel) * ev.mass) / new_mass;
+        b.mass = new_mass;
+
+        let speed_ratio = (ev.impact_speed / 28.0).clamp(0.2, 2.5);
+        let crater_r = (ev.radius * (1.8 + speed_ratio)).clamp(2.2, b.base_radius_m * 0.34);
+        let depth = (crater_r * 0.42).clamp(1.0, b.base_radius_m * 0.18);
+        let spike_k = if ev.is_impactor {
+            (1800.0 * speed_ratio).clamp(800.0, 3600.0)
+        } else {
+            (ev.temp_k * 0.45 * speed_ratio).clamp(250.0, 2200.0)
+        };
+
+        if let Some(pl) = b.planet.as_mut() {
+            if ev.impact_speed > 8.0 || ev.is_impactor {
+                pl.apply_crater_impact(ev.local_dir, crater_r, depth, spike_k);
+            }
+        }
+
+        if ev.is_impactor {
+            self.pending_flashes.push(ExplosionFlash {
+                world_pos: ev.world_pos,
+                world_normal: ev.world_normal,
+                color: [1.0, 0.58, 0.18, 0.96],
+                particle_count: 26,
+                base_speed: ev.impact_speed.clamp(10.0, 38.0),
+                size: (ev.radius * 0.45).clamp(1.0, 6.0),
+                lifetime: 1.15,
+            });
+            // Impactor splashes incandescent secondary ejecta
+            let ref_v = if ev.world_normal.y.abs() > 0.9 {
+                DVec3::X
+            } else {
+                DVec3::Y
+            };
+            let t1 = ev.world_normal.cross(ref_v).normalize();
+            let t2 = ev.world_normal.cross(t1).normalize();
+            let b_vel = b.vel;
+            let b_id = b.id;
+            let b_name = b.name.clone();
+            for k in 0..14 {
+                let phi = (k as f32 / 14.0) * std::f32::consts::TAU;
+                let dir_c = (ev.world_normal
+                    + (t1 * (phi.cos() as f64) + t2 * (phi.sin() as f64)) * 0.65)
+                    .normalize();
+                let spd = (ev.impact_speed as f64 * 0.35 + (k % 4) as f64 * 2.5).clamp(6.0, 24.0);
+                self.debris.push(DebrisParticle {
+                    pos: ev.world_pos + ev.world_normal * 1.4,
+                    vel: b_vel + dir_c * spd,
+                    rot: DQuat::IDENTITY,
+                    ang_vel: Vec3::new(2.0, -3.0, 1.5),
+                    mass: 0.12,
+                    radius: (ev.radius * 0.28).clamp(0.6, 2.2),
+                    temp_k: 2650.0,
+                    base_color: [0.35, 0.25, 0.20],
+                    age: 0.0,
+                    max_age: 22.0,
+                    source_body_id: b_id,
+                    is_molten: true,
+                    is_impactor: false,
+                });
+            }
+            self.push_event(format!(
+                "Asteroid struck {} at {:.0} m/s (crater Ø {:.0}m)",
+                b_name,
+                ev.impact_speed,
+                crater_r * 2.0
+            ));
+        }
+    }
+
+    fn resolve_tides_and_collisions(&mut self, h: f64) {
+        let len = self.bodies.len();
+        let mut shed_spawns: Vec<(usize, DVec3, DVec3, f64, f32)> = Vec::new();
+        let mut collision_pairs: Vec<(usize, usize)> = Vec::new();
+
+        for i in 0..len {
+            if !self.bodies[i].alive {
+                continue;
+            }
+            let mut max_stretch = 0.0_f32;
+            let mut max_stress = 0.0_f32;
+            let mut best_axis_world = Vec3::X;
+            let mut best_primary = None;
+
+            for j in 0..len {
+                if i == j || !self.bodies[j].alive {
+                    continue;
+                }
+                let bi = &self.bodies[i];
+                let bj = &self.bodies[j];
+                let dist = bi.pos.distance(bj.pos);
+                let sum_r = (bi.base_radius_m + bj.base_radius_m) as f64;
+                if i < j && dist < sum_r * 0.96 {
+                    collision_pairs.push((i, j));
+                }
+
+                if bi.kind != BodyKind::Star && bj.mass > bi.mass * 1.15 {
+                    let (axis, stretch, stress) = compute_tidal_stretch(
+                        bi.pos,
+                        bi.mass,
+                        bi.base_radius_m as f64,
+                        bj.pos,
+                        bj.mass,
+                        bj.base_radius_m as f64,
+                    );
+                    if stress > max_stress {
+                        max_stress = stress;
+                    }
+                    if stretch > max_stretch {
+                        max_stretch = stretch;
+                        best_axis_world = axis;
+                        best_primary = Some(j);
+                    }
+                }
+            }
+
+            let bi = &mut self.bodies[i];
+            bi.roche_stress = max_stress;
+            if let Some(pl) = bi.planet.as_mut() {
+                pl.tidal_axis = (bi.rot.inverse() * best_axis_world.as_dvec3())
+                    .as_vec3()
+                    .normalize_or_zero();
+                pl.tidal_stretch = max_stretch;
+            }
+
+            // Inside Roche limit: strip incandescent fragments from elongated tips!
+            if max_stress > 1.05 && bi.kind != BodyKind::Star && bi.mass > 4.0 {
+                if let Some(_pj) = best_primary {
+                    let strip_mass = (bi.mass * 0.04 * h).min(bi.mass * 0.25);
+                    if strip_mass > 0.05 && ((self.sim_time * 12.0) as u64 % 2 == 0) {
+                        let tip_dir = best_axis_world.as_dvec3();
+                        let side = if (self.debris.len() % 2) == 0 { 1.0 } else { -1.0 };
+                        let p_pos = bi.pos + tip_dir * (side * bi.base_radius_m as f64 * 1.08);
+                        let p_vel = bi.vel + tip_dir * (side * 6.5);
+                        shed_spawns.push((bi.id, p_pos, p_vel, strip_mass, 2.2));
+                        bi.mass = (bi.mass - strip_mass).max(1.0);
+                        bi.base_radius_m = (bi.base_radius_m * (1.0 - 0.012 * h as f32)).max(6.0);
+                        if let Some(pl) = bi.planet.as_mut() {
+                            pl.base_radius_m = bi.base_radius_m;
+                            pl.apply_global_heating(80.0 * h as f32, 0.08 * h as f32);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (src_id, pos, vel, mass, r) in shed_spawns {
+            self.debris.push(DebrisParticle {
+                pos,
+                vel,
+                rot: DQuat::IDENTITY,
+                ang_vel: Vec3::new(1.2, 2.1, -1.6),
+                mass,
+                radius: r,
+                temp_k: 1850.0,
+                base_color: [0.35, 0.22, 0.16],
+                age: 0.0,
+                max_age: 40.0,
+                source_body_id: src_id,
+                is_molten: true,
+                is_impactor: false,
+            });
+        }
+
+        for (i, j) in collision_pairs {
+            self.resolve_body_collision(i, j);
+        }
+    }
+
+    fn resolve_body_collision(&mut self, i: usize, j: usize) {
+        if !self.bodies[i].alive || !self.bodies[j].alive {
+            return;
+        }
+        // Survivor is always Star > larger mass body
+        let (surv, imp) = if self.bodies[i].kind == BodyKind::Star {
+            (i, j)
+        } else if self.bodies[j].kind == BodyKind::Star {
+            (j, i)
+        } else if self.bodies[i].mass >= self.bodies[j].mass {
+            (i, j)
+        } else {
+            (j, i)
+        };
+
+        let s_pos = self.bodies[surv].pos;
+        let s_vel = self.bodies[surv].vel;
+        let s_mass = self.bodies[surv].mass;
+        let s_r = self.bodies[surv].base_radius_m;
+        let s_rot = self.bodies[surv].rot;
+        let s_name = self.bodies[surv].name.clone();
+        let s_is_star = self.bodies[surv].kind == BodyKind::Star;
+
+        let i_pos = self.bodies[imp].pos;
+        let i_vel = self.bodies[imp].vel;
+        let i_mass = self.bodies[imp].mass;
+        let i_r = self.bodies[imp].base_radius_m;
+        let i_name = self.bodies[imp].name.clone();
+
+        let rel_vel = i_vel - s_vel;
+        let rel_speed = rel_vel.length();
+        let impact_dir_world = (i_pos - s_pos).normalize_or_zero();
+        let world_hit = s_pos + impact_dir_world * (s_r as f64);
+
+        // Conserve linear momentum and merge fractional mass (remainder goes into molten debris ring)
+        let retained_frac = if s_is_star { 1.0 } else { 0.72 };
+        let absorbed_mass = i_mass * retained_frac;
+        let eject_mass = i_mass * (1.0 - retained_frac);
+        let new_mass = s_mass + absorbed_mass;
+        let new_vel = (s_vel * s_mass + i_vel * i_mass) / (s_mass + i_mass).max(1.0);
+
+        self.bodies[surv].vel = new_vel;
+        self.bodies[surv].mass = new_mass;
+        self.bodies[imp].alive = false;
+
+        if !s_is_star {
+            // Grow radius conservatively by cube-root volume minus excavated mantle
+            let vol_scale = ((s_mass + absorbed_mass * 0.55) / s_mass).cbrt() as f32;
+            let new_r = (s_r * vol_scale).clamp(s_r, s_r * 1.28);
+            self.bodies[surv].base_radius_m = new_r;
+
+            let local_hit_dir = (s_rot.inverse() * impact_dir_world)
+                .as_vec3()
+                .normalize_or_zero();
+            let impact_ke = 0.5 * i_mass * rel_speed * rel_speed;
+            let heat_spike = (impact_ke / (s_mass * 0.25).max(1.0)).clamp(1400.0, 4600.0) as f32;
+
+            if let Some(pl) = self.bodies[surv].planet.as_mut() {
+                pl.base_radius_m = new_r;
+                let basin_r = (i_r * 1.65).clamp(new_r * 0.35, new_r * 0.95);
+                let basin_depth = (i_r * 0.48).clamp(4.0, new_r * 0.35);
+                pl.apply_crater_impact(local_hit_dir, basin_r, basin_depth, heat_spike);
+                pl.apply_global_heating(heat_spike * 0.22, 0.32);
+            }
+
+            // Spawn a swirling incandescent SPH debris cloud & ring along tangent orbital plane!
+            let tangent = (rel_vel - impact_dir_world * rel_vel.dot(impact_dir_world))
+                .try_normalize()
+                .unwrap_or_else(|| {
+                    let rv = if impact_dir_world.y.abs() > 0.9 {
+                        DVec3::X
+                    } else {
+                        DVec3::Y
+                    };
+                    impact_dir_world.cross(rv).normalize()
+                });
+            let binorm = impact_dir_world.cross(tangent).normalize();
+            let frag_count = if cfg!(target_arch = "wasm32") {
+                120usize
+            } else {
+                200usize
+            };
+            let frag_mass = (eject_mass / frag_count as f64).max(0.15);
+            let circ_v = (GRAVITY_G * new_mass / ((new_r as f64) * 1.65)).sqrt();
+
+            for k in 0..frag_count {
+                let u = ((k as f32 * 0.618_034).fract()).abs();
+                let v = (((k + 7) as f32 * 0.754_877).fract()).abs();
+                let phi = u * std::f32::consts::TAU;
+                let radial_out = (impact_dir_world * (0.65 + (v as f64) * 0.55)
+                    + (tangent * (phi.cos() as f64) + binorm * (phi.sin() as f64)) * 0.85)
+                    .normalize();
+                let dist_out = (new_r as f64) * (1.12 + (u as f64) * 0.85);
+                let orb_dir = radial_out.cross(binorm).try_normalize().unwrap_or(tangent);
+                let frag_v = new_vel
+                    + orb_dir * (circ_v * (0.82 + 0.36 * v as f64))
+                    + radial_out * (rel_speed * 0.14 * (0.4 + u as f64));
+                self.debris.push(DebrisParticle {
+                    pos: s_pos + radial_out * dist_out,
+                    vel: frag_v,
+                    rot: DQuat::IDENTITY,
+                    ang_vel: Vec3::new((u - 0.5) * 4.5, (v - 0.5) * 4.5, (u * v - 0.25) * 4.5),
+                    mass: frag_mass,
+                    radius: (1.4 + v * 3.4).clamp(1.2, 5.5),
+                    temp_k: (2400.0 + u * 1900.0).min(4500.0),
+                    base_color: [0.38, 0.24, 0.16],
+                    age: 0.0,
+                    max_age: 65.0,
+                    source_body_id: self.bodies[surv].id,
+                    is_molten: true,
+                    is_impactor: false,
+                });
+            }
+        }
+
+        self.pending_flashes.push(ExplosionFlash {
+            world_pos: world_hit,
+            world_normal: impact_dir_world,
+            color: [1.0, 0.72, 0.28, 1.0],
+            particle_count: 85,
+            base_speed: (rel_speed as f32 * 0.85).clamp(16.0, 65.0),
+            size: (i_r * 0.28).clamp(2.5, 11.0),
+            lifetime: 1.8,
+        });
+
+        self.push_event(format!(
+            "GIANT IMPACT: {} collided with {} ({:.0} m/s)!",
+            i_name, s_name, rel_speed
+        ));
+    }
+
+    fn check_moon_coalescence(&mut self) {
+        if self.bodies.len() >= 14 {
+            return;
+        }
+        let colliders: Vec<BodyCollider<'_>> = self
+            .bodies
+            .iter()
+            .filter(|b| b.alive)
+            .map(|b| BodyCollider {
+                id: b.id,
+                pos: b.pos,
+                vel: b.vel,
+                rot: b.rot,
+                radius_m: b.base_radius_m,
+                planet: b.planet.as_ref(),
+            })
+            .collect();
+        let Some((host_id, com_pos, com_vel, total_m, moon_r, consumed_indices)) =
+            detect_coalescing_moon_cluster(&self.debris, &colliders)
+        else {
+            return;
+        };
+
+        // Remove consumed particles in reverse index order
+        let mut sorted = consumed_indices;
+        sorted.sort_unstable();
+        sorted.dedup();
+        for idx in sorted.into_iter().rev() {
+            if idx < self.debris.len() {
+                self.debris.swap_remove(idx);
+            }
+        }
+
+        let new_id = self.bodies.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        let moon_names = ["Selene", "Luna-II", "Phaethon", "Aegis", "Nyx"];
+        let name = moon_names[(self.next_moon_seq as usize - 1) % moon_names.len()].to_string();
+        self.next_moon_seq += 1;
+
+        self.bodies.push(CelestialBody {
+            id: new_id,
+            name: name.clone(),
+            subtitle: "Coalesced Impact Moon",
+            kind: BodyKind::Moon,
+            parent_id: Some(host_id),
+            alive: true,
+            pos: com_pos,
+            vel: com_vel,
+            acc: DVec3::ZERO,
+            rot: DQuat::IDENTITY,
+            spin_axis: DVec3::Y,
+            spin_rate: 0.14,
+            mass: total_m.max(12.0),
+            base_radius_m: moon_r,
+            atmosphere_color: [1.0, 0.56, 0.24, 0.55],
+            planet: Some(CubeSpherePlanet::generate(
+                PlanetArchetype::Molten,
+                moon_r,
+                &self.config,
+                1200 + new_id as u64,
+            )),
+            roche_stress: 0.0,
+            trail: VecDeque::new(),
+            trail_accum: 0.0,
+        });
+        self.recompute_body_accelerations();
+        self.push_event(format!("Debris coalesced into new moon {}!", name));
     }
 }

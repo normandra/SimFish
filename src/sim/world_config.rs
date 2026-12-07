@@ -8,32 +8,25 @@ pub enum DetailLevel {
 impl DetailLevel {
     pub fn label(self) -> &'static str {
         match self {
-            DetailLevel::Compact => "Compact (Fast)",
-            DetailLevel::Standard => "Standard (Fine)",
-            DetailLevel::Fine => "Ultra Fine",
+            DetailLevel::Compact => "Compact (Mobile)",
+            DetailLevel::Standard => "Standard",
+            DetailLevel::Fine => "Ultra",
         }
     }
 
-    pub fn voxel_scale(self) -> f32 {
+    pub fn face_grid_res(self) -> usize {
         match self {
-            DetailLevel::Compact => 1.30,
-            DetailLevel::Standard => 1.0,
-            DetailLevel::Fine => 0.85,
+            DetailLevel::Compact => 64,
+            DetailLevel::Standard => 88,
+            DetailLevel::Fine => 112,
         }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StartEra {
-    Dawn,
-    Settled,
-}
-
-impl StartEra {
-    pub fn label(self) -> &'static str {
+    pub fn max_quadtree_depth(self) -> u8 {
         match self {
-            StartEra::Dawn => "Dawn of Civilization",
-            StartEra::Settled => "Established Village",
+            DetailLevel::Compact => 2,
+            DetailLevel::Standard => 3,
+            DetailLevel::Fine => 4,
         }
     }
 }
@@ -43,10 +36,6 @@ pub struct WorldGenConfig {
     pub seed: u64,
     pub wetness: f32,
     pub planet_scale: f32,
-    pub start_humans: usize,
-    pub start_animals: usize,
-    pub start_trees_density: f32,
-    pub start_era: StartEra,
     pub detail: DetailLevel,
 }
 
@@ -56,10 +45,6 @@ impl Default for WorldGenConfig {
             seed: 42,
             wetness: 0.52,
             planet_scale: 1.0,
-            start_humans: 8,
-            start_animals: 12,
-            start_trees_density: 1.0,
-            start_era: StartEra::Dawn,
             detail: DetailLevel::Standard,
         }
     }

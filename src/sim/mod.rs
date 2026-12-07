@@ -1,11 +1,4 @@
-pub mod colonist;
-pub mod flora;
-pub mod goap;
+pub mod debris_sph;
 pub mod gravity;
-pub mod society;
 pub mod solar_system;
-pub mod tech;
-pub mod vehicles;
-pub mod weather;
-pub mod wildlife;
 pub mod world_config;

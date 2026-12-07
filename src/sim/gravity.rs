@@ -1,22 +1,24 @@
-use glam::{DQuat, DVec3, Vec3};
-
-use crate::voxel::block::BlockId;
-use crate::voxel::volume::PlanetVoxelVolume;
+use glam::{DVec3, Vec3};
 
 pub const GRAVITY_G: f64 = 1.0;
 
 #[derive(Clone, Debug)]
 pub struct GravitySource {
+    pub body_id: usize,
     pub pos: DVec3,
     pub mass: f64,
     pub min_radius: f64,
 }
 
 #[inline]
-pub fn compute_gravity_accel(world_pos: DVec3, sources: &[GravitySource], ignore_idx: Option<usize>) -> DVec3 {
+pub fn compute_gravity_accel(
+    world_pos: DVec3,
+    sources: &[GravitySource],
+    ignore_body_id: Option<usize>,
+) -> DVec3 {
     let mut accel = DVec3::ZERO;
-    for (idx, src) in sources.iter().enumerate() {
-        if ignore_idx == Some(idx) {
+    for src in sources {
+        if ignore_body_id == Some(src.body_id) {
             continue;
         }
         let to_body = src.pos - world_pos;
@@ -31,62 +33,42 @@ pub fn compute_gravity_accel(world_pos: DVec3, sources: &[GravitySource], ignore
     accel
 }
 
-#[derive(Clone, Debug)]
-pub struct DynamicProp {
-    pub pos: DVec3,
-    pub vel: DVec3,
-    pub rot: DQuat,
-    pub ang_vel: Vec3,
-    pub block: BlockId,
-    pub size: f32,
-    pub ttl: f32,
+/// Computes rigid-fluid Roche limit `d = 2.44 * R_primary * (rho_primary / rho_secondary)^(1/3)`.
+#[inline]
+pub fn roche_limit_distance(
+    primary_radius_m: f64,
+    primary_mass: f64,
+    secondary_radius_m: f64,
+    secondary_mass: f64,
+) -> f64 {
+    let v1 = primary_radius_m.powi(3).max(1.0);
+    let v2 = secondary_radius_m.powi(3).max(1.0);
+    let rho1 = (primary_mass / v1).max(1e-6);
+    let rho2 = (secondary_mass / v2).max(1e-6);
+    2.44 * primary_radius_m * (rho1 / rho2).cbrt().clamp(0.5, 2.5)
 }
 
-impl DynamicProp {
-    pub fn step(
-        &mut self,
-        dt: f64,
-        sources: &[GravitySource],
-        volumes: &[(usize, DVec3, DQuat, &PlanetVoxelVolume)],
-    ) {
-        self.ttl -= dt as f32;
-        let accel = compute_gravity_accel(self.pos, sources, None);
-        self.vel += accel * dt;
-        self.pos += self.vel * dt;
-        self.rot = DQuat::from_axis_angle(
-            self.ang_vel.normalize_or_zero().as_dvec3(),
-            (self.ang_vel.length() as f64) * dt,
-        ) * self.rot;
+/// Computes normalized tidal stretch intensity (`0.0..=0.45`) and world-space tidal axis
+/// exerted by `other` onto `body`, plus Roche disruption stress (`> 1.0` = tearing apart).
+#[inline]
+pub fn compute_tidal_stretch(
+    body_pos: DVec3,
+    body_mass: f64,
+    body_radius_m: f64,
+    other_pos: DVec3,
+    other_mass: f64,
+    other_radius_m: f64,
+) -> (Vec3, f32, f32) {
+    let delta = other_pos - body_pos;
+    let dist = delta.length().max(body_radius_m + 1.0);
+    let axis = (delta / dist).as_vec3();
 
-        // Collide against the nearest planet's voxel grid in local space
-        let mut best_idx = None;
-        let mut best_d2 = f64::MAX;
-        for (i, (_, b_pos, _, _)) in volumes.iter().enumerate() {
-            let d2 = self.pos.distance_squared(*b_pos);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_idx = Some(i);
-            }
-        }
-        if let Some(vi) = best_idx {
-            let (_, b_pos, b_rot, vol) = volumes[vi];
-            let max_r = (vol.peak_radius_m as f64) + 2.0;
-            if best_d2 <= max_r * max_r {
-                let local_p = (b_rot.inverse() * (self.pos - b_pos)).as_vec3();
-                let v_coord = (local_p / vol.voxel_size).round().as_ivec3();
-                if vol.get_block(v_coord).is_solid() {
-                    let radial = (self.pos - b_pos).normalize_or_zero();
-                    let vn = self.vel.dot(radial);
-                    if vn < 0.0 {
-                        self.vel -= radial * (vn * 1.45);
-                        // Apply friction tangential damping
-                        let v_rad = radial * self.vel.dot(radial);
-                        let v_tan = (self.vel - v_rad) * 0.88;
-                        self.vel = v_rad + v_tan;
-                    }
-                    self.pos += radial * (vol.voxel_size as f64 * 0.65);
-                }
-            }
-        }
-    }
+    let roche = roche_limit_distance(other_radius_m, other_mass, body_radius_m, body_mass);
+    let roche_stress = ((roche / dist) as f32).clamp(0.0, 2.5);
+    // Planets stay spherical at normal orbital radii; strong quadrupole stretching engages
+    // smoothly as bodies approach or enter the Roche disruption zone.
+    let ratio = (other_mass / body_mass.max(1.0)) * (body_radius_m / dist).powi(3);
+    let tide_onset = ((roche_stress - 0.55).max(0.0) * 0.42).clamp(0.0, 0.36);
+    let stretch = tide_onset.max(((ratio * 0.85 - 0.02).max(0.0)) as f32).clamp(0.0, 0.36);
+    (axis, stretch, roche_stress)
 }

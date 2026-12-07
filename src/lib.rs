@@ -1,5 +1,5 @@
+pub mod planet;
 pub mod sim;
-pub mod voxel;
 pub mod camera;
 pub mod render;
 pub mod ui;
