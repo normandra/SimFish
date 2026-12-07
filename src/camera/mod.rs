@@ -28,6 +28,7 @@ pub struct CameraController {
     pub vel: DVec3,
     pub orient: DQuat,
     pub focus_body: usize,
+    pub follow_colonist_id: Option<u64>,
     pub orbit_distance: f64,
     pub orbit_rot: DQuat,
     pub gravity_enabled: bool,
@@ -54,6 +55,7 @@ impl CameraController {
             vel: DVec3::ZERO,
             orient: orbit_rot,
             focus_body: 2, // Start orbiting Terra Minor
+            follow_colonist_id: None,
             orbit_distance: 46.0,
             orbit_rot,
             gravity_enabled: false,
@@ -69,6 +71,7 @@ impl CameraController {
     pub fn focus_on_body(&mut self, body_idx: usize, system: &SolarSystem) {
         if let Some(b) = system.bodies.get(body_idx) {
             self.focus_body = body_idx;
+            self.follow_colonist_id = None;
             let base_r = b.surface_outer_radius();
             self.orbit_distance = match b.id {
                 0 => 145.0,
@@ -80,9 +83,29 @@ impl CameraController {
         }
     }
 
+    pub fn focus_on_colonist(&mut self, colonist_id: u64, system: &SolarSystem) {
+        if let Some(col) = system.colonists.iter().find(|c| c.id == colonist_id && c.alive) {
+            self.focus_body = col.body_id;
+            self.follow_colonist_id = Some(colonist_id);
+            self.orbit_distance = self.orbit_distance.clamp(6.5, 16.0);
+            self.mode = CameraMode::PlanetOrbit;
+            self.match_velocity_enabled = false;
+            self.sync_orbit_pose(system);
+        }
+    }
+
+    pub fn toggle_follow_colonist(&mut self, colonist_id: u64, system: &SolarSystem) {
+        if self.follow_colonist_id == Some(colonist_id) {
+            self.focus_on_body(self.focus_body, system);
+        } else {
+            self.focus_on_colonist(colonist_id, system);
+        }
+    }
+
     pub fn toggle_mode(&mut self, system: &SolarSystem) {
         match self.mode {
             CameraMode::PlanetOrbit => {
+                self.follow_colonist_id = None;
                 self.mode = CameraMode::FreeRoam6Dof;
                 if let Some(b) = system.bodies.get(self.focus_body) {
                     // Inherit current planet orbital velocity on entry so the world stays right beside you!
@@ -120,6 +143,19 @@ impl CameraController {
     }
 
     pub fn sync_orbit_pose(&mut self, system: &SolarSystem) {
+        if let Some(cid) = self.follow_colonist_id {
+            if let Some(col) = system.colonists.iter().find(|c| c.id == cid && c.alive) {
+                if let Some(b) = system.bodies.get(col.body_id) {
+                    let target = b.local_to_world_pos(col.local_pos + col.local_up() * 0.65);
+                    let back = self.orbit_rot * DVec3::Z;
+                    self.pos = target + back * self.orbit_distance;
+                    self.vel = b.vel;
+                    self.orient = self.orbit_rot;
+                    return;
+                }
+            }
+            self.follow_colonist_id = None;
+        }
         if let Some(b) = system.bodies.get(self.focus_body) {
             let back = self.orbit_rot * DVec3::Z;
             self.pos = b.pos + back * self.orbit_distance;
@@ -167,10 +203,14 @@ impl CameraController {
 
                 if input.scroll_delta.abs() > 1e-4 {
                     let factor = (1.0 - (input.scroll_delta as f64) * 0.11).clamp(0.75, 1.35);
-                    let min_z = system
-                        .bodies
-                        .get(self.focus_body)
-                        .map_or(18.0, |b| b.surface_outer_radius() + 3.5);
+                    let min_z = if self.follow_colonist_id.is_some() {
+                        3.5
+                    } else {
+                        system
+                            .bodies
+                            .get(self.focus_body)
+                            .map_or(18.0, |b| b.surface_outer_radius() + 3.5)
+                    };
                     self.orbit_distance = (self.orbit_distance * factor).clamp(min_z, 820.0);
                 }
 

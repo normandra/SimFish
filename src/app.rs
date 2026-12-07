@@ -11,7 +11,7 @@ use winit::window::{Window, WindowId};
 use crate::camera::touch::TouchTracker;
 use crate::camera::{CameraController, CameraInput, CameraMode};
 use crate::render::GpuRenderer;
-use crate::sim::solar_system::{RaycastResult, SolarSystem};
+use crate::sim::solar_system::{PickedEntity, RaycastResult, SolarSystem};
 #[cfg(target_arch = "wasm32")]
 use crate::sim::world_config::DetailLevel;
 use crate::sim::world_config::WorldGenConfig;
@@ -47,6 +47,7 @@ pub struct SimAppState {
     pub prev_mouse_pos: Option<[f32; 2]>,
     pub right_dragging: bool,
     pub left_dragging: bool,
+    pub left_press_pos: Option<[f32; 2]>,
     pub scroll_accum: f32,
     pub touch_tracker: TouchTracker,
     pub last_touch_time: Option<Instant>,
@@ -200,6 +201,7 @@ impl SimAppState {
             prev_mouse_pos: None,
             right_dragging: false,
             left_dragging: false,
+            left_press_pos: None,
             scroll_accum: 0.0,
             touch_tracker: TouchTracker::new(),
             last_touch_time: None,
@@ -268,11 +270,11 @@ impl SimAppState {
         }
 
         if let Some(tap_logical) = self.touch_tracker.on_touch(id, phase, logical_pos, false) {
+            let sz = self.renderer.size;
+            let vp = [sz[0] as f32, sz[1] as f32];
+            let fb_tap = [tap_logical[0] * ppp, tap_logical[1] * ppp];
+            let (orig, dir) = self.camera.screen_ray(fb_tap, vp);
             if self.ui_state.dig_mode {
-                let sz = self.renderer.size;
-                let vp = [sz[0] as f32, sz[1] as f32];
-                let fb_tap = [tap_logical[0] * ppp, tap_logical[1] * ppp];
-                let (orig, dir) = self.camera.screen_ray(fb_tap, vp);
                 if let Some(hit) = self.system.raycast_planets(orig, dir, 140.0) {
                     match self.ui_state.touch_dig_action {
                         TouchDigAction::Break => {
@@ -289,6 +291,11 @@ impl SimAppState {
                         }
                     }
                 }
+            } else {
+                self.ui_state.selected_entity = self.system.pick_entity(orig, dir, 160.0);
+                if self.ui_state.selected_entity.is_none() {
+                    self.camera.follow_colonist_id = None;
+                }
             }
         }
     }
@@ -304,9 +311,19 @@ impl SimAppState {
             }
             UiCommand::MatchNearestVelocity => self.camera.match_nearest_velocity(&self.system),
             UiCommand::SelectPlaceBlock(b) => self.system.selected_place_block = b,
+            UiCommand::SelectEntity(sel) => {
+                self.ui_state.selected_entity = sel.clone();
+                if sel.is_none() {
+                    self.camera.follow_colonist_id = None;
+                }
+            }
+            UiCommand::ToggleFollowColonist(cid) => {
+                self.camera.toggle_follow_colonist(cid, &self.system);
+            }
             UiCommand::RegenerateWorld(cfg) => {
                 self.system = SolarSystem::new(cfg);
                 self.renderer.clear_chunks();
+                self.ui_state.selected_entity = None;
                 self.camera.focus_on_body(2, &self.system);
             }
         }
@@ -446,6 +463,7 @@ impl SimAppState {
             &mut self.system,
             &self.camera,
             self.hovered_hit.as_ref(),
+            self.ui_state.selected_entity.as_ref(),
             self.ui_state.dig_mode,
             &self.egui_ctx,
             (clipped, full_output.textures_delta),
@@ -536,6 +554,29 @@ impl SimAppState {
                     }
                     MouseButton::Left => {
                         self.left_dragging = pressed;
+                        if pressed {
+                            if !egui_resp.consumed && !self.egui_ctx.is_pointer_over_area() {
+                                self.left_press_pos = Some(self.mouse_pos);
+                            } else {
+                                self.left_press_pos = None;
+                            }
+                        } else if let Some(press_p) = self.left_press_pos.take() {
+                            let dx = self.mouse_pos[0] - press_p[0];
+                            let dy = self.mouse_pos[1] - press_p[1];
+                            if !self.ui_state.dig_mode
+                                && (dx * dx + dy * dy).sqrt() <= 6.0
+                                && !egui_resp.consumed
+                            {
+                                let sz = self.renderer.size;
+                                let vp = [sz[0] as f32, sz[1] as f32];
+                                let (orig, dir) = self.camera.screen_ray(self.mouse_pos, vp);
+                                self.ui_state.selected_entity =
+                                    self.system.pick_entity(orig, dir, 160.0);
+                                if self.ui_state.selected_entity.is_none() {
+                                    self.camera.follow_colonist_id = None;
+                                }
+                            }
+                        }
                         if pressed && self.ui_state.dig_mode && !egui_resp.consumed {
                             let sz = self.renderer.size;
                             let vp = [sz[0] as f32, sz[1] as f32];
@@ -578,6 +619,13 @@ impl SimAppState {
                                 KeyCode::KeyG => {
                                     if self.camera.mode == CameraMode::FreeRoam6Dof {
                                         self.camera.gravity_enabled = !self.camera.gravity_enabled;
+                                    }
+                                }
+                                KeyCode::KeyF => {
+                                    if let Some(PickedEntity::Colonist(cid)) =
+                                        self.ui_state.selected_entity
+                                    {
+                                        self.camera.toggle_follow_colonist(cid, &self.system);
                                     }
                                 }
                                 KeyCode::Digit1 => self.camera.focus_on_body(0, &self.system),

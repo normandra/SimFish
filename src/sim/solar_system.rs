@@ -2,8 +2,9 @@ use std::collections::VecDeque;
 
 use glam::{DQuat, DVec3, IVec3, Vec3};
 
+use crate::sim::colonist::{step_colonists, Colonist, StructureKind, WorldStructure};
 use crate::sim::gravity::{compute_gravity_accel, DynamicProp, GravitySource, GRAVITY_G};
-use crate::sim::world_config::WorldGenConfig;
+use crate::sim::world_config::{StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
 use crate::voxel::volume::{PlanetArchetype, PlanetVoxelVolume, VoxelHit};
 
@@ -66,16 +67,34 @@ pub struct RaycastResult {
     pub world_normal: DVec3,
 }
 
+#[derive(Clone, Debug)]
+pub enum PickedEntity {
+    Colonist(u64),
+    Structure(u64),
+}
+
+#[derive(Clone, Debug)]
+pub struct HistoryEntry {
+    pub day: u32,
+    pub summary: String,
+    pub entity_id: Option<u64>,
+}
+
 pub struct SolarSystem {
     pub config: WorldGenConfig,
     pub bodies: Vec<CelestialBody>,
     pub props: Vec<DynamicProp>,
+    pub colonists: Vec<Colonist>,
+    pub structures: Vec<WorldStructure>,
+    pub history: VecDeque<HistoryEntry>,
+    pub next_entity_id: u64,
     pub sim_time: f64,
     pub day_count: u32,
     pub selected_place_block: BlockId,
     pub last_status_msg: String,
     pub dug_total: u64,
     pub placed_total: u64,
+    sim_accum: f64,
 }
 
 impl SolarSystem {
@@ -84,25 +103,47 @@ impl SolarSystem {
             config,
             bodies: Vec::new(),
             props: Vec::new(),
+            colonists: Vec::new(),
+            structures: Vec::new(),
+            history: VecDeque::new(),
+            next_entity_id: 1,
             sim_time: 0.0,
             day_count: 1,
             selected_place_block: BlockId::Stone,
-            last_status_msg: "Free-roam across 4 voxel worlds orbiting Helios".to_string(),
+            last_status_msg: "Colonists settling Terra Minor & orbiting voxel worlds".to_string(),
             dug_total: 0,
             placed_total: 0,
+            sim_accum: 0.0,
         };
         sys.rebuild_all();
         sys
     }
 
+    pub fn push_history(&mut self, summary: impl Into<String>, entity_id: Option<u64>) {
+        self.history.push_front(HistoryEntry {
+            day: self.day_count,
+            summary: summary.into(),
+            entity_id,
+        });
+        while self.history.len() > 80 {
+            self.history.pop_back();
+        }
+    }
+
     pub fn rebuild_all(&mut self) {
         self.bodies.clear();
         self.props.clear();
+        self.colonists.clear();
+        self.structures.clear();
+        self.history.clear();
+        self.next_entity_id = 1;
         self.sim_time = 0.0;
         self.day_count = 1;
         self.dug_total = 0;
         self.placed_total = 0;
+        self.sim_accum = 0.0;
 
+        let p_scale = self.config.planet_scale.clamp(0.75, 1.35);
         let sun_mass = 65_000.0_f64;
 
         // 0: Helios (Central Star)
@@ -137,9 +178,10 @@ impl SolarSystem {
         let dune_tan = dune_off.cross(dune_nrm).normalize();
         let dune_speed = (GRAVITY_G * sun_mass / dune_r).sqrt();
         let dune_vel = dune_tan * dune_speed;
+        let dune_rad = 14.0 * p_scale;
         let dune_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Desert,
-            14.0,
+            dune_rad,
             0.50,
             &self.config,
             101,
@@ -160,7 +202,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(0.08, 1.0, 0.03).normalize(),
             spin_rate: 0.028,
             mass: 2_800.0,
-            base_radius_m: 14.0,
+            base_radius_m: dune_rad,
             atmosphere_color: [0.96, 0.54, 0.28, 0.52],
             voxel_volume: Some(dune_vol),
             trail: VecDeque::from([dune_off]),
@@ -173,9 +215,10 @@ impl SolarSystem {
         let terra_off = DVec3::new(terra_r, 0.0, 0.0);
         let terra_speed = (GRAVITY_G * sun_mass / terra_r).sqrt();
         let terra_vel = DVec3::new(0.0, 0.0, terra_speed);
+        let terra_rad = 20.0 * p_scale;
         let terra_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Temperate,
-            20.0,
+            terra_rad,
             0.50,
             &self.config,
             202,
@@ -196,7 +239,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(0.05, 1.0, -0.04).normalize(),
             spin_rate: 0.016,
             mass: terra_mass,
-            base_radius_m: 20.0,
+            base_radius_m: terra_rad,
             atmosphere_color: [0.36, 0.72, 0.98, 0.64],
             voxel_volume: Some(terra_vol),
             trail: VecDeque::from([terra_off]),
@@ -214,9 +257,10 @@ impl SolarSystem {
         let ember_rel_vel = ember_tan * ember_rel_speed;
         let ember_pos = terra_off + ember_off;
         let ember_vel = terra_vel + ember_rel_vel;
+        let ember_rad = 8.5 * p_scale;
         let ember_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Volcanic,
-            8.5,
+            ember_rad,
             0.45,
             &self.config,
             303,
@@ -237,7 +281,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(-0.10, 1.0, 0.06).normalize(),
             spin_rate: 0.036,
             mass: ember_mass,
-            base_radius_m: 8.5,
+            base_radius_m: ember_rad,
             atmosphere_color: [0.98, 0.34, 0.12, 0.56],
             voxel_volume: Some(ember_vol),
             trail: VecDeque::from([ember_pos]),
@@ -252,9 +296,10 @@ impl SolarSystem {
         let rime_tan = rime_off.cross(rime_nrm).normalize();
         let rime_speed = (GRAVITY_G * sun_mass / rime_r).sqrt();
         let rime_vel = rime_tan * rime_speed;
+        let rime_rad = 16.0 * p_scale;
         let rime_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Glacial,
-            16.0,
+            rime_rad,
             0.50,
             &self.config,
             404,
@@ -275,7 +320,7 @@ impl SolarSystem {
             spin_axis: DVec3::new(0.02, 1.0, 0.09).normalize(),
             spin_rate: 0.014,
             mass: 3_600.0,
-            base_radius_m: 16.0,
+            base_radius_m: rime_rad,
             atmosphere_color: [0.58, 0.80, 1.0, 0.58],
             voxel_volume: Some(rime_vol),
             trail: VecDeque::from([rime_off]),
@@ -292,6 +337,62 @@ impl SolarSystem {
                 self.bodies[i].rel_acc = a;
                 self.bodies[i].acc = a;
             }
+        }
+
+        // Spawn autonomous colonists on Terra Minor (body 2)
+        if let Some(terra_vol) = self.bodies.get(2).and_then(|b| b.voxel_volume.as_ref()) {
+            let count = self.config.start_humans.clamp(1, 32);
+            for idx in 0..count {
+                let id = self.next_entity_id;
+                self.next_entity_id += 1;
+                let c = Colonist::spawn_initial(id, idx, 2, terra_vol, &self.config);
+                self.colonists.push(c);
+            }
+            if self.config.start_era == StartEra::Settled && !self.colonists.is_empty() {
+                let base_dir = self.colonists[0].local_pos.normalize_or_zero();
+                let hearth_r = terra_vol.ground_radius_at_dir(base_dir);
+                let fid = self.next_entity_id;
+                self.next_entity_id += 1;
+                self.structures.push(WorldStructure {
+                    id: fid,
+                    body_id: 2,
+                    kind: StructureKind::Campfire,
+                    local_pos: base_dir * (hearth_r + 0.04),
+                    normal: base_dir,
+                    builder_id: Some(self.colonists[0].id),
+                    tribe_id: None,
+                    built_day: 1,
+                    label: "Founders' Hearth".to_string(),
+                    epitaph: String::new(),
+                    progress: 1.0,
+                });
+                let sid_dir = (base_dir + Vec3::new(0.14, 0.06, -0.10)).normalize();
+                let sh_dir = terra_vol.find_dry_land_dir(sid_dir);
+                let sh_r = terra_vol.ground_radius_at_dir(sh_dir);
+                let sh_id = self.next_entity_id;
+                self.next_entity_id += 1;
+                self.structures.push(WorldStructure {
+                    id: sh_id,
+                    body_id: 2,
+                    kind: StructureKind::Shelter,
+                    local_pos: sh_dir * (sh_r + 0.04),
+                    normal: sh_dir,
+                    builder_id: Some(self.colonists[0].id),
+                    tribe_id: None,
+                    built_day: 1,
+                    label: "First Longhouse".to_string(),
+                    epitaph: String::new(),
+                    progress: 1.0,
+                });
+            }
+            self.push_history(
+                format!(
+                    "{} pioneers landed on Terra Minor ({})",
+                    count,
+                    self.config.start_era.label()
+                ),
+                self.colonists.first().map(|c| c.id),
+            );
         }
     }
 
@@ -338,6 +439,94 @@ impl SolarSystem {
 
         self.sim_time += dt_total;
         self.day_count = 1 + (self.sim_time / 24.0) as u32;
+
+        // Tick colonists at clean <= 0.08s biological steps
+        self.sim_accum += dt_total;
+        if self.sim_accum >= 0.03 {
+            let bio_dt = self.sim_accum.min(0.18);
+            self.sim_accum = 0.0;
+
+            let sun_pos = self.bodies.first().map_or(DVec3::ZERO, |b| b.pos);
+            let sun_local_dirs: Vec<Vec3> = self
+                .bodies
+                .iter()
+                .map(|b| (b.rot.inverse() * (sun_pos - b.pos)).as_vec3().normalize_or_zero())
+                .collect();
+
+            let (highlights, _digs) = {
+                let mut vols: Vec<Option<&mut PlanetVoxelVolume>> =
+                    self.bodies.iter_mut().map(|b| b.voxel_volume.as_mut()).collect();
+                step_colonists(
+                    &mut self.colonists,
+                    &mut self.structures,
+                    &mut self.next_entity_id,
+                    &mut vols,
+                    &sun_local_dirs,
+                    self.day_count,
+                    bio_dt,
+                )
+            };
+
+            for h in highlights {
+                self.last_status_msg = h.clone();
+                self.push_history(h, None);
+            }
+        }
+    }
+
+    /// Ray-sphere intersection against living colonists & world structures for tap/click selection.
+    pub fn pick_entity(
+        &self,
+        world_origin: DVec3,
+        world_dir: DVec3,
+        max_dist: f64,
+    ) -> Option<PickedEntity> {
+        let dir = world_dir.normalize_or_zero();
+        if dir.length_squared() < 1e-4 {
+            return None;
+        }
+        let mut best_t = max_dist;
+        let mut best: Option<PickedEntity> = None;
+
+        for c in &self.colonists {
+            if !c.alive {
+                continue;
+            }
+            let Some(b) = self.bodies.get(c.body_id) else {
+                continue;
+            };
+            let up = c.local_up();
+            let wp = b.local_to_world_pos(c.local_pos + up * 0.55);
+            let oc = wp - world_origin;
+            let t = oc.dot(dir);
+            if t < 0.0 || t > best_t {
+                continue;
+            }
+            let d2 = oc.length_squared() - t * t;
+            if d2 <= 0.85 * 0.85 {
+                best_t = t;
+                best = Some(PickedEntity::Colonist(c.id));
+            }
+        }
+
+        for s in &self.structures {
+            let Some(b) = self.bodies.get(s.body_id) else {
+                continue;
+            };
+            let wp = b.local_to_world_pos(s.local_pos + s.normal * 0.45);
+            let oc = wp - world_origin;
+            let t = oc.dot(dir);
+            if t < 0.0 || t > best_t {
+                continue;
+            }
+            let d2 = oc.length_squared() - t * t;
+            if d2 <= 1.05 * 1.05 {
+                best_t = t;
+                best = Some(PickedEntity::Structure(s.id));
+            }
+        }
+
+        best
     }
 
     fn step_verlet(&mut self, dt: f64) {

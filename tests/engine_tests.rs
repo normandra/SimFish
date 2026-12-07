@@ -283,3 +283,108 @@ fn test_touch_ui_button_then_world_gestures_and_simultaneous_thumbstick() {
     assert_eq!(dual.pinch_zoom, 0.0);
     assert_eq!(dual.twist_roll, 0.0);
 }
+
+#[test]
+fn test_colonists_ground_on_orbiting_planet_and_goap_gathers() {
+    use simfish::sim::colonist::spherical_surface_path;
+    use simfish::sim::world_config::StartEra;
+
+    let mut cfg = WorldGenConfig::default();
+    cfg.start_humans = 6;
+    cfg.start_era = StartEra::Dawn;
+    let mut sys = SolarSystem::new(cfg);
+    assert_eq!(sys.colonists.len(), 6);
+
+    // Step simulation long enough for Terra Minor to orbit/spin & colonists to run GOAP tasks
+    let terra_start = sys.bodies[2].pos;
+    for _ in 0..160 {
+        sys.step(0.15);
+    }
+    assert!(
+        sys.bodies[2].pos.distance(terra_start) > 10.0,
+        "Terra Minor must orbit around Helios"
+    );
+
+    let vol = sys.bodies[2].voxel_volume.as_ref().unwrap();
+    for c in &sys.colonists {
+        assert!(c.alive);
+        let dir = c.local_pos.normalize();
+        let expected_r = vol.ground_radius_at_dir(dir);
+        let actual_r = c.local_pos.length();
+        assert!(
+            (actual_r - expected_r).abs() < 0.35,
+            "Colonist {} must stay radially grounded on Terra Minor: actual={:.2}, ground={:.2}",
+            c.name,
+            actual_r,
+            expected_r
+        );
+    }
+
+    // Verify spherical A* finds a multi-waypoint dry surface path across Terra Minor
+    let start_l = sys.colonists[0].local_pos;
+    let opp_dir = (-start_l.normalize() + Vec3::Y * 0.4).normalize();
+    let dry_goal = vol.find_dry_land_dir(opp_dir) * (vol.ground_radius_at_dir(opp_dir) + 0.04);
+    let path = spherical_surface_path(vol, start_l, dry_goal, false);
+    assert!(!path.is_empty(), "Spherical surface A* must return valid waypoints");
+}
+
+#[test]
+fn test_local_tech_discovery_and_face_to_face_teaching() {
+    use simfish::sim::colonist::step_colonists;
+    use simfish::sim::goap::GoapAction;
+    use simfish::sim::tech::TechId;
+
+    let mut cfg = WorldGenConfig::default();
+    cfg.start_humans = 2;
+    let mut sys = SolarSystem::new(cfg);
+
+    // Clear all starter techs so both colonists begin ignorant
+    for c in &mut sys.colonists {
+        c.tech.known.clear();
+        c.tech.progress.clear();
+    }
+
+    // Unlock Metallurgy on Colonist 0 only
+    sys.colonists[0].tech.learn(TechId::Knapping);
+    sys.colonists[0].tech.learn(TechId::Firemaking);
+    sys.colonists[0].tech.learn(TechId::Masonry);
+    sys.colonists[0].tech.learn(TechId::Metallurgy);
+
+    assert!(
+        !sys.colonists[1].tech.has(TechId::Metallurgy) && !sys.colonists[1].tech.has(TechId::Knapping),
+        "Tech discovery must remain strictly local — zero global tech sharing"
+    );
+
+    // Move Colonist 1 right next to Colonist 0 and trigger face-to-face SocializeTeach
+    let p0 = sys.colonists[0].local_pos;
+    let t_id = sys.colonists[1].id;
+    sys.colonists[1].local_pos = p0 + Vec3::X * 0.6;
+    sys.colonists[0].hunger = 95.0;
+    sys.colonists[0].warmth = 95.0;
+    sys.colonists[0].energy = 95.0;
+    sys.colonists[0].replan_timer = 5.0;
+    sys.colonists[0].action = GoapAction::SocializeTeach;
+    sys.colonists[0].target_entity = Some(t_id);
+
+    let mut vols: Vec<Option<_>> = sys.bodies.iter_mut().map(|b| b.voxel_volume.as_mut()).collect();
+    let sun_dirs = vec![Vec3::Y; 5];
+    let (highlights, _) = step_colonists(
+        &mut sys.colonists,
+        &mut sys.structures,
+        &mut sys.next_entity_id,
+        &mut vols,
+        &sun_dirs,
+        1,
+        0.05,
+    );
+
+    assert!(
+        sys.colonists[1].tech.has(TechId::Knapping),
+        "Adjacent peer must learn prerequisite tech face-to-face: highlights={:?}",
+        highlights
+    );
+    assert!(
+        !sys.colonists[1].tech.has(TechId::Metallurgy),
+        "Must still respect prerequisite ordering during face-to-face teaching"
+    );
+}

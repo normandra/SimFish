@@ -11,9 +11,10 @@ use winit::window::Window;
 
 use crate::camera::CameraController;
 use crate::render::mesh_gen::{
-    append_voxel_cursor, build_unit_cube_voxel_mesh, build_uv_sphere, LineVertex, SphereVertex,
+    append_voxel_cursor, build_body_entities_mesh, build_unit_cube_voxel_mesh, build_uv_sphere,
+    LineVertex, SphereVertex,
 };
-use crate::sim::solar_system::{BodyKind, RaycastResult, SolarSystem};
+use crate::sim::solar_system::{BodyKind, PickedEntity, RaycastResult, SolarSystem};
 use crate::voxel::mesher::{mesh_chunk, VoxelVertex};
 
 #[repr(C)]
@@ -71,6 +72,11 @@ pub struct GpuRenderer {
 
     lines_vbuf: wgpu::Buffer,
     lines_capacity: usize,
+
+    entity_vbuf: wgpu::Buffer,
+    entity_vcap: usize,
+    entity_ibuf: wgpu::Buffer,
+    entity_icap: usize,
 
     chunks: HashMap<(usize, IVec3), ChunkGpu>,
     pub egui_renderer: egui_wgpu::Renderer,
@@ -600,6 +606,21 @@ impl GpuRenderer {
             mapped_at_creation: false,
         });
 
+        let entity_vcap = 16_384;
+        let entity_icap = 24_576;
+        let entity_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Entities VBuf"),
+            size: (entity_vcap * std::mem::size_of::<VoxelVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let entity_ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Entities IBuf"),
+            size: (entity_icap * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
 
         Self {
@@ -628,6 +649,10 @@ impl GpuRenderer {
             cube_index_count: ci.len() as u32,
             lines_vbuf,
             lines_capacity,
+            entity_vbuf,
+            entity_vcap,
+            entity_ibuf,
+            entity_icap,
             chunks: HashMap::new(),
             egui_renderer,
             last_rendered_chunks: 0,
@@ -726,6 +751,7 @@ impl GpuRenderer {
         system: &mut SolarSystem,
         camera: &CameraController,
         hovered_hit: Option<&RaycastResult>,
+        selected_entity: Option<&PickedEntity>,
         dig_mode: bool,
         egui_ctx: Option<&egui::Context>,
         egui_shapes: Option<(Vec<egui::epaint::ClippedPrimitive>, egui::TexturesDelta)>,
@@ -934,6 +960,45 @@ impl GpuRenderer {
             );
         }
 
+        // Batch planet-local articulated colonists & structures per body
+        let mut all_ev: Vec<VoxelVertex> = Vec::with_capacity(2048);
+        let mut all_ei: Vec<u32> = Vec::with_capacity(3072);
+        let mut body_entity_ranges: Vec<(u32, u32, u32)> = Vec::new(); // (mod_off, first_idx, idx_count)
+        for &(body_id, mod_off) in &body_voxel_draws {
+            let (ev, ei) = build_body_entities_mesh(system, body_id, selected_entity);
+            if ei.is_empty() {
+                continue;
+            }
+            let v_base = all_ev.len() as u32;
+            let i_start = all_ei.len() as u32;
+            all_ev.extend_from_slice(&ev);
+            all_ei.extend(ei.into_iter().map(|ix| ix + v_base));
+            body_entity_ranges.push((mod_off, i_start, all_ei.len() as u32 - i_start));
+        }
+
+        if all_ev.len() > self.entity_vcap {
+            self.entity_vcap = (all_ev.len() * 2).max(16_384);
+            self.entity_vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Entities VBuf"),
+                size: (self.entity_vcap * std::mem::size_of::<VoxelVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if all_ei.len() > self.entity_icap {
+            self.entity_icap = (all_ei.len() * 2).max(24_576);
+            self.entity_ibuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Entities IBuf"),
+                size: (self.entity_icap * std::mem::size_of::<u32>()) as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !all_ev.is_empty() && !all_ei.is_empty() {
+            self.queue.write_buffer(&self.entity_vbuf, 0, bytemuck::cast_slice(&all_ev));
+            self.queue.write_buffer(&self.entity_ibuf, 0, bytemuck::cast_slice(&all_ei));
+        }
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1002,6 +1067,15 @@ impl GpuRenderer {
                 rpass.set_index_buffer(self.cube_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 rpass.draw_indexed(0..self.cube_index_count, 0, 0..1);
                 total_tris += 12;
+            }
+            if !body_entity_ranges.is_empty() {
+                rpass.set_vertex_buffer(0, self.entity_vbuf.slice(..));
+                rpass.set_index_buffer(self.entity_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                for (mod_off, first_i, cnt_i) in body_entity_ranges {
+                    rpass.set_bind_group(1, &self.model_bg, &[mod_off]);
+                    rpass.draw_indexed(first_i..(first_i + cnt_i), 0, 0..1);
+                    total_tris += (cnt_i as u64) / 3;
+                }
             }
 
             // 4. Translucent ocean shells
@@ -1085,6 +1159,7 @@ impl GpuRenderer {
         system: &mut SolarSystem,
         camera: &CameraController,
         hovered_hit: Option<&RaycastResult>,
+        selected_entity: Option<&PickedEntity>,
         dig_mode: bool,
         egui_ctx: &egui::Context,
         egui_shapes: (Vec<egui::epaint::ClippedPrimitive>, egui::TexturesDelta),
@@ -1099,6 +1174,7 @@ impl GpuRenderer {
             system,
             camera,
             hovered_hit,
+            selected_entity,
             dig_mode,
             Some(egui_ctx),
             Some(egui_shapes),
@@ -1114,6 +1190,7 @@ impl GpuRenderer {
         system: &mut SolarSystem,
         camera: &CameraController,
         hovered_hit: Option<&RaycastResult>,
+        selected_entity: Option<&PickedEntity>,
         dig_mode: bool,
         egui_ctx: &egui::Context,
         egui_shapes: (Vec<egui::epaint::ClippedPrimitive>, egui::TexturesDelta),
@@ -1140,6 +1217,7 @@ impl GpuRenderer {
             system,
             camera,
             hovered_hit,
+            selected_entity,
             dig_mode,
             Some(egui_ctx),
             Some(egui_shapes),

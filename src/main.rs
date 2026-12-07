@@ -8,9 +8,9 @@ use simfish::camera::{CameraController, CameraMode};
 #[cfg(not(target_arch = "wasm32"))]
 use simfish::render::GpuRenderer;
 #[cfg(not(target_arch = "wasm32"))]
-use simfish::sim::solar_system::{RaycastResult, SolarSystem};
+use simfish::sim::solar_system::{PickedEntity, RaycastResult, SolarSystem};
 #[cfg(not(target_arch = "wasm32"))]
-use simfish::sim::world_config::WorldGenConfig;
+use simfish::sim::world_config::{StartEra, WorldGenConfig};
 #[cfg(not(target_arch = "wasm32"))]
 use simfish::ui::{apply_simfish_theme, draw_ui, UiState};
 
@@ -62,6 +62,7 @@ fn render_screenshot_frame(
             system,
             camera,
             hovered,
+            ui_state.selected_entity.as_ref(),
             ui_state.dig_mode,
             egui_ctx,
             (prims, out.textures_delta),
@@ -189,6 +190,40 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         360,
         640,
         &out_dir.join("rust_mobile_dig_360.png"),
+    );
+
+    // 6. Settled Colony Close-Up with Colonists, Hearth, Shelter & Inspector Card
+    let mut cfg6 = WorldGenConfig::default();
+    cfg6.start_era = StartEra::Settled;
+    let mut sys6 = SolarSystem::new(cfg6.clone());
+    for _ in 0..80 {
+        sys6.step(0.15);
+    }
+    renderer.clear_chunks();
+    let mut ui6 = UiState::new(cfg6);
+    ui6.selected_entity = sys6.colonists.first().map(|c| PickedEntity::Colonist(c.id));
+    let mut cam6 = CameraController::new();
+    if let Some(c0) = sys6.colonists.first() {
+        cam6.focus_on_colonist(c0.id, &sys6);
+        let wp_dir = (sys6.bodies[c0.body_id].rot * c0.local_up().as_dvec3()).normalize();
+        let look_from6 = (wp_dir * 0.52 + (sys6.bodies[0].pos - sys6.bodies[c0.body_id].pos).normalize() * 0.72 + DVec3::Y * 0.45).normalize();
+        let right6 = DVec3::Y.cross(look_from6).normalize();
+        let up6 = look_from6.cross(right6).normalize();
+        cam6.orbit_rot = DQuat::from_mat3(&glam::DMat3::from_cols(right6, up6, look_from6)).normalize();
+        cam6.orbit_distance = 11.5;
+        cam6.sync_orbit_pose(&sys6);
+        cam6.update(0.0, &Default::default(), &sys6);
+    }
+    render_screenshot_frame(
+        &mut renderer,
+        &egui_ctx,
+        &mut ui6,
+        &mut sys6,
+        &cam6,
+        None,
+        1280,
+        720,
+        &out_dir.join("rust_colony_closeup.png"),
     );
 }
 

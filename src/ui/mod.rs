@@ -1,6 +1,6 @@
 use crate::camera::{CameraController, CameraMode};
-use crate::sim::solar_system::{RaycastResult, SolarSystem};
-use crate::sim::world_config::{DetailLevel, WorldGenConfig};
+use crate::sim::solar_system::{PickedEntity, RaycastResult, SolarSystem};
+use crate::sim::world_config::{DetailLevel, StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum UiCommand {
     ToggleFreeRoamGravity,
     MatchNearestVelocity,
     SelectPlaceBlock(BlockId),
+    SelectEntity(Option<PickedEntity>),
+    ToggleFollowColonist(u64),
     RegenerateWorld(WorldGenConfig),
 }
 
@@ -39,6 +41,8 @@ pub struct UiState {
     pub virtual_input: VirtualTouchInput,
     pub show_help: bool,
     pub show_world_modal: bool,
+    pub show_colony_drawer: bool,
+    pub selected_entity: Option<PickedEntity>,
     pub draft_config: WorldGenConfig,
     pub draft_seed_str: String,
     pub last_chunks_drawn: usize,
@@ -57,12 +61,44 @@ impl UiState {
             virtual_input: VirtualTouchInput::default(),
             show_help: false,
             show_world_modal: false,
+            show_colony_drawer: false,
+            selected_entity: None,
             draft_config: config,
             draft_seed_str,
             last_chunks_drawn: 0,
             last_tris_drawn: 0,
         }
     }
+}
+
+fn draw_need_bar(ui: &mut egui::Ui, label: &str, pct: f32, col: egui::Color32) {
+    let frac = (pct / 100.0).clamp(0.0, 1.0);
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(52.0, 14.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(
+                    egui::RichText::new(label)
+                        .size(10.5)
+                        .color(egui::Color32::from_rgb(185, 192, 206)),
+                );
+            },
+        );
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(118.0, 8.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 3.0, egui::Color32::from_rgb(30, 34, 46));
+        let fill_col = if frac < 0.28 {
+            egui::Color32::from_rgb(228, 86, 72)
+        } else {
+            col
+        };
+        let fill_rect = egui::Rect::from_min_size(
+            rect.min,
+            egui::vec2(rect.width() * frac, rect.height()),
+        );
+        p.rect_filled(fill_rect, 3.0, fill_col);
+    });
 }
 
 pub fn apply_simfish_theme(ctx: &egui::Context) {
@@ -196,7 +232,7 @@ pub fn draw_ui(
     let show_touch_pads = ui_state.touch_mode || narrow;
 
     // 1. Compact Responsive Top Toolbar
-    egui::Area::new(egui::Id::new("top_toolbar"))
+    let toolbar_resp = egui::Area::new(egui::Id::new("top_toolbar"))
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(10.0, 8.0))
         .show(ctx, |ui| {
             let max_w = (screen.width() - 20.0).max(200.0);
@@ -267,6 +303,12 @@ pub fn draw_ui(
                             cmds.push(UiCommand::ToggleDigMode);
                         }
 
+                        if chip_button(ui, "Colony", ui_state.show_colony_drawer, show_touch_pads)
+                            .clicked()
+                        {
+                            ui_state.show_colony_drawer = !ui_state.show_colony_drawer;
+                        }
+
                         if chip_button(ui, "New", ui_state.show_world_modal, show_touch_pads)
                             .clicked()
                         {
@@ -280,10 +322,9 @@ pub fn draw_ui(
                 });
         });
 
-    // Determine clean vertical offset under toolbar for stacked mobile drawers
-    let narrow_top_y = if narrow { 90.0 } else { 52.0 };
-    let narrow_after_telemetry_y =
-        if narrow && camera.mode == CameraMode::FreeRoam6Dof { 150.0 } else { narrow_top_y };
+    // Dynamic vertical offset measured directly from top toolbar rect so wrapped mobile rows never overlap!
+    let narrow_top_y = (toolbar_resp.response.rect.bottom() + 6.0).max(if narrow { 92.0 } else { 48.0 });
+    let mut narrow_after_telemetry_y = narrow_top_y;
 
     // 2. Outer Wilds Free-Roam Telemetry HUD
     if camera.mode == CameraMode::FreeRoam6Dof {
@@ -300,7 +341,7 @@ pub fn draw_ui(
                 (screen.width() - 20.0).min(360.0),
             )
         };
-        egui::Area::new(egui::Id::new("freeroam_hud"))
+        let fr_resp = egui::Area::new(egui::Id::new("freeroam_hud"))
             .anchor(anchor, offset)
             .show(ctx, |ui| {
                 ui.set_max_width(max_w);
@@ -350,6 +391,9 @@ pub fn draw_ui(
                         });
                     });
             });
+        if show_touch_pads {
+            narrow_after_telemetry_y = fr_resp.response.rect.bottom() + 6.0;
+        }
     }
 
     // 3. Dig Mode Palette + Tap/Mouse Action Toggle (Break / Place)
@@ -460,15 +504,200 @@ pub fn draw_ui(
                                 }
                             });
                         }
+                    });
+            });
+    }
 
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Dug: {}  ·  Placed: {}",
-                                system.dug_total, system.placed_total
-                            ))
-                            .size(10.5)
-                            .color(egui::Color32::from_rgb(160, 170, 186)),
-                        );
+    // 3b. Colony People Roster Drawer (click any colonist to inspect/follow)
+    if ui_state.show_colony_drawer {
+        let alive_cnt = system.colonists.iter().filter(|c| c.alive).count();
+        egui::Area::new(egui::Id::new("colony_roster"))
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(10.0, narrow_top_y))
+            .show(ctx, |ui| {
+                ui.set_max_width((screen.width() - 20.0).min(290.0));
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgba_unmultiplied(16, 18, 25, 238))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(245, 200, 110, 72),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Terra Colony · {} Alive", alive_cnt))
+                                    .strong()
+                                    .size(12.5)
+                                    .color(egui::Color32::from_rgb(248, 210, 128)),
+                            );
+                            if chip_button(ui, "X", false, show_touch_pads).clicked() {
+                                ui_state.show_colony_drawer = false;
+                            }
+                        });
+                        egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                            for c in system.colonists.iter().filter(|c| c.alive) {
+                                let selected = matches!(
+                                    ui_state.selected_entity,
+                                    Some(PickedEntity::Colonist(id)) if id == c.id
+                                );
+                                ui.horizontal(|ui| {
+                                    if chip_button(ui, &c.name, selected, show_touch_pads).clicked()
+                                    {
+                                        cmds.push(UiCommand::SelectEntity(Some(
+                                            PickedEntity::Colonist(c.id),
+                                        )));
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(c.action.label())
+                                            .size(10.5)
+                                            .color(egui::Color32::from_rgb(178, 188, 204)),
+                                    );
+                                });
+                            }
+                        });
+                    });
+            });
+    }
+
+    // 3c. Selected Colonist or Structure Inspector Card
+    if let Some(sel) = ui_state.selected_entity.clone() {
+        let insp_anchor = if narrow {
+            egui::Align2::LEFT_TOP
+        } else {
+            egui::Align2::RIGHT_TOP
+        };
+        let insp_off = if narrow {
+            egui::vec2(10.0, narrow_after_telemetry_y)
+        } else if ui_state.dig_mode {
+            egui::vec2(-10.0, 215.0)
+        } else {
+            egui::vec2(-10.0, 8.0)
+        };
+        egui::Area::new(egui::Id::new("entity_inspector"))
+            .anchor(insp_anchor, insp_off)
+            .show(ctx, |ui| {
+                ui.set_max_width((screen.width() - 20.0).min(272.0));
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgba_unmultiplied(15, 18, 26, 240))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(110, 198, 248, 86),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(9))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| match sel {
+                        PickedEntity::Colonist(cid) => {
+                            if let Some(col) = system.colonists.iter().find(|c| c.id == cid) {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} · {}y",
+                                            col.name,
+                                            col.age_days.floor() as u32
+                                        ))
+                                        .strong()
+                                        .size(13.0)
+                                        .color(egui::Color32::from_rgb(248, 210, 128)),
+                                    );
+                                    let following = camera.follow_colonist_id == Some(cid);
+                                    if chip_button(ui, "Follow [F]", following, show_touch_pads)
+                                        .clicked()
+                                    {
+                                        cmds.push(UiCommand::ToggleFollowColonist(cid));
+                                    }
+                                    if chip_button(ui, "X", false, show_touch_pads).clicked() {
+                                        cmds.push(UiCommand::SelectEntity(None));
+                                    }
+                                });
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} -> {}",
+                                        col.goal.label(),
+                                        col.action.label()
+                                    ))
+                                    .size(11.0)
+                                    .color(egui::Color32::from_rgb(176, 216, 242)),
+                                );
+                                ui.add_space(3.0);
+                                draw_need_bar(
+                                    ui,
+                                    "Food",
+                                    col.hunger,
+                                    egui::Color32::from_rgb(104, 198, 118),
+                                );
+                                draw_need_bar(
+                                    ui,
+                                    "Warmth",
+                                    col.warmth,
+                                    egui::Color32::from_rgb(242, 168, 74),
+                                );
+                                draw_need_bar(
+                                    ui,
+                                    "Energy",
+                                    col.energy,
+                                    egui::Color32::from_rgb(96, 178, 238),
+                                );
+                                draw_need_bar(
+                                    ui,
+                                    "Social",
+                                    col.social,
+                                    egui::Color32::from_rgb(206, 138, 224),
+                                );
+                                ui.add_space(4.0);
+                                let techs = col.tech.known_sorted();
+                                if !techs.is_empty() {
+                                    let names: Vec<&str> =
+                                        techs.iter().map(|t| t.display_name()).collect();
+                                    ui.label(
+                                        egui::RichText::new(format!("Knows: {}", names.join(" · ")))
+                                            .size(10.5)
+                                            .color(egui::Color32::from_rgb(218, 206, 172)),
+                                    );
+                                }
+                                if !col.biography.is_empty() {
+                                    ui.add_space(2.0);
+                                    for b in col.biography.iter().rev().take(3) {
+                                        ui.label(
+                                            egui::RichText::new(b)
+                                                .size(10.0)
+                                                .color(egui::Color32::from_rgb(164, 172, 186)),
+                                        );
+                                    }
+                                }
+                            } else {
+                                cmds.push(UiCommand::SelectEntity(None));
+                            }
+                        }
+                        PickedEntity::Structure(sid) => {
+                            if let Some(st) = system.structures.iter().find(|s| s.id == sid) {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&st.label)
+                                            .strong()
+                                            .size(13.0)
+                                            .color(egui::Color32::from_rgb(248, 210, 128)),
+                                    );
+                                    if chip_button(ui, "X", false, show_touch_pads).clicked() {
+                                        cmds.push(UiCommand::SelectEntity(None));
+                                    }
+                                });
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} · Built Day {}",
+                                        st.kind.display_name(),
+                                        st.built_day
+                                    ))
+                                    .size(11.0)
+                                    .color(egui::Color32::from_rgb(176, 216, 242)),
+                                );
+                                if !st.epitaph.is_empty() {
+                                    ui.label(egui::RichText::new(&st.epitaph).size(10.5));
+                                }
+                            } else {
+                                cmds.push(UiCommand::SelectEntity(None));
+                            }
+                        }
                     });
             });
     }
@@ -638,15 +867,46 @@ pub fn draw_ui(
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.set_max_width((screen.width() - 32.0).min(310.0));
+                ui.set_max_width((screen.width() - 32.0).min(330.0));
                 ui.horizontal(|ui| {
                     ui.label("Seed:");
                     ui.text_edit_singleline(&mut ui_state.draft_seed_str);
                 });
                 ui.add(
+                    egui::Slider::new(&mut ui_state.draft_config.planet_scale, 0.75..=1.35)
+                        .text("Planet Size"),
+                );
+                ui.add(
                     egui::Slider::new(&mut ui_state.draft_config.wetness, 0.10..=0.90)
                         .text("Ocean / Wetness"),
                 );
+                ui.add(
+                    egui::Slider::new(&mut ui_state.draft_config.start_humans, 2..=24)
+                        .text("Starting Humans"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut ui_state.draft_config.start_animals, 0..=36)
+                        .text("Starting Animals"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut ui_state.draft_config.start_trees_density, 0.25..=2.0)
+                        .text("Forest Density"),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Era:");
+                    for era in [StartEra::Dawn, StartEra::Settled] {
+                        if chip_button(
+                            ui,
+                            era.label(),
+                            ui_state.draft_config.start_era == era,
+                            show_touch_pads,
+                        )
+                        .clicked()
+                        {
+                            ui_state.draft_config.start_era = era;
+                        }
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Voxel Detail:");
                     for d in [DetailLevel::Compact, DetailLevel::Standard, DetailLevel::Fine] {

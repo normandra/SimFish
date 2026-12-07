@@ -275,15 +275,18 @@ impl PlanetVoxelVolume {
                     volume.set_block_raw(coord, block);
 
                     // Record surface grass candidates for miniature voxel trees on Temperate
+                    let tree_thresh = (0.985 - cfg.start_trees_density * 0.020).clamp(0.92, 0.995);
+                    let max_trees = ((42.0 * cfg.start_trees_density).round() as usize).clamp(4, 96);
                     if archetype == PlanetArchetype::Temperate
                         && block == BlockId::Grass
                         && surf_r < radius_voxels + 2.5
-                        && ore_h > 0.965
-                        && tree_anchors.len() < 42
+                        && ore_h > tree_thresh
+                        && tree_anchors.len() < max_trees
                     {
+                        let min_ang = (0.24 / cfg.start_trees_density.max(0.5)).clamp(0.14, 0.42);
                         let ok = tree_anchors
                             .iter()
-                            .all(|(td, _)| td.distance(*&dir) > 0.24);
+                            .all(|(td, _)| td.distance(*&dir) > min_ang);
                         if ok {
                             tree_anchors.push((dir, surf_r));
                         }
@@ -398,6 +401,95 @@ impl PlanetVoxelVolume {
             }
         }
         self.radius_voxels * 0.5 * self.voxel_size
+    }
+
+    /// Terrain ground height in local meters along `local_dir` (ignoring tree trunks/leaves).
+    pub fn ground_radius_at_dir(&self, local_dir: Vec3) -> f32 {
+        let d = local_dir.normalize_or_zero();
+        if d.length_squared() < 1e-4 {
+            return self.radius_voxels * self.voxel_size;
+        }
+        let r_start = ((self.peak_radius_m / self.voxel_size).ceil() as i32 + 2).max(12);
+        for ri in (1..=r_start).rev() {
+            let c = (d * (ri as f32)).round().as_ivec3();
+            let b = self.get_block(c);
+            if b.is_solid() && b != BlockId::Wood && b != BlockId::Leaves {
+                return (ri as f32 + 0.5) * self.voxel_size;
+            }
+        }
+        self.radius_voxels * 0.5 * self.voxel_size
+    }
+
+    pub fn is_submerged_at_dir(&self, local_dir: Vec3) -> bool {
+        if let Some(wr) = self.water_radius_m {
+            self.ground_radius_at_dir(local_dir) < wr + self.voxel_size * 0.15
+        } else {
+            false
+        }
+    }
+
+    /// Finds the nearest solid surface coordinate above or below ocean that is dry walkable land.
+    pub fn find_dry_land_dir(&self, preferred: Vec3) -> Vec3 {
+        let base = preferred.normalize_or_zero();
+        let seed_dir = if base.length_squared() > 0.1 { base } else { Vec3::new(0.4, 0.7, 0.5).normalize() };
+        if !self.is_submerged_at_dir(seed_dir) {
+            return seed_dir;
+        }
+        let up_ref = if seed_dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let t1 = seed_dir.cross(up_ref).normalize();
+        let t2 = seed_dir.cross(t1).normalize();
+        for ring in 1..=16 {
+            let ang_step = ring as f32 * 0.18;
+            for k in 0..12 {
+                let th = (k as f32 / 12.0) * std::f32::consts::TAU;
+                let cand = (seed_dir + (t1 * th.cos() + t2 * th.sin()) * ang_step).normalize();
+                if !self.is_submerged_at_dir(cand) {
+                    return cand;
+                }
+            }
+        }
+        seed_dir
+    }
+
+    /// Searches a tangent patch around `local_pos` for the closest matching solid voxel.
+    pub fn find_nearest_surface_block(
+        &self,
+        local_pos: Vec3,
+        targets: &[BlockId],
+        max_steps: i32,
+    ) -> Option<(IVec3, BlockId, Vec3)> {
+        let dir = local_pos.normalize_or_zero();
+        if dir.length_squared() < 1e-4 {
+            return None;
+        }
+        let ref_v = if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let t1 = dir.cross(ref_v).normalize();
+        let t2 = dir.cross(t1).normalize();
+        let r_ground = self.ground_radius_at_dir(dir);
+        let mut best: Option<(f32, IVec3, BlockId, Vec3)> = None;
+
+        for dt1 in -max_steps..=max_steps {
+            for dt2 in -max_steps..=max_steps {
+                let sample_p = dir * r_ground
+                    + t1 * (dt1 as f32 * self.voxel_size)
+                    + t2 * (dt2 as f32 * self.voxel_size);
+                let s_dir = sample_p.normalize_or_zero();
+                let top_r = self.surface_radius_at_dir(s_dir);
+                for dr in -2..=3 {
+                    let probe = s_dir * (top_r + dr as f32 * self.voxel_size);
+                    let c = (probe / self.voxel_size).round().as_ivec3();
+                    let blk = self.get_block(c);
+                    if targets.contains(&blk) {
+                        let wpos = c.as_vec3() * self.voxel_size;
+                        let dist2 = wpos.distance_squared(local_pos);
+                        if best.as_ref().map_or(true, |(bd, ..)| dist2 < *bd) {
+                            best = Some((dist2, c, blk, wpos));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, c, b, p)| (c, b, p))
     }
 
     /// Exact Amanatides & Woo 3D DDA traversal in local planet coordinates.
