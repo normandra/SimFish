@@ -1,9 +1,10 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use glam::{DQuat, DVec3, IVec3, Vec3};
 
 use crate::sim::colonist::{step_colonists, Colonist, StructureKind, WorldStructure};
 use crate::sim::gravity::{compute_gravity_accel, DynamicProp, GravitySource, GRAVITY_G};
+use crate::sim::society::{step_society, Relationship, Tribe};
 use crate::sim::world_config::{StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
 use crate::voxel::volume::{PlanetArchetype, PlanetVoxelVolume, VoxelHit};
@@ -86,8 +87,11 @@ pub struct SolarSystem {
     pub props: Vec<DynamicProp>,
     pub colonists: Vec<Colonist>,
     pub structures: Vec<WorldStructure>,
+    pub relations: HashMap<(u64, u64), Relationship>,
+    pub tribes: Vec<Tribe>,
     pub history: VecDeque<HistoryEntry>,
     pub next_entity_id: u64,
+    pub next_tribe_id: u64,
     pub sim_time: f64,
     pub day_count: u32,
     pub selected_place_block: BlockId,
@@ -105,8 +109,11 @@ impl SolarSystem {
             props: Vec::new(),
             colonists: Vec::new(),
             structures: Vec::new(),
+            relations: HashMap::new(),
+            tribes: Vec::new(),
             history: VecDeque::new(),
             next_entity_id: 1,
+            next_tribe_id: 1,
             sim_time: 0.0,
             day_count: 1,
             selected_place_block: BlockId::Stone,
@@ -135,8 +142,11 @@ impl SolarSystem {
         self.props.clear();
         self.colonists.clear();
         self.structures.clear();
+        self.relations.clear();
+        self.tribes.clear();
         self.history.clear();
         self.next_entity_id = 1;
+        self.next_tribe_id = 1;
         self.sim_time = 0.0;
         self.day_count = 1;
         self.dug_total = 0;
@@ -470,6 +480,21 @@ impl SolarSystem {
             for h in highlights {
                 self.last_status_msg = h.clone();
                 self.push_history(h, None);
+            }
+
+            let soc_events = step_society(
+                &mut self.colonists,
+                &mut self.structures,
+                &mut self.relations,
+                &mut self.tribes,
+                &mut self.next_entity_id,
+                &mut self.next_tribe_id,
+                self.day_count,
+                bio_dt,
+            );
+            for (msg, eid) in soc_events {
+                self.last_status_msg = msg.clone();
+                self.push_history(msg, eid);
             }
         }
     }

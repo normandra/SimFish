@@ -1,4 +1,5 @@
 use crate::camera::{CameraController, CameraMode};
+use crate::sim::society::{pair_key, RelationKind};
 use crate::sim::solar_system::{PickedEntity, RaycastResult, SolarSystem};
 use crate::sim::world_config::{DetailLevel, StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
@@ -7,6 +8,13 @@ use crate::voxel::block::BlockId;
 pub enum TouchDigAction {
     Break,
     Place,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocietyTab {
+    Roster,
+    Bonds,
+    FamilyTree,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,6 +50,8 @@ pub struct UiState {
     pub show_help: bool,
     pub show_world_modal: bool,
     pub show_colony_drawer: bool,
+    pub show_history_drawer: bool,
+    pub society_tab: SocietyTab,
     pub selected_entity: Option<PickedEntity>,
     pub draft_config: WorldGenConfig,
     pub draft_seed_str: String,
@@ -62,6 +72,8 @@ impl UiState {
             show_help: false,
             show_world_modal: false,
             show_colony_drawer: false,
+            show_history_drawer: false,
+            society_tab: SocietyTab::Roster,
             selected_entity: None,
             draft_config: config,
             draft_seed_str,
@@ -303,7 +315,13 @@ pub fn draw_ui(
                             cmds.push(UiCommand::ToggleDigMode);
                         }
 
-                        if chip_button(ui, "Colony", ui_state.show_colony_drawer, show_touch_pads)
+                        if chip_button(ui, "History", ui_state.show_history_drawer, show_touch_pads)
+                            .clicked()
+                        {
+                            ui_state.show_history_drawer = !ui_state.show_history_drawer;
+                        }
+
+                        if chip_button(ui, "Bonds", ui_state.show_colony_drawer, show_touch_pads)
                             .clicked()
                         {
                             ui_state.show_colony_drawer = !ui_state.show_colony_drawer;
@@ -508,54 +526,375 @@ pub fn draw_ui(
             });
     }
 
-    // 3b. Colony People Roster Drawer (click any colonist to inspect/follow)
-    if ui_state.show_colony_drawer {
-        let alive_cnt = system.colonists.iter().filter(|c| c.alive).count();
-        egui::Area::new(egui::Id::new("colony_roster"))
-            .anchor(egui::Align2::LEFT_TOP, egui::vec2(10.0, narrow_top_y))
+    // 3b-i. World History Highlights Chronicle Drawer
+    if ui_state.show_history_drawer {
+        let hist_x = 10.0;
+        egui::Area::new(egui::Id::new("history_chronicle"))
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(hist_x, narrow_top_y))
             .show(ctx, |ui| {
-                ui.set_max_width((screen.width() - 20.0).min(290.0));
+                ui.set_max_width((screen.width() - 20.0).min(310.0));
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_rgba_unmultiplied(16, 18, 25, 238))
+                    .fill(egui::Color32::from_rgba_unmultiplied(15, 18, 26, 240))
                     .stroke(egui::Stroke::new(
                         1.0_f32,
-                        egui::Color32::from_rgba_unmultiplied(245, 200, 110, 72),
+                        egui::Color32::from_rgba_unmultiplied(245, 200, 110, 80),
                     ))
-                    .corner_radius(egui::CornerRadius::same(8))
+                    .corner_radius(egui::CornerRadius::same(9))
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(format!("Terra Colony · {} Alive", alive_cnt))
+                                egui::RichText::new(format!(
+                                    "World Chronicle · {} Tribes",
+                                    system.tribes.len()
+                                ))
+                                .strong()
+                                .size(12.5)
+                                .color(egui::Color32::from_rgb(248, 210, 128)),
+                            );
+                            if chip_button(ui, "X", false, show_touch_pads).clicked() {
+                                ui_state.show_history_drawer = false;
+                            }
+                        });
+                        ui.add_space(2.0);
+                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            if system.history.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("History unfolds as colonists explore...")
+                                        .size(11.0)
+                                        .color(egui::Color32::from_rgb(165, 174, 190)),
+                                );
+                            } else {
+                                for h in &system.history {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let txt = format!("D{} · {}", h.day, h.summary);
+                                        if let Some(eid) = h.entity_id {
+                                            if ui
+                                                .add(egui::Button::new(
+                                                    egui::RichText::new(txt).size(10.8).color(
+                                                        egui::Color32::from_rgb(218, 224, 236),
+                                                    ),
+                                                ))
+                                                .clicked()
+                                            {
+                                                if system.colonists.iter().any(|c| c.id == eid && c.alive) {
+                                                    cmds.push(UiCommand::SelectEntity(Some(
+                                                        PickedEntity::Colonist(eid),
+                                                    )));
+                                                } else if system.structures.iter().any(|s| s.id == eid) {
+                                                    cmds.push(UiCommand::SelectEntity(Some(
+                                                        PickedEntity::Structure(eid),
+                                                    )));
+                                                }
+                                            }
+                                        } else {
+                                            ui.label(
+                                                egui::RichText::new(txt)
+                                                    .size(10.8)
+                                                    .color(egui::Color32::from_rgb(200, 208, 220)),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    });
+            });
+    }
+
+    // 3b-ii. Society Drawer: Roster / Bonds Graph / Family Tree
+    if ui_state.show_colony_drawer {
+        let alive_cnt = system.colonists.iter().filter(|c| c.alive).count();
+        let bonds_off = if ui_state.show_history_drawer && !narrow {
+            egui::vec2(330.0, narrow_top_y)
+        } else {
+            egui::vec2(10.0, narrow_top_y)
+        };
+        egui::Area::new(egui::Id::new("colony_roster"))
+            .anchor(egui::Align2::LEFT_TOP, bonds_off)
+            .show(ctx, |ui| {
+                ui.set_max_width((screen.width() - 20.0).min(315.0));
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgba_unmultiplied(16, 18, 25, 242))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(245, 200, 110, 72),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(9))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Society · {} Alive", alive_cnt))
                                     .strong()
                                     .size(12.5)
                                     .color(egui::Color32::from_rgb(248, 210, 128)),
                             );
+                            if chip_button(
+                                ui,
+                                "Roster",
+                                ui_state.society_tab == SocietyTab::Roster,
+                                show_touch_pads,
+                            )
+                            .clicked()
+                            {
+                                ui_state.society_tab = SocietyTab::Roster;
+                            }
+                            if chip_button(
+                                ui,
+                                "Bonds",
+                                ui_state.society_tab == SocietyTab::Bonds,
+                                show_touch_pads,
+                            )
+                            .clicked()
+                            {
+                                ui_state.society_tab = SocietyTab::Bonds;
+                            }
+                            if chip_button(
+                                ui,
+                                "Tree",
+                                ui_state.society_tab == SocietyTab::FamilyTree,
+                                show_touch_pads,
+                            )
+                            .clicked()
+                            {
+                                ui_state.society_tab = SocietyTab::FamilyTree;
+                            }
                             if chip_button(ui, "X", false, show_touch_pads).clicked() {
                                 ui_state.show_colony_drawer = false;
                             }
                         });
-                        egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                            for c in system.colonists.iter().filter(|c| c.alive) {
-                                let selected = matches!(
-                                    ui_state.selected_entity,
-                                    Some(PickedEntity::Colonist(id)) if id == c.id
-                                );
-                                ui.horizontal(|ui| {
-                                    if chip_button(ui, &c.name, selected, show_touch_pads).clicked()
-                                    {
-                                        cmds.push(UiCommand::SelectEntity(Some(
-                                            PickedEntity::Colonist(c.id),
-                                        )));
+
+                        ui.add_space(4.0);
+                        match ui_state.society_tab {
+                            SocietyTab::Roster => {
+                                egui::ScrollArea::vertical().max_height(215.0).show(ui, |ui| {
+                                    for c in system.colonists.iter().filter(|c| c.alive) {
+                                        let selected = matches!(
+                                            ui_state.selected_entity,
+                                            Some(PickedEntity::Colonist(id)) if id == c.id
+                                        );
+                                        ui.horizontal(|ui| {
+                                            if chip_button(ui, &c.name, selected, show_touch_pads)
+                                                .clicked()
+                                            {
+                                                cmds.push(UiCommand::SelectEntity(Some(
+                                                    PickedEntity::Colonist(c.id),
+                                                )));
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(c.action.label())
+                                                    .size(10.5)
+                                                    .color(egui::Color32::from_rgb(178, 188, 204)),
+                                            );
+                                        });
                                     }
-                                    ui.label(
-                                        egui::RichText::new(c.action.label())
-                                            .size(10.5)
-                                            .color(egui::Color32::from_rgb(178, 188, 204)),
-                                    );
                                 });
                             }
-                        });
+                            SocietyTab::Bonds => {
+                                let w = 285.0_f32.min(screen.width() - 42.0);
+                                let h = 215.0_f32;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(w, h),
+                                    egui::Sense::click(),
+                                );
+                                let p = ui.painter_at(rect);
+                                p.rect_filled(
+                                    rect,
+                                    6.0,
+                                    egui::Color32::from_rgba_unmultiplied(10, 12, 18, 220),
+                                );
+
+                                let people: Vec<_> = system.colonists.iter().take(18).collect();
+                                let n = people.len().max(1);
+                                let c_pt = rect.center();
+                                let rad = (w.min(h) * 0.36).max(35.0);
+                                let mut positions = std::collections::HashMap::new();
+                                for (idx, c) in people.iter().enumerate() {
+                                    let ang = (idx as f32 / n as f32) * std::f32::consts::TAU
+                                        - std::f32::consts::FRAC_PI_2;
+                                    positions.insert(
+                                        c.id,
+                                        c_pt + egui::vec2(ang.cos() * rad, ang.sin() * rad),
+                                    );
+                                }
+
+                                // Draw edges between bonded colonists
+                                for i in 0..people.len() {
+                                    for j in (i + 1)..people.len() {
+                                        let a = people[i].id;
+                                        let b = people[j].id;
+                                        if let Some(rel) = system.relations.get(&pair_key(a, b)) {
+                                            if rel.kind == RelationKind::Stranger {
+                                                continue;
+                                            }
+                                            let edge_col = match rel.kind {
+                                                RelationKind::Partner => {
+                                                    egui::Color32::from_rgb(245, 200, 72)
+                                                }
+                                                RelationKind::Friend => {
+                                                    egui::Color32::from_rgb(84, 206, 124)
+                                                }
+                                                RelationKind::ParentChild => {
+                                                    egui::Color32::from_rgb(96, 182, 245)
+                                                }
+                                                RelationKind::Rival => {
+                                                    egui::Color32::from_rgb(232, 86, 74)
+                                                }
+                                                _ => egui::Color32::from_rgba_unmultiplied(
+                                                    150, 160, 180, 90,
+                                                ),
+                                            };
+                                            p.line_segment(
+                                                [positions[&a], positions[&b]],
+                                                egui::Stroke::new(1.6_f32, edge_col),
+                                            );
+                                        }
+                                    }
+                                }
+
+                                // Draw nodes & handle clicks
+                                let click_pos =
+                                    if resp.clicked() { resp.interact_pointer_pos() } else { None };
+                                for c in people {
+                                    let pt = positions[&c.id];
+                                    let nc = if c.alive {
+                                        egui::Color32::from_rgb(
+                                            (c.tunic_color[0] * 255.0) as u8,
+                                            (c.tunic_color[1] * 255.0) as u8,
+                                            (c.tunic_color[2] * 255.0) as u8,
+                                        )
+                                    } else {
+                                        egui::Color32::from_rgb(100, 104, 114)
+                                    };
+                                    p.circle_filled(pt, 10.5, nc);
+                                    if matches!(
+                                        ui_state.selected_entity,
+                                        Some(PickedEntity::Colonist(id)) if id == c.id
+                                    ) {
+                                        p.circle_stroke(
+                                            pt,
+                                            13.0,
+                                            egui::Stroke::new(2.0_f32, egui::Color32::GOLD),
+                                        );
+                                    }
+                                    let short_n = if c.alive {
+                                        c.name.chars().take(5).collect::<String>()
+                                    } else {
+                                        format!("{}†", c.name.chars().take(4).collect::<String>())
+                                    };
+                                    p.text(
+                                        pt + egui::vec2(0.0, 15.0),
+                                        egui::Align2::CENTER_TOP,
+                                        short_n,
+                                        egui::FontId::proportional(9.5),
+                                        egui::Color32::from_rgb(225, 228, 236),
+                                    );
+                                    if let Some(cp) = click_pos {
+                                        if cp.distance(pt) <= 15.0 {
+                                            cmds.push(UiCommand::SelectEntity(Some(
+                                                PickedEntity::Colonist(c.id),
+                                            )));
+                                        }
+                                    }
+                                }
+                            }
+                            SocietyTab::FamilyTree => {
+                                let w = 285.0_f32.min(screen.width() - 42.0);
+                                let h = 215.0_f32;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(w, h),
+                                    egui::Sense::click(),
+                                );
+                                let p = ui.painter_at(rect);
+                                p.rect_filled(
+                                    rect,
+                                    6.0,
+                                    egui::Color32::from_rgba_unmultiplied(10, 12, 18, 220),
+                                );
+
+                                let max_gen = system
+                                    .colonists
+                                    .iter()
+                                    .map(|c| c.generation)
+                                    .max()
+                                    .unwrap_or(0)
+                                    .max(1);
+                                let mut node_pos = std::collections::HashMap::new();
+                                for gen in 0..=max_gen {
+                                    let row: Vec<_> = system
+                                        .colonists
+                                        .iter()
+                                        .filter(|c| c.generation == gen)
+                                        .collect();
+                                    let row_y = rect.top()
+                                        + 24.0
+                                        + (gen as f32 / max_gen as f32) * (h - 52.0);
+                                    let cnt = row.len().max(1);
+                                    for (idx, c) in row.iter().enumerate() {
+                                        let x = rect.left()
+                                            + ((idx as f32 + 0.5) / cnt as f32) * w;
+                                        node_pos.insert(c.id, egui::pos2(x, row_y));
+                                    }
+                                }
+
+                                // Lineage edges parent -> child
+                                for c in &system.colonists {
+                                    if let Some(&child_p) = node_pos.get(&c.id) {
+                                        for par in [c.parent_a, c.parent_b].into_iter().flatten() {
+                                            if let Some(&par_p) = node_pos.get(&par) {
+                                                p.line_segment(
+                                                    [par_p, child_p],
+                                                    egui::Stroke::new(
+                                                        1.5_f32,
+                                                        egui::Color32::from_rgba_unmultiplied(
+                                                            132, 198, 245, 190,
+                                                        ),
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let click_pos =
+                                    if resp.clicked() { resp.interact_pointer_pos() } else { None };
+                                for c in &system.colonists {
+                                    let Some(&pt) = node_pos.get(&c.id) else {
+                                        continue;
+                                    };
+                                    let col = if c.alive {
+                                        egui::Color32::from_rgb(
+                                            (c.tunic_color[0] * 255.0) as u8,
+                                            (c.tunic_color[1] * 255.0) as u8,
+                                            (c.tunic_color[2] * 255.0) as u8,
+                                        )
+                                    } else {
+                                        egui::Color32::from_rgb(92, 96, 108)
+                                    };
+                                    p.circle_filled(pt, 9.0, col);
+                                    let lbl = if c.alive {
+                                        c.name.chars().take(6).collect::<String>()
+                                    } else {
+                                        format!("{}†", c.name.chars().take(5).collect::<String>())
+                                    };
+                                    p.text(
+                                        pt + egui::vec2(0.0, 11.0),
+                                        egui::Align2::CENTER_TOP,
+                                        lbl,
+                                        egui::FontId::proportional(9.5),
+                                        egui::Color32::from_rgb(225, 228, 236),
+                                    );
+                                    if let Some(cp) = click_pos {
+                                        if cp.distance(pt) <= 14.0 {
+                                            cmds.push(UiCommand::SelectEntity(Some(
+                                                PickedEntity::Colonist(c.id),
+                                            )));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     });
             });
     }
@@ -618,6 +957,23 @@ pub fn draw_ui(
                                     ))
                                     .size(11.0)
                                     .color(egui::Color32::from_rgb(176, 216, 242)),
+                                );
+                                let tribe_lbl = col
+                                    .tribe_id
+                                    .and_then(|tid| system.tribes.iter().find(|t| t.id == tid))
+                                    .map_or("Independent", |t| t.name.as_str());
+                                let status_line = if col.alive {
+                                    format!("{} · {} · Gen {}", tribe_lbl, col.weapon.label(), col.generation)
+                                } else {
+                                    format!(
+                                        "Deceased ({})",
+                                        col.cause_of_death.as_deref().unwrap_or("Unknown")
+                                    )
+                                };
+                                ui.label(
+                                    egui::RichText::new(status_line)
+                                        .size(10.2)
+                                        .color(egui::Color32::from_rgb(185, 192, 206)),
                                 );
                                 ui.add_space(3.0);
                                 draw_need_bar(

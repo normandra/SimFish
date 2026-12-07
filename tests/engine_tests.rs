@@ -388,3 +388,75 @@ fn test_local_tech_discovery_and_face_to_face_teaching() {
         "Must still respect prerequisite ordering during face-to-face teaching"
     );
 }
+
+#[test]
+fn test_organic_relationships_reproduction_mortality_and_cairns() {
+    use simfish::sim::colonist::{StructureKind, WeaponKind};
+    use simfish::sim::society::{pair_key, step_society, RelationKind};
+    use simfish::sim::tech::TechId;
+    use simfish::sim::world_config::StartEra;
+
+    let mut cfg = WorldGenConfig::default();
+    cfg.start_humans = 3;
+    cfg.start_era = StartEra::Settled;
+    let mut sys = SolarSystem::new(cfg);
+
+    // Place colonists 0 and 1 together with high affinity & metallurgy tool eligibility
+    let anchor = sys.colonists[0].local_pos;
+    sys.colonists[1].local_pos = anchor + Vec3::X * 0.8;
+    sys.colonists[0].tech.learn(TechId::Metallurgy);
+    sys.colonists[0].iron = 2;
+    sys.colonists[0].reproduce_cooldown = 0.0;
+    sys.colonists[1].reproduce_cooldown = 0.0;
+    sys.colonists[0].hunger = 85.0;
+    sys.colonists[1].hunger = 85.0;
+
+    let k01 = pair_key(sys.colonists[0].id, sys.colonists[1].id);
+    for _ in 0..40 {
+        let ev = step_society(
+            &mut sys.colonists,
+            &mut sys.structures,
+            &mut sys.relations,
+            &mut sys.tribes,
+            &mut sys.next_entity_id,
+            &mut sys.next_tribe_id,
+            5,
+            1.0,
+        );
+        for (m, e) in ev {
+            sys.push_history(m, e);
+        }
+    }
+
+    assert_eq!(sys.colonists[0].weapon, WeaponKind::IronAxe);
+    let rel = sys.relations.get(&k01).expect("Relationship must form organically");
+    assert_eq!(rel.kind, RelationKind::Partner);
+    assert!(!sys.tribes.is_empty(), "Emergent tribe must form near shared settlement");
+    assert!(
+        sys.colonists.len() >= 4 && sys.colonists.iter().any(|c| c.generation == 1),
+        "Partnered colonists must produce a Gen-1 child"
+    );
+
+    // Test mortality + Memorial Cairn creation when an elder dies
+    sys.colonists[2].health = 0.0;
+    sys.colonists[2].hunger = 0.0;
+    let fallen_name = sys.colonists[2].name.clone();
+    let ev = step_society(
+        &mut sys.colonists,
+        &mut sys.structures,
+        &mut sys.relations,
+        &mut sys.tribes,
+        &mut sys.next_entity_id,
+        &mut sys.next_tribe_id,
+        9,
+        0.5,
+    );
+    assert!(!ev.is_empty());
+    assert!(!sys.colonists[2].alive);
+    assert!(
+        sys.structures
+            .iter()
+            .any(|s| s.kind == StructureKind::Cairn && s.label.contains(&fallen_name)),
+        "Death must leave an inspectable Memorial Cairn on the planet surface"
+    );
+}

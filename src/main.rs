@@ -12,7 +12,7 @@ use simfish::sim::solar_system::{PickedEntity, RaycastResult, SolarSystem};
 #[cfg(not(target_arch = "wasm32"))]
 use simfish::sim::world_config::{StartEra, WorldGenConfig};
 #[cfg(not(target_arch = "wasm32"))]
-use simfish::ui::{apply_simfish_theme, draw_ui, UiState};
+use simfish::ui::{apply_simfish_theme, draw_ui, SocietyTab, UiState};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn render_screenshot_frame(
@@ -224,6 +224,22 @@ fn run_screenshot_suite(out_dir: PathBuf) {
         1280,
         720,
         &out_dir.join("rust_colony_closeup.png"),
+    );
+
+    // 7. History Chronicle + Family Tree Drawer View
+    ui6.show_history_drawer = true;
+    ui6.show_colony_drawer = true;
+    ui6.society_tab = SocietyTab::FamilyTree;
+    render_screenshot_frame(
+        &mut renderer,
+        &egui_ctx,
+        &mut ui6,
+        &mut sys6,
+        &cam6,
+        None,
+        1280,
+        720,
+        &out_dir.join("rust_history_tree.png"),
     );
 }
 
