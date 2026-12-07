@@ -4,7 +4,9 @@ use glam::{IVec3, Mat3, Quat, Vec3};
 use crate::sim::colonist::{StructureKind, WeaponKind};
 use crate::sim::flora::{FloraHealth, FloraKind, FloraStage};
 use crate::sim::solar_system::{PickedEntity, SolarSystem};
+use crate::sim::vehicles::VehicleKind;
 use crate::sim::weather::StormKind;
+use crate::sim::wildlife::WildlifeSpecies;
 use crate::voxel::mesher::VoxelVertex;
 
 #[repr(C)]
@@ -580,6 +582,176 @@ pub fn build_body_entities_mesh(
                 cloud_col,
                 0.08,
             );
+        }
+    }
+
+    // 5. Wildlife fauna (Deer, Rabbit, Fox, Wolf, IceHare, DuneBeetle)
+    for w in &system.wildlife {
+        if !w.alive || w.body_id != body_id {
+            continue;
+        }
+        let up = w.local_pos.normalize_or_zero();
+        let basis = sphere_tangent_basis(up, w.facing);
+        let fwd = basis.z_axis;
+        let right = basis.x_axis;
+        let hop = if matches!(w.species, WildlifeSpecies::Rabbit | WildlifeSpecies::IceHare) {
+            (w.walk_phase.sin().abs()) * 0.14
+        } else {
+            0.0
+        };
+        let (body_col, body_ext, head_off, ears_or_antlers) = match w.species {
+            WildlifeSpecies::Rabbit => (
+                [0.86, 0.78, 0.68],
+                Vec3::new(0.11, 0.10, 0.15),
+                fwd * 0.12 + up * 0.12,
+                Some(([0.92, 0.84, 0.74], Vec3::new(0.03, 0.10, 0.03))),
+            ),
+            WildlifeSpecies::IceHare => (
+                [0.92, 0.96, 1.0],
+                Vec3::new(0.12, 0.11, 0.16),
+                fwd * 0.12 + up * 0.12,
+                Some(([0.96, 0.98, 1.0], Vec3::new(0.03, 0.11, 0.03))),
+            ),
+            WildlifeSpecies::Deer => (
+                [0.64, 0.44, 0.24],
+                Vec3::new(0.16, 0.18, 0.28),
+                fwd * 0.26 + up * 0.24,
+                Some(([0.84, 0.76, 0.58], Vec3::new(0.03, 0.14, 0.03))),
+            ),
+            WildlifeSpecies::Fox => (
+                [0.90, 0.44, 0.16],
+                Vec3::new(0.13, 0.13, 0.24),
+                fwd * 0.22 + up * 0.12,
+                Some(([0.96, 0.92, 0.88], Vec3::new(0.05, 0.06, 0.06))),
+            ),
+            WildlifeSpecies::Wolf => (
+                [0.48, 0.50, 0.54],
+                Vec3::new(0.16, 0.17, 0.28),
+                fwd * 0.24 + up * 0.14,
+                None,
+            ),
+            WildlifeSpecies::DuneBeetle => (
+                [0.24, 0.58, 0.52],
+                Vec3::new(0.14, 0.08, 0.18),
+                fwd * 0.16 + up * 0.02,
+                None,
+            ),
+        };
+        let body_c = w.local_pos + up * (body_ext.y + 0.08 + hop);
+        append_oriented_box(&mut verts, &mut indices, body_c, basis, body_ext, body_col, 0.0);
+        let head_c = body_c + head_off;
+        append_oriented_box(
+            &mut verts,
+            &mut indices,
+            head_c,
+            basis,
+            Vec3::splat(body_ext.x * 0.72),
+            body_col,
+            0.0,
+        );
+        if let Some((ear_col, ear_ext)) = ears_or_antlers {
+            for &side in &[-1.0_f32, 1.0_f32] {
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    head_c + up * 0.11 + right * (side * 0.07),
+                    basis,
+                    ear_ext,
+                    ear_col,
+                    0.0,
+                );
+            }
+        }
+    }
+
+    // 6. Coastal FishSchools swimming cleanly beneath water surface
+    let water_r = system
+        .bodies
+        .get(body_id)
+        .and_then(|b| b.voxel_volume.as_ref())
+        .and_then(|v| v.water_radius_m)
+        .unwrap_or(19.5);
+    for fs in &system.fish_schools {
+        if fs.body_id != body_id || fs.biomass < 0.1 {
+            continue;
+        }
+        let basis = sphere_tangent_basis(fs.local_dir, fs.swim_axis);
+        let center = fs.local_dir * (water_r - 0.14);
+        for k in 0..fs.fish_count.min(5) {
+            let phase = fs.swim_phase + (k as f32) * 1.25;
+            let off = basis.x_axis * (phase.sin() * 0.32) + basis.z_axis * (phase.cos() * 0.36);
+            append_oriented_box(
+                &mut verts,
+                &mut indices,
+                center + off,
+                basis,
+                Vec3::new(0.06, 0.04, 0.14),
+                [0.42, 0.84, 0.96],
+                0.22,
+            );
+        }
+    }
+
+    // 7. Crafted Vehicles (HandCart & OutriggerRaft with sail)
+    for v in &system.vehicles {
+        if v.body_id != body_id {
+            continue;
+        }
+        let up = v.local_pos.normalize_or_zero();
+        let basis = sphere_tangent_basis(up, v.facing);
+        match v.kind {
+            VehicleKind::HandCart => {
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    v.local_pos + up * 0.22,
+                    basis,
+                    Vec3::new(0.28, 0.12, 0.36),
+                    [0.54, 0.36, 0.18],
+                    0.0,
+                );
+                for &side in &[-0.28_f32, 0.28_f32] {
+                    append_oriented_box(
+                        &mut verts,
+                        &mut indices,
+                        v.local_pos + up * 0.14 + basis.x_axis * side,
+                        basis,
+                        Vec3::new(0.04, 0.14, 0.14),
+                        [0.32, 0.20, 0.12],
+                        0.0,
+                    );
+                }
+            }
+            VehicleKind::OutriggerRaft => {
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    v.local_pos + up * 0.08,
+                    basis,
+                    Vec3::new(0.38, 0.07, 0.62),
+                    [0.58, 0.38, 0.20],
+                    0.0,
+                );
+                // Mast + white sail
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    v.local_pos + up * 0.56,
+                    basis,
+                    Vec3::new(0.04, 0.45, 0.04),
+                    [0.38, 0.24, 0.14],
+                    0.0,
+                );
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    v.local_pos + up * 0.68 + basis.z_axis * 0.06,
+                    basis,
+                    Vec3::new(0.32, 0.28, 0.03),
+                    [0.95, 0.94, 0.88],
+                    0.05,
+                );
+            }
         }
     }
 

@@ -6,7 +6,11 @@ use crate::sim::colonist::{step_colonists, Colonist, StructureKind, WorldStructu
 use crate::sim::flora::{spawn_initial_flora, step_flora_and_farming, FloraEntity};
 use crate::sim::gravity::{compute_gravity_accel, DynamicProp, GravitySource, GRAVITY_G};
 use crate::sim::society::{step_society, Relationship, Tribe};
+use crate::sim::vehicles::{step_vehicles, Vehicle};
 use crate::sim::weather::PlanetaryWeather;
+use crate::sim::wildlife::{
+    spawn_initial_wildlife_and_fish, step_wildlife_and_fishing, FishSchool, WildlifeAgent,
+};
 use crate::sim::world_config::{StartEra, WorldGenConfig};
 use crate::voxel::block::BlockId;
 use crate::voxel::volume::{PlanetArchetype, PlanetVoxelVolume, VoxelHit};
@@ -90,6 +94,9 @@ pub struct SolarSystem {
     pub colonists: Vec<Colonist>,
     pub structures: Vec<WorldStructure>,
     pub flora: Vec<FloraEntity>,
+    pub wildlife: Vec<WildlifeAgent>,
+    pub fish_schools: Vec<FishSchool>,
+    pub vehicles: Vec<Vehicle>,
     pub weather: PlanetaryWeather,
     pub relations: HashMap<(u64, u64), Relationship>,
     pub tribes: Vec<Tribe>,
@@ -115,6 +122,9 @@ impl SolarSystem {
             colonists: Vec::new(),
             structures: Vec::new(),
             flora: Vec::new(),
+            wildlife: Vec::new(),
+            fish_schools: Vec::new(),
+            vehicles: Vec::new(),
             weather,
             relations: HashMap::new(),
             tribes: Vec::new(),
@@ -150,6 +160,9 @@ impl SolarSystem {
         self.colonists.clear();
         self.structures.clear();
         self.flora.clear();
+        self.wildlife.clear();
+        self.fish_schools.clear();
+        self.vehicles.clear();
         self.weather = PlanetaryWeather::new(self.config.seed, self.config.wetness);
         self.relations.clear();
         self.tribes.clear();
@@ -358,6 +371,16 @@ impl SolarSystem {
             }
         }
 
+        // Spawn wildlife & coastal fish across bodies
+        {
+            let vol_refs: Vec<Option<&PlanetVoxelVolume>> =
+                self.bodies.iter().map(|b| b.voxel_volume.as_ref()).collect();
+            let (ani, fsh) =
+                spawn_initial_wildlife_and_fish(&vol_refs, &self.config, &mut self.next_entity_id);
+            self.wildlife = ani;
+            self.fish_schools = fsh;
+        }
+
         // Spawn autonomous colonists & living flora on Terra Minor (body 2)
         if let Some(terra_vol) = self.bodies.get(2).and_then(|b| b.voxel_volume.as_ref()) {
             self.flora = spawn_initial_flora(2, terra_vol, &self.config, &mut self.next_entity_id);
@@ -519,6 +542,34 @@ impl SolarSystem {
                 bio_dt,
             );
             for (msg, eid) in flora_ev {
+                self.last_status_msg = msg.clone();
+                self.push_history(msg, eid);
+            }
+
+            let (wild_ev, veh_ev) = {
+                let vol_refs: Vec<Option<&PlanetVoxelVolume>> =
+                    self.bodies.iter().map(|b| b.voxel_volume.as_ref()).collect();
+                let w_ev = step_wildlife_and_fishing(
+                    &mut self.wildlife,
+                    &mut self.fish_schools,
+                    &mut self.colonists,
+                    &self.flora,
+                    &vol_refs,
+                    &mut self.next_entity_id,
+                    self.day_count,
+                    bio_dt,
+                );
+                let v_ev = step_vehicles(
+                    &mut self.vehicles,
+                    &mut self.colonists,
+                    &mut self.relations,
+                    &vol_refs,
+                    &mut self.next_entity_id,
+                    self.day_count,
+                );
+                (w_ev, v_ev)
+            };
+            for (msg, eid) in wild_ev.into_iter().chain(veh_ev) {
                 self.last_status_msg = msg.clone();
                 self.push_history(msg, eid);
             }

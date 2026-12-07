@@ -550,3 +550,76 @@ fn test_weather_hydrology_flora_lifecycle_farming_and_bounded_sway() {
         "Prolonged drought must stress flora into Withered or DeadSnag"
     );
 }
+
+#[test]
+fn test_wildlife_ecosystem_fish_schools_and_vehicles() {
+    use simfish::sim::tech::TechId;
+    use simfish::sim::vehicles::{step_vehicles, VehicleKind};
+    use simfish::sim::wildlife::{step_wildlife_and_fishing, WildlifeSpecies};
+
+    let mut cfg = WorldGenConfig::default();
+    cfg.start_animals = 14;
+    cfg.wetness = 0.62;
+    let mut sys = SolarSystem::new(cfg);
+
+    assert!(
+        sys.wildlife.iter().any(|w| w.body_id == 2),
+        "Terra Minor must spawn wild fauna"
+    );
+    assert!(
+        sys.wildlife.iter().any(|w| w.body_id == 4 && w.species == WildlifeSpecies::IceHare),
+        "Rime must host hardy IceHare fauna"
+    );
+    assert!(
+        sys.wildlife.iter().any(|w| w.body_id == 1 && w.species == WildlifeSpecies::DuneBeetle),
+        "Dune must host DuneBeetle fauna"
+    );
+    assert!(
+        !sys.fish_schools.is_empty(),
+        "Terra Minor oceans must host coastal FishSchools"
+    );
+
+    // Step wildlife + coastal fish schools
+    {
+        let vol_refs: Vec<Option<_>> = sys.bodies.iter().map(|b| b.voxel_volume.as_ref()).collect();
+        for _ in 0..20 {
+            let _ = step_wildlife_and_fishing(
+                &mut sys.wildlife,
+                &mut sys.fish_schools,
+                &mut sys.colonists,
+                &sys.flora,
+                &vol_refs,
+                &mut sys.next_entity_id,
+                4,
+                0.5,
+            );
+        }
+    }
+
+    for fs in &sys.fish_schools {
+        assert!(
+            fs.swim_phase >= 0.0 && fs.swim_phase < std::f32::consts::TAU,
+            "Fish swim phase must remain bounded"
+        );
+    }
+
+    // Grant Cartwright & Seafaring + wood to colonists 0 & 1 and craft HandCart & OutriggerRaft
+    sys.colonists[0].tech.learn(TechId::Cartwright);
+    sys.colonists[0].wood = 3;
+    sys.colonists[1].tech.learn(TechId::Seafaring);
+    sys.colonists[1].wood = 3;
+    {
+        let vol_refs: Vec<Option<_>> = sys.bodies.iter().map(|b| b.voxel_volume.as_ref()).collect();
+        let ev = step_vehicles(
+            &mut sys.vehicles,
+            &mut sys.colonists,
+            &mut sys.relations,
+            &vol_refs,
+            &mut sys.next_entity_id,
+            5,
+        );
+        assert!(ev.len() >= 2);
+    }
+    assert!(sys.vehicles.iter().any(|v| v.kind == VehicleKind::HandCart));
+    assert!(sys.vehicles.iter().any(|v| v.kind == VehicleKind::OutriggerRaft));
+}

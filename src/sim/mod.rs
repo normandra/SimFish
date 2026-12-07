@@ -5,5 +5,7 @@ pub mod gravity;
 pub mod society;
 pub mod solar_system;
 pub mod tech;
+pub mod vehicles;
 pub mod weather;
+pub mod wildlife;
 pub mod world_config;
