@@ -665,3 +665,45 @@ fn test_frustum_culling_and_particle_lifecycle() {
         "Expired particles must be pruned"
     );
 }
+
+#[test]
+fn test_kenney_library_loads_and_finer_voxel_resolution() {
+    use simfish::render::kenney_assets::global_kenney_library;
+
+    let lib = global_kenney_library();
+    for (name, mesh) in [
+        ("char_male", &lib.char_male),
+        ("char_female", &lib.char_female),
+        ("char_worker", &lib.char_worker),
+        ("tree_oak", &lib.tree_oak),
+        ("tree_pine", &lib.tree_pine),
+        ("tree_detailed", &lib.tree_detailed),
+        ("bush_detailed", &lib.bush_detailed),
+        ("campfire_pit", &lib.campfire_pit),
+        ("tent_canvas", &lib.tent_canvas),
+        ("cart", &lib.cart),
+    ] {
+        assert!(!mesh.verts.is_empty(), "{} must load non-empty vertices", name);
+        assert!(!mesh.indices.is_empty(), "{} must load non-empty indices", name);
+        let min_y = mesh.verts.iter().map(|v| v.pos.y).fold(f32::MAX, f32::min);
+        assert!(
+            min_y.abs() < 0.05,
+            "{} must be grounded at min_y ~= 0.0, got {}",
+            name,
+            min_y
+        );
+    }
+
+    let sys = SolarSystem::new(WorldGenConfig::default());
+    let terra = sys.bodies[2].voxel_volume.as_ref().unwrap();
+    assert!(
+        terra.voxel_size <= 0.34,
+        "Terra Minor base voxel size must be <= 0.34m for fine detail, got {:.3}m",
+        terra.voxel_size
+    );
+    assert!(
+        terra.radius_voxels * 2.0 >= 115.0,
+        "Terra Minor diameter must span >= 115 voxels, got {:.1}",
+        terra.radius_voxels * 2.0
+    );
+}

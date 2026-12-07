@@ -58,7 +58,7 @@ pub fn spawn_initial_flora(
     next_id: &mut u64,
 ) -> Vec<FloraEntity> {
     let mut out = Vec::new();
-    let count = ((26.0 * cfg.start_trees_density).round() as usize).clamp(6, 60);
+    let count = ((44.0 * cfg.start_trees_density).round() as usize).clamp(10, 96);
     // Golden-angle Fibonacci distribution filtered onto dry Terra land
     let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
     for i in 0..(count * 3) {

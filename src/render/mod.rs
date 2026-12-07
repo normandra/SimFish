@@ -1,3 +1,4 @@
+pub mod kenney_assets;
 pub mod mesh_gen;
 pub mod particles;
 pub mod shaders;
@@ -869,8 +870,8 @@ impl GpuRenderer {
             mapped_at_creation: false,
         });
 
-        let entity_vcap = 16_384;
-        let entity_icap = 24_576;
+        let entity_vcap = 65_536;
+        let entity_icap = 131_072;
         let entity_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Entities VBuf"),
             size: (entity_vcap * std::mem::size_of::<VoxelVertex>()) as u64,

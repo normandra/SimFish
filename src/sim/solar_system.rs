@@ -214,7 +214,7 @@ impl SolarSystem {
         let dune_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Desert,
             dune_rad,
-            0.50,
+            0.34,
             &self.config,
             101,
         );
@@ -251,7 +251,7 @@ impl SolarSystem {
         let terra_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Temperate,
             terra_rad,
-            0.50,
+            0.32,
             &self.config,
             202,
         );
@@ -293,7 +293,7 @@ impl SolarSystem {
         let ember_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Volcanic,
             ember_rad,
-            0.45,
+            0.30,
             &self.config,
             303,
         );
@@ -332,7 +332,7 @@ impl SolarSystem {
         let rime_vol = PlanetVoxelVolume::generate(
             PlanetArchetype::Glacial,
             rime_rad,
-            0.50,
+            0.34,
             &self.config,
             404,
         );

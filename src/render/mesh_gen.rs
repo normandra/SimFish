@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat3, Quat, Vec3};
 
+use crate::render::kenney_assets::{append_kenney_mesh, global_kenney_library};
 use crate::sim::colonist::{StructureKind, WeaponKind};
 use crate::sim::flora::{FloraHealth, FloraKind, FloraStage};
 use crate::sim::solar_system::{PickedEntity, SolarSystem};
@@ -164,7 +165,7 @@ pub fn append_oriented_box(
                 pos: p.to_array(),
                 normal: wn.to_array(),
                 color_ao: c,
-                uv_emissive: [uv[0], uv[1], emissive, 2.0],
+                uv_emissive: [uv[0], uv[1], emissive, -1.0],
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -193,88 +194,75 @@ pub fn build_body_entities_mesh(
     body_id: usize,
     selected: Option<&PickedEntity>,
 ) -> (Vec<VoxelVertex>, Vec<u32>) {
-    let mut verts = Vec::with_capacity(512);
-    let mut indices = Vec::with_capacity(768);
+    let mut verts = Vec::with_capacity(4096);
+    let mut indices = Vec::with_capacity(6144);
     let t = (system.sim_time as f32).rem_euclid(std::f32::consts::TAU);
+    let kenney = global_kenney_library();
 
-    // 1. Structures on this planet
+    // 1. Structures on this planet (Kenney Survival & Nature kits)
     for s in &system.structures {
         if s.body_id != body_id {
             continue;
         }
-        let basis = sphere_tangent_basis(s.normal, Vec3::X);
+        let rot_y = ((s.id as f32) * 1.37).rem_euclid(std::f32::consts::TAU);
+        let basis = sphere_tangent_basis(s.normal, Vec3::X)
+            * Mat3::from_quat(Quat::from_rotation_y(rot_y));
         let up = basis.y_axis;
         let is_sel = matches!(selected, Some(PickedEntity::Structure(id)) if *id == s.id);
         match s.kind {
             StructureKind::Campfire => {
-                // Crossed timber logs + warm pulsing flame core
-                let log_rot_a = basis * Mat3::from_quat(Quat::from_rotation_y(0.75));
-                let log_rot_b = basis * Mat3::from_quat(Quat::from_rotation_y(-0.75));
-                append_oriented_box(
+                append_kenney_mesh(
+                    &kenney.campfire_pit,
                     &mut verts,
                     &mut indices,
-                    s.local_pos + up * 0.08,
-                    log_rot_a,
-                    Vec3::new(0.32, 0.07, 0.08),
-                    [0.36, 0.21, 0.10],
+                    s.local_pos,
+                    basis,
+                    1.0,
+                    None,
+                    None,
                     0.0,
-                );
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * 0.10,
-                    log_rot_b,
-                    Vec3::new(0.32, 0.07, 0.08),
-                    [0.32, 0.18, 0.09],
                     0.0,
                 );
                 let pulse = 0.85 + 0.18 * (t * 6.0 + s.id as f32).sin();
                 append_oriented_box(
                     &mut verts,
                     &mut indices,
-                    s.local_pos + up * (0.24 * pulse),
+                    s.local_pos + up * (0.28 * pulse),
                     basis,
-                    Vec3::new(0.14, 0.19 * pulse, 0.14),
+                    Vec3::new(0.11, 0.16 * pulse, 0.11),
                     [1.0, 0.56, 0.14],
                     0.95,
                 );
                 append_oriented_box(
                     &mut verts,
                     &mut indices,
-                    s.local_pos + up * (0.42 * pulse),
+                    s.local_pos + up * (0.44 * pulse),
                     basis,
-                    Vec3::new(0.08, 0.11 * pulse, 0.08),
+                    Vec3::new(0.06, 0.10 * pulse, 0.06),
                     [1.0, 0.88, 0.34],
-                    1.1,
+                    1.15,
                 );
             }
             StructureKind::Shelter => {
-                // Timber walls + dark doorway + pitched ochre roof
-                append_oriented_box(
+                append_kenney_mesh(
+                    &kenney.tent_canvas,
                     &mut verts,
                     &mut indices,
-                    s.local_pos + up * 0.36,
+                    s.local_pos,
                     basis,
-                    Vec3::new(0.54, 0.34, 0.48),
-                    [0.62, 0.46, 0.28],
+                    1.05,
+                    None,
+                    None,
+                    0.0,
                     0.0,
                 );
+                // Warm interior lantern glow
                 append_oriented_box(
                     &mut verts,
                     &mut indices,
-                    s.local_pos + up * 0.74,
+                    s.local_pos + up * 0.28 + basis.z_axis * 0.18,
                     basis,
-                    Vec3::new(0.60, 0.13, 0.54),
-                    [0.44, 0.26, 0.15],
-                    0.0,
-                );
-                // Warm hearth window glow
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * 0.36 + basis.z_axis * 0.46,
-                    basis,
-                    Vec3::new(0.14, 0.16, 0.05),
+                    Vec3::new(0.12, 0.14, 0.12),
                     [0.98, 0.74, 0.28],
                     0.65,
                 );
@@ -291,43 +279,26 @@ pub fn build_body_entities_mesh(
                 );
             }
             StructureKind::Cairn => {
-                // Stepped memorial stone cairn
-                append_oriented_box(
+                append_kenney_mesh(
+                    &kenney.rock_cairn,
                     &mut verts,
                     &mut indices,
-                    s.local_pos + up * 0.12,
+                    s.local_pos,
                     basis,
-                    Vec3::new(0.30, 0.12, 0.30),
-                    [0.48, 0.50, 0.54],
+                    1.0,
+                    None,
+                    None,
                     0.0,
-                );
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * 0.32,
-                    basis,
-                    Vec3::new(0.20, 0.11, 0.20),
-                    [0.56, 0.58, 0.62],
-                    0.0,
-                );
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    s.local_pos + up * 0.49,
-                    basis,
-                    Vec3::new(0.11, 0.10, 0.11),
-                    [0.72, 0.74, 0.78],
-                    0.18,
+                    0.10,
                 );
             }
             StructureKind::CropPlot => {
-                // Tilled soil bed + green/golden stalks scaling with `progress`
                 append_oriented_box(
                     &mut verts,
                     &mut indices,
-                    s.local_pos + up * 0.05,
+                    s.local_pos + up * 0.04,
                     basis,
-                    Vec3::new(0.55, 0.05, 0.55),
+                    Vec3::new(0.55, 0.04, 0.55),
                     [0.34, 0.22, 0.12],
                     0.0,
                 );
@@ -343,7 +314,7 @@ pub fn build_body_entities_mesh(
                         &mut indices,
                         s.local_pos + up * (0.08 + h * 0.5) + basis.x_axis * ox + basis.z_axis * oz,
                         basis,
-                        Vec3::new(0.09, h * 0.5, 0.09),
+                        Vec3::new(0.08, h * 0.5, 0.08),
                         stalk_col,
                         0.0,
                     );
@@ -354,16 +325,16 @@ pub fn build_body_entities_mesh(
             append_oriented_box(
                 &mut verts,
                 &mut indices,
-                s.local_pos + up * 1.15,
+                s.local_pos + up * 1.42,
                 basis,
-                Vec3::new(0.11, 0.11, 0.11),
+                Vec3::new(0.10, 0.10, 0.10),
                 [1.0, 0.88, 0.25],
                 0.9,
             );
         }
     }
 
-    // 2. Colonists on this planet
+    // 2. Colonists on this planet (Stylized Kenney Mini-Characters!)
     for c in &system.colonists {
         if !c.alive || c.body_id != body_id {
             continue;
@@ -372,181 +343,137 @@ pub fn build_body_entities_mesh(
         let up = basis.y_axis;
         let right = basis.x_axis;
         let fwd = basis.z_axis;
-        let child_scale = if c.age_days < 14.0 { 0.68 } else { 1.0 };
-        let stride = if c.waypoints.is_empty() {
-            0.0
-        } else {
-            c.walk_phase.sin() * 0.11 * child_scale
+        let child_scale = if c.age_days < 14.0 { 0.70 } else { 1.0 };
+        let moving = !c.waypoints.is_empty();
+        let stride = if moving { c.walk_phase.sin() } else { 0.0 };
+        let bob = if moving { (c.walk_phase * 2.0).sin().abs() * 0.045 * child_scale } else { 0.0 };
+
+        let char_mesh = match c.id % 3 {
+            0 => &kenney.char_female,
+            1 => &kenney.char_male,
+            _ => &kenney.char_worker,
         };
-
-        // Legs (trousers)
-        let leg_col = [0.24, 0.22, 0.28];
-        append_oriented_box(
+        let char_origin = c.local_pos + up * bob;
+        append_kenney_mesh(
+            char_mesh,
             &mut verts,
             &mut indices,
-            c.local_pos + up * (0.17 * child_scale) - right * (0.09 * child_scale) + fwd * stride,
+            char_origin,
             basis,
-            Vec3::new(0.075, 0.17, 0.08) * child_scale,
-            leg_col,
-            0.0,
-        );
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            c.local_pos + up * (0.17 * child_scale) + right * (0.09 * child_scale) - fwd * stride,
-            basis,
-            Vec3::new(0.075, 0.17, 0.08) * child_scale,
-            leg_col,
+            child_scale,
+            None,
+            Some(c.tunic_color),
+            stride,
             0.0,
         );
 
-        // Torso (tribe/personal tunic)
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            c.local_pos + up * (0.50 * child_scale),
-            basis,
-            Vec3::new(0.17, 0.20, 0.11) * child_scale,
-            c.tunic_color,
-            0.0,
-        );
-
-        // Arms swinging gently opposite legs
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            c.local_pos + up * (0.50 * child_scale) - right * (0.22 * child_scale) - fwd * stride,
-            basis,
-            Vec3::new(0.06, 0.16, 0.06) * child_scale,
-            c.tunic_color,
-            0.0,
-        );
-        let right_hand_pos =
-            c.local_pos + up * (0.50 * child_scale) + right * (0.22 * child_scale) + fwd * stride;
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            right_hand_pos,
-            basis,
-            Vec3::new(0.06, 0.16, 0.06) * child_scale,
-            c.tunic_color,
-            0.0,
-        );
-
-        // Equipped tool / weapon
+        // Equipped Kenney tool / axe
         if c.weapon != WeaponKind::None {
-            let w_col = match c.weapon {
-                WeaponKind::WoodClub => [0.54, 0.34, 0.16],
-                WeaponKind::StoneAxe => [0.64, 0.66, 0.70],
-                WeaponKind::IronAxe => [0.80, 0.84, 0.90],
-                WeaponKind::None => [1.0, 1.0, 1.0],
+            let tool_mesh = if c.weapon == WeaponKind::IronAxe {
+                &kenney.tool_axe_iron
+            } else {
+                &kenney.tool_axe
             };
-            append_oriented_box(
+            let tool_basis = basis * Mat3::from_quat(Quat::from_rotation_x(-0.65));
+            append_kenney_mesh(
+                tool_mesh,
                 &mut verts,
                 &mut indices,
-                right_hand_pos + fwd * (0.14 * child_scale) + up * (0.08 * child_scale),
-                basis,
-                Vec3::new(0.035, 0.15, 0.04) * child_scale,
-                w_col,
+                char_origin + up * (0.42 * child_scale) + right * (0.24 * child_scale) + fwd * (0.14 * child_scale),
+                tool_basis,
+                child_scale * 0.85,
+                None,
+                None,
+                0.0,
                 0.0,
             );
         }
-
-        // Head & hair cap
-        let skin = [0.88, 0.72, 0.60];
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            c.local_pos + up * (0.83 * child_scale),
-            basis,
-            Vec3::new(0.14, 0.14, 0.14) * child_scale,
-            skin,
-            0.0,
-        );
-        append_oriented_box(
-            &mut verts,
-            &mut indices,
-            c.local_pos + up * (0.95 * child_scale),
-            basis,
-            Vec3::new(0.148, 0.055, 0.148) * child_scale,
-            c.hair_color,
-            0.0,
-        );
 
         // Golden selection beacon if selected
         if matches!(selected, Some(PickedEntity::Colonist(id)) if *id == c.id) {
             append_oriented_box(
                 &mut verts,
                 &mut indices,
-                c.local_pos + up * (1.26 * child_scale),
+                c.local_pos + up * (1.34 * child_scale),
                 basis,
-                Vec3::new(0.11, 0.11, 0.11),
+                Vec3::new(0.10, 0.10, 0.10),
                 [1.0, 0.88, 0.25],
                 0.95,
             );
         }
     }
 
-    // 3. Living Flora entities (trees, saplings, berry bushes) with bounded wind sway
+    // 3. Living Flora entities (Stylized Kenney Nature Kit Oak, Pine, Detailed trees & bushes)
     for fl in &system.flora {
         if fl.body_id != body_id {
             continue;
         }
-        let sway_ang = fl.sway_phase.sin() * 0.045;
+        let sway_ang = fl.sway_phase.sin() * 0.042;
+        let rot_y = ((fl.id as f32) * 1.618).rem_euclid(std::f32::consts::TAU);
         let basis = sphere_tangent_basis(fl.normal, Vec3::X)
-            * Mat3::from_quat(Quat::from_rotation_z(sway_ang));
+            * Mat3::from_quat(Quat::from_rotation_y(rot_y) * Quat::from_rotation_z(sway_ang));
         let up = basis.y_axis;
         let scale = match fl.stage {
-            FloraStage::Seed => 0.28,
-            FloraStage::Sapling => 0.56,
-            FloraStage::Mature => 0.92,
-            FloraStage::Ancient => 1.15,
-            FloraStage::Stump => 0.35,
+            FloraStage::Seed => 0.32,
+            FloraStage::Sapling => 0.58,
+            FloraStage::Mature => 0.94,
+            FloraStage::Ancient => 1.16,
+            FloraStage::Stump => 0.85,
         };
-        if fl.kind != FloraKind::BerryBush {
-            append_oriented_box(
+        if fl.stage == FloraStage::Stump {
+            append_kenney_mesh(
+                &kenney.stump,
                 &mut verts,
                 &mut indices,
-                fl.local_pos + up * (0.28 * scale),
+                fl.local_pos,
                 basis,
-                Vec3::new(0.11, 0.30, 0.11) * scale,
-                [0.42, 0.27, 0.15],
+                scale,
+                None,
+                None,
+                0.0,
                 0.0,
             );
+            continue;
         }
-        if fl.stage != FloraStage::Stump {
-            let leaf_col = match fl.health {
-                FloraHealth::Thriving => match fl.kind {
-                    FloraKind::PineTree => [0.18, 0.48, 0.24],
-                    FloraKind::OakTree => [0.28, 0.62, 0.24],
-                    FloraKind::BerryBush => [0.24, 0.58, 0.28],
-                },
-                FloraHealth::Parched => [0.68, 0.60, 0.24],
-                FloraHealth::Withered => [0.54, 0.38, 0.20],
-                FloraHealth::DeadSnag => [0.36, 0.32, 0.28],
-            };
-            let crown_h = if fl.kind == FloraKind::BerryBush { 0.22 } else { 0.66 };
-            let crown_r = if fl.kind == FloraKind::BerryBush { 0.26 } else { 0.34 };
+        let health_tint = match fl.health {
+            FloraHealth::Thriving => match fl.kind {
+                FloraKind::PineTree => Some([0.16, 0.48, 0.26]),
+                FloraKind::OakTree => Some([0.26, 0.64, 0.26]),
+                FloraKind::BerryBush => Some([0.24, 0.58, 0.30]),
+            },
+            FloraHealth::Parched => Some([0.74, 0.62, 0.24]),
+            FloraHealth::Withered => Some([0.56, 0.38, 0.20]),
+            FloraHealth::DeadSnag => Some([0.38, 0.34, 0.30]),
+        };
+        let fmesh = match fl.kind {
+            FloraKind::OakTree => {
+                if fl.id % 2 == 0 { &kenney.tree_oak } else { &kenney.tree_detailed }
+            }
+            FloraKind::PineTree => &kenney.tree_pine,
+            FloraKind::BerryBush => &kenney.bush_detailed,
+        };
+        append_kenney_mesh(
+            fmesh,
+            &mut verts,
+            &mut indices,
+            fl.local_pos,
+            basis,
+            scale,
+            health_tint,
+            None,
+            0.0,
+            0.0,
+        );
+        if fl.kind == FloraKind::BerryBush && fl.berry_food > 0.4 {
             append_oriented_box(
                 &mut verts,
                 &mut indices,
-                fl.local_pos + up * (crown_h * scale),
+                fl.local_pos + up * (0.42 * scale) + basis.x_axis * (0.16 * scale),
                 basis,
-                Vec3::new(crown_r, crown_r * 0.85, crown_r) * scale,
-                leaf_col,
-                0.0,
+                Vec3::new(0.055, 0.055, 0.055),
+                [0.92, 0.20, 0.32],
+                0.15,
             );
-            if fl.kind == FloraKind::BerryBush && fl.berry_food > 0.4 {
-                append_oriented_box(
-                    &mut verts,
-                    &mut indices,
-                    fl.local_pos + up * (crown_h * scale + 0.10) + basis.x_axis * 0.14,
-                    basis,
-                    Vec3::new(0.06, 0.06, 0.06),
-                    [0.92, 0.22, 0.32],
-                    0.12,
-                );
-            }
         }
     }
 
@@ -637,25 +564,65 @@ pub fn build_body_entities_mesh(
                 None,
             ),
         };
-        let body_c = w.local_pos + up * (body_ext.y + 0.08 + hop);
+        let stride = w.walk_phase.sin() * 0.06;
+        let body_c = w.local_pos + up * (body_ext.y + 0.12 + hop);
         append_oriented_box(&mut verts, &mut indices, body_c, basis, body_ext, body_col, 0.0);
+
+        // Slender articulated legs for Deer, Wolf & Fox
+        if matches!(w.species, WildlifeSpecies::Deer | WildlifeSpecies::Wolf | WildlifeSpecies::Fox) {
+            for &(lx, lz, sg) in &[(-0.08_f32, 0.14_f32, 1.0_f32), (0.08, 0.14, -1.0), (-0.08, -0.14, -1.0), (0.08, -0.14, 1.0)] {
+                let leg_p = w.local_pos + up * 0.12 + right * lx + fwd * (lz + stride * sg);
+                append_oriented_box(
+                    &mut verts,
+                    &mut indices,
+                    leg_p,
+                    basis,
+                    Vec3::new(0.032, 0.12, 0.032),
+                    body_col,
+                    0.0,
+                );
+            }
+        }
+
+        // Stylized neck + tapered snout + white tail accent
         let head_c = body_c + head_off;
         append_oriented_box(
             &mut verts,
             &mut indices,
             head_c,
             basis,
-            Vec3::splat(body_ext.x * 0.72),
+            Vec3::splat(body_ext.x * 0.68),
             body_col,
             0.0,
         );
+        append_oriented_box(
+            &mut verts,
+            &mut indices,
+            head_c + fwd * (body_ext.x * 0.85) - up * 0.02,
+            basis,
+            Vec3::splat(body_ext.x * 0.38),
+            body_col,
+            0.0,
+        );
+        if matches!(w.species, WildlifeSpecies::Fox | WildlifeSpecies::Rabbit | WildlifeSpecies::IceHare) {
+            append_oriented_box(
+                &mut verts,
+                &mut indices,
+                body_c - fwd * (body_ext.z + 0.08) + up * 0.05,
+                basis,
+                Vec3::new(0.05, 0.05, 0.09),
+                [0.95, 0.94, 0.90],
+                0.0,
+            );
+        }
         if let Some((ear_col, ear_ext)) = ears_or_antlers {
             for &side in &[-1.0_f32, 1.0_f32] {
+                let ear_tilt = basis * Mat3::from_quat(Quat::from_rotation_z(-side * 0.25));
                 append_oriented_box(
                     &mut verts,
                     &mut indices,
-                    head_c + up * 0.11 + right * (side * 0.07),
-                    basis,
+                    head_c + up * 0.12 + right * (side * 0.08),
+                    ear_tilt,
                     ear_ext,
                     ear_col,
                     0.0,
@@ -701,26 +668,18 @@ pub fn build_body_entities_mesh(
         let basis = sphere_tangent_basis(up, v.facing);
         match v.kind {
             VehicleKind::HandCart => {
-                append_oriented_box(
+                append_kenney_mesh(
+                    &kenney.cart,
                     &mut verts,
                     &mut indices,
-                    v.local_pos + up * 0.22,
+                    v.local_pos,
                     basis,
-                    Vec3::new(0.28, 0.12, 0.36),
-                    [0.54, 0.36, 0.18],
+                    0.95,
+                    None,
+                    None,
+                    0.0,
                     0.0,
                 );
-                for &side in &[-0.28_f32, 0.28_f32] {
-                    append_oriented_box(
-                        &mut verts,
-                        &mut indices,
-                        v.local_pos + up * 0.14 + basis.x_axis * side,
-                        basis,
-                        Vec3::new(0.04, 0.14, 0.14),
-                        [0.32, 0.20, 0.12],
-                        0.0,
-                    );
-                }
             }
             VehicleKind::OutriggerRaft => {
                 append_oriented_box(

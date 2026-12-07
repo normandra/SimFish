@@ -184,31 +184,37 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let in_sh_box = sh_uv.x > 0.01 && sh_uv.x < 0.99 && sh_uv.y > 0.01 && sh_uv.y < 0.99 && sh_ndc.z >= 0.0 && sh_ndc.z <= 1.0;
     let solar_vis = select(1.0, mix(0.32, 1.0, raw_pcf), shadow_u.params.x > 0.5 && in_sh_box);
 
-    // Procedural 8x8 blocky texel variation per voxel face (zero external texture dependency)
-    let gx = floor(in.uv_emissive.x * 8.0);
-    let gy = floor(in.uv_emissive.y * 8.0);
-    let cell_h = fract(sin(gx * 12.9898 + gy * 78.233 + in.uv_emissive.w * 19.3) * 43758.5453);
-    var albedo = in.color_ao.rgb * (0.91 + cell_h * 0.16);
+    // Procedural 8x8 blocky texel variation ONLY for terrain voxels (block_id >= 0);
+    // stylized Kenney GLB / entity meshes pass block_id = -1.0 for clean smooth shading.
+    var albedo = in.color_ao.rgb;
+    var gx = 0.0;
+    var gy = 0.0;
+    if block_id >= 0 {
+        gx = floor(in.uv_emissive.x * 8.0);
+        gy = floor(in.uv_emissive.y * 8.0);
+        let cell_h = fract(sin(gx * 12.9898 + gy * 78.233 + in.uv_emissive.w * 19.3) * 43758.5453);
+        albedo = albedo * (0.91 + cell_h * 0.16);
 
-    // Distinct copper/iron ore flecks
-    if block_id == 12 {
-        if cell_h > 0.74 {
-            albedo = mix(vec3<f32>(0.92, 0.50, 0.22), vec3<f32>(0.30, 0.74, 0.64), step(0.88, cell_h));
-        } else {
-            albedo = vec3<f32>(0.42, 0.43, 0.46) * (0.9 + cell_h * 0.14);
+        // Distinct copper/iron ore flecks
+        if block_id == 12 {
+            if cell_h > 0.74 {
+                albedo = mix(vec3<f32>(0.92, 0.50, 0.22), vec3<f32>(0.30, 0.74, 0.64), step(0.88, cell_h));
+            } else {
+                albedo = vec3<f32>(0.42, 0.43, 0.46) * (0.9 + cell_h * 0.14);
+            }
+        } else if block_id == 13 {
+            if cell_h > 0.75 {
+                albedo = vec3<f32>(0.88, 0.78, 0.68);
+            } else {
+                albedo = vec3<f32>(0.40, 0.40, 0.44) * (0.9 + cell_h * 0.14);
+            }
         }
-    } else if block_id == 13 {
-        if cell_h > 0.75 {
-            albedo = vec3<f32>(0.88, 0.78, 0.68);
-        } else {
-            albedo = vec3<f32>(0.40, 0.40, 0.44) * (0.9 + cell_h * 0.14);
-        }
+
+        // Subtle crisp edge bevel frame per terrain voxel
+        let edge = min(min(in.uv_emissive.x, 1.0 - in.uv_emissive.x), min(in.uv_emissive.y, 1.0 - in.uv_emissive.y));
+        let bevel = smoothstep(0.0, 0.075, edge);
+        albedo *= mix(0.84, 1.02, bevel);
     }
-
-    // Subtle crisp edge bevel frame per voxel
-    let edge = min(min(in.uv_emissive.x, 1.0 - in.uv_emissive.x), min(in.uv_emissive.y, 1.0 - in.uv_emissive.y));
-    let bevel = smoothstep(0.0, 0.075, edge);
-    albedo *= mix(0.84, 1.02, bevel);
 
     let ndl = dot(n, sun_dir);
     let wrap_diff = clamp((ndl + 0.18) / 1.18, 0.0, 1.0);
